@@ -118,13 +118,23 @@ function displayTitle(v) {
 }
 
 /* Ask before starting a run that will take hours or days. */
-function confirmRun(count) {
+async function confirmRun(count) {
   if (count <= BIG_RUN) return true;
   const avg = (state.summary && state.summary.avg_ms) || 8600;
-  return confirm(
-    `Analyze ${num(count)} videos?\n\nAt about ${fmtSecs(avg)} each this takes roughly ${fmtEta(count * avg)} ` +
+  return confirmBox(`Analyze ${num(count)} videos?`,
+    `At about ${fmtSecs(avg)} each this takes roughly ${fmtEta(count * avg)} ` +
     '(copies of videos already analyzed are much faster).\n\nThe Mac is kept awake while it runs, and you can pause at any time.',
-  );
+    'Start');
+}
+
+/* Yes/no question in the app's own dialog (window.confirm doesn't work in the desktop app). */
+async function confirmBox(title, text, okLabel = 'Continue') {
+  const answer = await ask({
+    title,
+    text: esc(text).replace(/\n/g, '<br>'),
+    buttons: [{ label: 'Cancel', value: false }, { label: okLabel, value: true, kind: 'primary' }],
+  });
+  return answer === true;
 }
 
 /* =========================================================
@@ -1240,10 +1250,10 @@ async function submitFolder() {
   const analyze = $('#auto-analyze').checked;
   const estimate = recursive ? limit : Math.min(limit, Math.max(0, d.video_count - d.in_library));
   if (analyze && (recursive || estimate > BIG_RUN)) {
-    const ok = confirm(
+    const ok = await confirmBox('Start a big run?',
       `This can add ${recursive && limit >= 1000000 ? 'thousands of' : `up to ${num(estimate)}`} videos and start analyzing them right away.\n\n` +
-      'Big runs take hours or days. You can pause at any time.\n\nContinue?',
-    );
+      'Big runs take hours or days. You can pause at any time.',
+      'Add and analyze');
     if (!ok) return;
   }
   const btn = $('#add-submit');
@@ -1294,10 +1304,10 @@ function viewScopeText() {
 async function writeCaptionsForView() {
   $('#export-menu').open = false;
   const missing = state.summary ? state.summary.captions.missing : 0;
-  if (missing > BIG_RUN && !confirm(
+  if (missing > BIG_RUN && !(await confirmBox('Write captions?',
     `Write captions for every analyzed video ${viewScopeText()} that doesn't have them yet?\n\n` +
     `Up to ${num(missing)} videos at about ${CAPTION_SECS} seconds each (${fmtEta(missing * CAPTION_SECS * 1000)}). You can pause at any time.`,
-  )) return;
+    'Write captions'))) return;
   queueAction('/api/captions', { category: state.category, folder: state.folder, q: state.q },
     (r) => (r.queued ? `Writing captions for ${plural(r.queued, 'video')}` : `Every analyzed video ${viewScopeText()} already has captions`));
 }
@@ -1417,7 +1427,7 @@ function init() {
     const caps = s ? s.captions.queued : 0;
     const what = [videos && plural(videos, 'video waiting to be analyzed', 'videos waiting to be analyzed'),
       caps && plural(caps, 'video waiting for captions', 'videos waiting for captions')].filter(Boolean).join(' and ');
-    if (!confirm(`Clear the queue (${what})?\n\nThey go back to how they were before. Whatever is running now will finish.`)) return;
+    if (!(await confirmBox('Clear the queue?', `${what[0].toUpperCase()}${what.slice(1)}.\n\nThey go back to how they were before. Whatever is running now will finish.`, 'Clear queue'))) return;
     try {
       if (videos) await postJSON('/api/queue/cancel');
       if (caps) await postJSON('/api/captions/cancel');
@@ -1432,10 +1442,10 @@ function init() {
   // Captions & export menu, export dialog, captions setting
   $('#m-captions').addEventListener('click', writeCaptionsForView);
   $('#m-export').addEventListener('click', openExport);
-  $('#m-speech').addEventListener('click', () => {
+  $('#m-speech').addEventListener('click', async () => {
     $('#export-menu').open = false;
     const n = state.summary?.speech?.needs_audio || 0;
-    if (!confirmRun(n)) return;
+    if (!(await confirmRun(n))) return;
     queueAction('/api/analyze', { scope: 'needs_audio', category: state.category, folder: state.folder, q: state.q },
       (r) => (r.queued ? `Analyzing ${plural(r.queued, 'video')} again with speech` : 'Nothing to redo in this view'));
   });
@@ -1444,6 +1454,15 @@ function init() {
     postJSON('/api/export/reveal').catch((e) => toast(e.message));
   });
   $('#exp-start').addEventListener('click', startExport);
+  // Download by opening the file's address: the server sends it as an attachment, so the page stays.
+  // (Unlike the `download` attribute, this also works in the desktop app, which saves it to Downloads.)
+  for (const id of ['#exp-csv', '#exp-json']) {
+    $(id).addEventListener('click', (e) => {
+      e.preventDefault();
+      $('#export-menu').open = false;
+      location.href = e.currentTarget.href;
+    });
+  }
   let expT;
   $('#exp-dest').addEventListener('input', () => { clearTimeout(expT); expT = setTimeout(refreshExportPreview, 400); });
   $('#o-skip-copies').addEventListener('change', refreshExportPreview);
@@ -1458,17 +1477,17 @@ function init() {
     const btn = e.currentTarget;
     if (btn.dataset.scope === 'folder') {
       const f = state.folders.find((x) => x.folder === state.folder);
-      if (!confirmRun(f ? f.pending + f.failed : 0)) return;
+      if (!(await confirmRun(f ? f.pending + f.failed : 0))) return;
       queueAction('/api/analyze', { scope: 'unfinished', folder: state.folder }, (r) => `${plural(r.queued, 'video')} added to the queue`);
     } else {
-      if (!confirmRun(state.summary ? state.summary.counts.pending : 0)) return;
+      if (!(await confirmRun(state.summary ? state.summary.counts.pending : 0))) return;
       queueAction('/api/analyze', { scope: 'pending' }, (r) => `${plural(r.queued, 'video')} added to the queue`);
     }
   });
   $('#retry-failed').addEventListener('click', () =>
     queueAction('/api/analyze', { scope: 'failed' }, (r) => `Retrying ${plural(r.queued, 'video')}`));
   $('#more-btn').addEventListener('click', () => loadVideos('append'));
-  document.addEventListener('click', (e) => {
+  document.addEventListener('click', async (e) => {
     const clear = e.target.closest('[data-clear]');
     if (clear) {
       const k = clear.dataset.clear;
@@ -1483,7 +1502,7 @@ function init() {
     if (of) setFolder(of.dataset.openFolder);
     const af = e.target.closest('[data-analyze-folder]');
     if (af) {
-      if (!confirmRun(Number(af.dataset.n))) return;
+      if (!(await confirmRun(Number(af.dataset.n)))) return;
       queueAction('/api/analyze', { scope: 'unfinished', folder: af.dataset.analyzeFolder },
         (r) => `${plural(r.queued, 'video')} from “${baseName(af.dataset.analyzeFolder)}” added to the queue`);
     }

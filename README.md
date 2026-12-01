@@ -7,6 +7,7 @@
 **Qwen3-VL** sees your videos · **Whisper** hears them · **Ollama** runs it all locally.<br>
 No cloud, no API keys, no per-video cost. Your footage never leaves your computer.
 
+[![Download for Mac](https://img.shields.io/github/v/release/biplobsec21/local-ai-video-analyzer?label=Download%20for%20Mac&logo=apple&color=1f9d63)](https://github.com/biplobsec21/local-ai-video-analyzer/releases/latest)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-black?logo=apple)](#-requirements)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](#-requirements)
 [![Ollama](https://img.shields.io/badge/Ollama-Qwen3--VL-white?logo=ollama&logoColor=black)](https://ollama.com/library/qwen3-vl)
@@ -15,6 +16,8 @@ No cloud, no API keys, no per-video cost. Your footage never leaves your compute
 [![GitHub stars](https://img.shields.io/github/stars/biplobsec21/local-ai-video-analyzer?style=social)](https://github.com/biplobsec21/local-ai-video-analyzer/stargazers)
 
 <img src="docs/screenshots/library.png" width="900" alt="Footage Analyzer library: AI-tagged videos grouped by category with titles, tags and speech badges">
+
+**[⬇️ Download the Mac app](https://github.com/biplobsec21/local-ai-video-analyzer/releases/latest)** (Apple silicon) · or [install from source](#-install)
 
 **If this saves you hours of manual tagging, please ⭐ star the repo.** It helps other creators find it.
 
@@ -149,15 +152,17 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8765
 
 ## 🖥️ Desktop app (beta)
 
-Prefer a regular Mac app to a browser tab? [`desktop/`](desktop) builds **Footage Analyzer.app**: the same
-app in its own window, with the Python engine packed inside (no Python, `uv` or Terminal needed to run it).
+Prefer a regular Mac app to a browser tab? **[Download Footage Analyzer for Mac](https://github.com/biplobsec21/local-ai-video-analyzer/releases/latest)** (`.dmg`, 19 MB,
+Apple silicon): the same app in its own window, with the Python engine packed inside (no Python, `uv` or
+Terminal needed). Open the `.dmg`, drag the app to Applications, then right-click it → **Open** the first time
+(it isn't notarized by Apple yet).
 
 - **First run:** a setup screen checks ffmpeg, Ollama, the vision model, whisper.cpp, the speech models and
   ExifTool, and **Set up everything** installs what's missing (Homebrew needed) with progress bars.
 - **Settings (⌘,):** vision model, frames per video, speech on/off, where the models and the library live.
 - CSV / JSON exports go to `~/Downloads`. Quitting the app stops the engine.
 
-Build it yourself (needs Rust, Node.js and `uv`; Apple silicon, macOS 12+):
+Or build it yourself from [`desktop/`](desktop) (needs Rust, Node.js and `uv`; Apple silicon, macOS 12+):
 
 ```bash
 cd desktop
@@ -302,7 +307,8 @@ flowchart LR
 ## 🗺 Roadmap
 
 - [x] Desktop app (Tauri) with a settings screen and first-run checks: [`desktop/`](desktop)
-- [ ] Notarized `.dmg` download in GitHub Releases
+- [x] `.dmg` download in [GitHub Releases](https://github.com/biplobsec21/local-ai-video-analyzer/releases/latest)
+- [ ] Notarized by Apple (no right-click → Open needed)
 - [ ] Translate Bangla/Arabic speech to English for richer summaries
 - [ ] Run 2 videos in parallel on bigger Macs
 - [ ] More vision models and a side-by-side model comparison view

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Footage Analyzer</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Shown while checking / starting -->
+  <section id="starting" class="center">
+    <div>
+      <div class="logo" style="margin: 0 auto 18px"></div>
+      <p><span class="spinner"></span> <span id="starting-text">Starting Footage Analyzer…</span></p>
+    </div>
+  </section>
+
+  <!-- First run: what's missing, and one button to set it up -->
+  <main id="setup" class="hidden">
+    <div class="brand">
+      <div class="logo"></div>
+      <div>
+        <h1>Welcome to Footage Analyzer</h1>
+        <div class="muted">Everything runs on this Mac. First, a few free tools and AI models are needed.</div>
+      </div>
+    </div>
+
+    <div class="card"><ul class="checks" id="checks"></ul></div>
+
+    <h2>Options</h2>
+    <div class="card" style="padding: 12px 16px; display: grid; gap: 8px">
+      <label class="check"><input type="checkbox" id="opt-speech" checked> Set up speech to text (Whisper, 1.6 GB)</label>
+      <label class="check"><input type="checkbox" id="opt-bangla"> Also download the Bangla speech model (3.1 GB)</label>
+    </div>
+
+    <div id="no-brew" class="msg err hidden">Homebrew is needed to install the tools. Install it from brew.sh (paste its one-line command into Terminal), then click “Check again”.</div>
+
+    <div class="actions">
+      <button class="btn primary" id="go">Set up everything</button>
+      <button class="btn" id="recheck">Check again</button>
+      <span class="grow"></span>
+      <button class="btn link" id="skip">Open the app anyway</button>
+      <button class="btn link" id="settings">Settings…</button>
+    </div>
+    <div id="msg" class="msg hidden"></div>
+    <pre class="log hidden" id="log"></pre>
+  </main>
+
+  <!-- Engine could not start -->
+  <main id="failed" class="hidden">
+    <div class="brand">
+      <div class="logo" style="background: var(--bad)"></div>
+      <div><h1>Footage Analyzer could not start</h1><div class="muted">The analysis engine reported a problem.</div></div>
+    </div>
+    <div class="msg err" id="fail-text"></div>
+    <div class="actions">
+      <button class="btn primary" id="retry">Try again</button>
+      <button class="btn" id="show-log">Show engine log</button>
+      <button class="btn link" id="fail-settings">Settings…</button>
+    </div>
+  </main>
+
+  <script src="setup.js"></script>
+</body>
+</html>

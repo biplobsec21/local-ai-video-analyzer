@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Settings</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main style="padding-top: 24px">
+    <h1>Settings</h1>
+    <p class="muted">Saving restarts the analysis engine. A running queue stops and can be resumed.</p>
+
+    <h2>AI model</h2>
+    <div class="card">
+      <div class="field">
+        <label for="vision_model">Vision model (Ollama)</label>
+        <select id="vision_model">
+          <option value="qwen3-vl:4b-instruct">qwen3-vl:4b-instruct (recommended, 3.3 GB)</option>
+          <option value="qwen3-vl:2b-instruct">qwen3-vl:2b-instruct (faster, smaller, 1.9 GB)</option>
+          <option value="qwen3-vl:8b-instruct">qwen3-vl:8b-instruct (slower, more detail, 6.1 GB)</option>
+          <option value="__custom">Other…</option>
+        </select>
+        <input type="text" id="custom_model" class="hidden" placeholder="Model name as in “ollama list”" style="margin-top: 8px">
+        <small>If the model isn't on this Mac yet, the app offers to download it.</small>
+      </div>
+      <div class="field">
+        <label for="frame_count">Frames looked at per video</label>
+        <input type="number" id="frame_count" min="2" max="12" style="width: 90px">
+        <small>6 is a good balance. More frames: slightly better for long videos, slower.</small>
+      </div>
+      <div class="field">
+        <label for="ollama_url">Ollama address</label>
+        <input type="text" id="ollama_url">
+      </div>
+    </div>
+
+    <h2>Speech</h2>
+    <div class="card">
+      <div class="field">
+        <label class="check" style="font-weight: 600"><input type="checkbox" id="transcribe"> Transcribe speech with Whisper</label>
+        <small>Titles and captions are then written from what is said.</small>
+      </div>
+      <div class="field">
+        <label for="whisper_model_dir">Whisper models folder</label>
+        <div class="row">
+          <input type="text" id="whisper_model_dir">
+          <button class="btn" data-pick="whisper_model_dir">Choose…</button>
+        </div>
+        <small>Already have ggml-large-v3-turbo.bin somewhere? Point here to it instead of downloading again.</small>
+      </div>
+    </div>
+
+    <h2>Library</h2>
+    <div class="card">
+      <div class="field">
+        <label for="library_dir">Library folder</label>
+        <div class="row">
+          <input type="text" id="library_dir">
+          <button class="btn" data-pick="library_dir">Choose…</button>
+        </div>
+        <small>Holds the database, thumbnails and frames (not your videos). Choose an existing library folder to open it.
+          Don't open the same library in two copies of the app at once.</small>
+      </div>
+      <div class="field">
+        <label class="check" style="font-weight: 600"><input type="checkbox" id="keep_awake"> Keep the Mac awake while analyzing</label>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button class="btn primary" id="save">Save and restart</button>
+      <button class="btn" id="cancel">Cancel</button>
+      <span class="grow"></span>
+      <button class="btn link" id="defaults">Reset to defaults</button>
+    </div>
+    <div id="msg" class="msg hidden"></div>
+  </main>
+  <script src="settings.js"></script>
+</body>
+</html>

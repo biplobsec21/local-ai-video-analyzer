@@ -1,0 +1,15 @@
+{
+  "name": "footage-analyzer-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Footage Analyzer desktop app (Tauri) — bundles the local AI video analyzer engine",
+  "scripts": {
+    "engine": "./engine/build.sh",
+    "dev": "tauri dev",
+    "build": "./engine/build.sh && tauri build",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

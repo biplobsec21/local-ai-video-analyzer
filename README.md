@@ -28,6 +28,7 @@ No cloud, no API keys, no per-video cost. Your footage never leaves your compute
 - [Screenshots](#-screenshots)
 - [Requirements](#-requirements)
 - [Install (one command)](#-install)
+- [Desktop app (beta)](#%EF%B8%8F-desktop-app-beta)
 - [Download the AI models](#-ai-models)
 - [How to use it](#-how-to-use-it)
 - [Settings](#%EF%B8%8F-settings)
@@ -143,6 +144,29 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8765
 ```
 
 </details>
+
+---
+
+## 🖥️ Desktop app (beta)
+
+Prefer a regular Mac app to a browser tab? [`desktop/`](desktop) builds **Footage Analyzer.app**: the same
+app in its own window, with the Python engine packed inside (no Python, `uv` or Terminal needed to run it).
+
+- **First run:** a setup screen checks ffmpeg, Ollama, the vision model, whisper.cpp, the speech models and
+  ExifTool, and **Set up everything** installs what's missing (Homebrew needed) with progress bars.
+- **Settings (⌘,):** vision model, frames per video, speech on/off, where the models and the library live.
+- CSV / JSON exports go to `~/Downloads`. Quitting the app stops the engine.
+
+Build it yourself (needs Rust, Node.js and `uv`; Apple silicon, macOS 12+):
+
+```bash
+cd desktop
+npm install
+npm run build
+```
+
+You get `Footage Analyzer.app` and a `.dmg` in `desktop/src-tauri/target/release/bundle/`. The build is not
+notarized: the first time, right-click the app → **Open**. Details: [desktop/README.md](desktop/README.md).
 
 ---
 
@@ -277,7 +301,8 @@ flowchart LR
 
 ## 🗺 Roadmap
 
-- [ ] Desktop app (Tauri) with a settings screen and first-run checks
+- [x] Desktop app (Tauri) with a settings screen and first-run checks: [`desktop/`](desktop)
+- [ ] Notarized `.dmg` download in GitHub Releases
 - [ ] Translate Bangla/Arabic speech to English for richer summaries
 - [ ] Run 2 videos in parallel on bigger Macs
 - [ ] More vision models and a side-by-side model comparison view

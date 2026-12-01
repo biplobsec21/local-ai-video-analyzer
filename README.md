@@ -157,6 +157,19 @@ Apple silicon): the same app in its own window, with the Python engine packed in
 Terminal needed). Open the `.dmg`, drag the app to Applications, then right-click it → **Open** the first time
 (it isn't notarized by Apple yet).
 
+<img src="docs/screenshots/desktop-library.jpg" width="900" alt="Footage Analyzer Mac app: the video library in its own window">
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/desktop-setup.jpg" alt="First-run setup screen: checks the tools and AI models and installs what is missing"></td>
+<td width="50%" align="center"><img src="docs/screenshots/desktop-settings.jpg" width="330" alt="Settings window: vision model, frames per video, Ollama address, speech and folders"></td>
+</tr>
+<tr>
+<td align="center"><b>First run:</b> checks and installs the tools and models</td>
+<td align="center"><b>Settings (⌘,)</b></td>
+</tr>
+</table>
+
 - **First run:** a setup screen checks ffmpeg, Ollama, the vision model, whisper.cpp, the speech models and
   ExifTool, and **Set up everything** installs what's missing (Homebrew needed) with progress bars.
 - **Settings (⌘,):** vision model, frames per video, speech on/off, where the models and the library live.
@@ -167,10 +180,12 @@ Or build it yourself from [`desktop/`](desktop) (needs Rust, Node.js and `uv`; A
 ```bash
 cd desktop
 npm install
-npm run build
+npm run build      # Footage Analyzer.app + .dmg
 ```
 
-You get `Footage Analyzer.app` and a `.dmg` in `desktop/src-tauri/target/release/bundle/`. The build is not
+You get `Footage Analyzer.app` and a `.dmg` in `desktop/src-tauri/target/release/bundle/`. No need for the
+`.dmg`? `npm run app` builds only the `.app`, and `npm run engine && npm run dev` opens the app straight from
+the source (for development). The build is not
 notarized: the first time, right-click the app → **Open**. Details: [desktop/README.md](desktop/README.md).
 
 ---

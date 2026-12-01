@@ -46,17 +46,19 @@ Needs: macOS 12+ on Apple silicon, Rust (`rustup`), Node.js, [`uv`](https://docs
 npm install
 ```
 
-```bash
-npm run build
-```
+Then, in this `desktop/` folder, one of:
 
-Run both in this `desktop/` folder. This builds the engine (`engine/build.sh`, from the repository root,
-or set `ENGINE_SRC`) and then the app. Output:
+| Command | What you get |
+|---|---|
+| `npm run build` | `Footage Analyzer.app` **and** the `.dmg` to share (~2 min) |
+| `npm run app` | Only `Footage Analyzer.app`, no `.dmg` |
+| `npm run engine` once, then `npm run dev` | Opens the app straight from the source (a quick debug build, nothing bundled). Run `npm run engine` again after changing the Python engine. |
 
-- `src-tauri/target/release/bundle/macos/Footage Analyzer.app` (~23 MB)
-- `src-tauri/target/release/bundle/dmg/Footage Analyzer_0.1.0_aarch64.dmg` (~19 MB)
+Both builds first freeze the engine (`engine/build.sh`, from the repository root, or set `ENGINE_SRC`).
+Output in `src-tauri/target/release/bundle/`:
 
-For development: `npm run engine` once (after engine changes), then `npm run dev`.
+- `macos/Footage Analyzer.app` (~23 MB): open it from there or drag it to Applications
+- `dmg/Footage Analyzer_0.1.0_aarch64.dmg` (~19 MB)
 
 The app icon is drawn by `scripts/make_icon.py`. To change it, edit the script, then:
 

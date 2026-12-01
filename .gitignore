@@ -1,0 +1,14 @@
+# Your library, frames, thumbnails, uploads and downloaded models
+data/
+# Private local settings
+.env
+# Python
+.venv/
+__pycache__/
+*.pyc
+# Benchmark inputs/outputs point at your own videos
+bench/results/
+bench/videos.txt
+bench/ground_truth.md
+# macOS
+.DS_Store

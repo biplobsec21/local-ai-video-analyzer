@@ -1,0 +1,302 @@
+<div align="center">
+
+# 🎬 Footage Analyzer
+
+### Local AI video analyzer: auto-tag, describe, transcribe and caption thousands of videos, 100% offline on your Mac
+
+**Qwen3-VL** sees your videos · **Whisper** hears them · **Ollama** runs it all locally.<br>
+No cloud, no API keys, no per-video cost. Your footage never leaves your computer.
+
+[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-black?logo=apple)](#-requirements)
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](#-requirements)
+[![Ollama](https://img.shields.io/badge/Ollama-Qwen3--VL-white?logo=ollama&logoColor=black)](https://ollama.com/library/qwen3-vl)
+[![Whisper](https://img.shields.io/badge/whisper.cpp-large--v3-6e40c9)](https://github.com/ggml-org/whisper.cpp)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/biplobsec21/local-ai-video-analyzer?style=social)](https://github.com/biplobsec21/local-ai-video-analyzer/stargazers)
+
+<img src="docs/screenshots/library.png" width="900" alt="Footage Analyzer library: AI-tagged videos grouped by category with titles, tags and speech badges">
+
+**If this saves you hours of manual tagging, please ⭐ star the repo.** It helps other creators find it.
+
+</div>
+
+---
+
+## Contents
+
+- [What it does](#-what-it-does)
+- [Screenshots](#-screenshots)
+- [Requirements](#-requirements)
+- [Install (one command)](#-install)
+- [Download the AI models](#-ai-models)
+- [How to use it](#-how-to-use-it)
+- [Settings](#%EF%B8%8F-settings)
+- [Performance](#-performance)
+- [How it works](#-how-it-works)
+- [Troubleshooting](#-troubleshooting)
+- [Roadmap](#-roadmap)
+
+---
+
+## ✨ What it does
+
+Point it at a folder (or a whole drive) of videos. For **every** video it writes:
+
+| | |
+|---|---|
+| 🏷️ **Category & topic** | `nature / waterfall`, `food / cooking`, `religion / prayer`… from a fixed list, so your library stays consistent |
+| 📝 **Description** | 1–2 sentences of what happens in the video |
+| 🔎 **Search tags** | 8–15 tags, plus objects, mood, time of day, footage type (real / CGI-AI / animation / slideshow), camera movement |
+| 🎙️ **Transcript** | Whisper speech-to-text for the **whole video**, timestamped, in 90+ languages (English, Bangla, Arabic, Hindi, Urdu…) |
+| ✍️ **Ready-to-post captions** | Title + caption + hashtags for **YouTube Shorts, Instagram Reels, TikTok and Facebook** |
+| 📦 **Export** | Renamed copies with title/keywords written **into the file** (exiftool), Finder tags, caption `.txt` files, CSV/JSON |
+
+Built for **big libraries**: it imported a 36,797-video drive in 4 seconds, skips duplicate files automatically,
+retries failures, pauses itself if the drive is unplugged, and resumes after a restart.
+
+**Highlights**
+
+- 🔒 **Fully local & private**: after the one-time model download, it works offline
+- 🧠 **Sees *and* hears**: the transcript is used for the description, and the title is written from what is said
+  (in the spoken language: English speech → English title, Bangla speech → Bangla title)
+- ⚡ **Fast**: ~8.6 s per video on an M4 Pro, thanks to a frame-grid trick that made it **3× faster with better accuracy**
+- ♻️ **Duplicate detection**: byte-identical copies reuse results in ~0.2 s (one test folder held the same video 557 times)
+- ✏️ **Edit transcripts** line by line with start/end times and a play-from-here button
+- 🗂️ **Folders view, search, filters, grid/list, light & dark mode**
+- 🧪 **Benchmark tool** to compare models and settings on your own videos
+
+---
+
+## 📸 Screenshots
+
+| Video details: speech + transcript | Captions for every platform |
+|---|---|
+| <img src="docs/screenshots/detail-speech.png" alt="Detail panel with video, AI description, speech summary and timestamped transcript"> | <img src="docs/screenshots/captions.png" alt="Ready-to-post YouTube Shorts, Instagram, TikTok and Facebook captions with hashtags"> |
+| **Live progress for big runs** | **Edit the transcript with timestamps** |
+| <img src="docs/screenshots/progress.png" alt="Progress panel showing extract frames, listen, vision model and save steps"> | <img src="docs/screenshots/transcript-editor.png" alt="Transcript editor with start and end time per line"> |
+| **Add a folder or drag & drop** | **Export renamed copies with metadata** |
+| <img src="docs/screenshots/add-videos.png" alt="Add videos dialog with a folder picker"> | <img src="docs/screenshots/export.png" alt="Export dialog: category folders, descriptive file names, metadata, Finder tags, caption files"> |
+
+<div align="center"><img src="docs/screenshots/list-dark.png" width="860" alt="List view in dark mode"><br><sub>List view, dark mode. Demo clips: free stock footage from <a href="https://www.pexels.com">Pexels</a>.</sub></div>
+
+---
+
+## 💻 Requirements
+
+| | Minimum | Recommended (what it was built and tested on) |
+|---|---|---|
+| **Computer** | Mac with **Apple Silicon** (M1 or newer) | M4 Pro |
+| **Memory (RAM)** | 8 GB with the small `--small` (2B) model | **16 GB or more** for the default 4B model (tested with 24 GB) |
+| **Operating system** | A recent macOS | Tested on macOS 27 |
+| **Free disk space** | ~6 GB for the models | +3.1 GB for accurate Bangla speech, +~0.4 MB per analyzed video |
+| **Software** | [Homebrew](https://brew.sh) — the setup script installs everything else | |
+| **Internet** | Only for the one-time setup (tools + model downloads) | |
+
+What gets installed (all free and open source): **Ollama** (runs the vision model), **whisper.cpp** (speech),
+**ffmpeg** (frames & audio), **exiftool** (writes metadata), **uv** (Python 3.12 + packages).
+No GPU server, Docker, database server or cloud account is needed: the library is a single SQLite file.
+
+> **Linux:** should work with a manual install (Ollama, ffmpeg, exiftool, whisper.cpp built from source, uv), but it
+> is untested; *Show in Finder*, Finder tags and keep-awake are macOS-only. **Windows:** not supported (WSL is untested).
+> **Intel Macs:** may work but will be slow.
+
+---
+
+## 🚀 Install
+
+```bash
+git clone https://github.com/biplobsec21/local-ai-video-analyzer.git
+cd local-ai-video-analyzer
+./scripts/setup.sh
+./scripts/start.sh
+```
+
+`setup.sh` installs the tools with Homebrew, starts Ollama, downloads the AI models (~5 GB) and the Python packages.
+It is safe to run again: anything already installed or downloaded is skipped.
+`start.sh` starts the app and opens **http://127.0.0.1:8765** in your browser.
+
+| Setup option | What it does |
+|---|---|
+| `./scripts/setup.sh --bangla` | Also downloads Whisper **large-v3** (3.1 GB): accurate Bangla and better language detection |
+| `./scripts/setup.sh --small` | Uses the lighter **Qwen3-VL 2B** vision model (~45% faster, 8 GB Macs) |
+
+<details>
+<summary><b>Manual install (step by step)</b></summary>
+
+```bash
+# 1. Tools
+brew install ffmpeg exiftool whisper-cpp ollama uv
+brew services start ollama
+
+# 2. Vision model (3.3 GB)
+ollama pull qwen3-vl:4b-instruct
+
+# 3. Speech models
+mkdir -p data/models
+curl -L -o data/models/ggml-large-v3-turbo.bin  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin   # 1.6 GB
+curl -L -o data/models/ggml-silero-v5.1.2.bin   https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin     # 0.9 MB
+curl -L -o data/models/ggml-large-v3.bin        https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin          # 3.1 GB, optional (Bangla)
+
+# 4. Python packages and start
+uv sync
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8765
+```
+
+</details>
+
+---
+
+## 🧠 AI models
+
+| Model | Size | Used for | Where it comes from |
+|---|---|---|---|
+| **Qwen3-VL 4B Instruct** (`qwen3-vl:4b-instruct`) | 3.3 GB | Understanding the video frames, writing descriptions, tags and captions | `ollama pull` |
+| Qwen3-VL 2B Instruct (optional) | 1.9 GB | Faster, lighter alternative | `ollama pull qwen3-vl:2b-instruct` |
+| **Whisper large-v3-turbo** | 1.6 GB | Speech-to-text for most languages (fast) | [whisper.cpp models](https://huggingface.co/ggerganov/whisper.cpp) |
+| Whisper large-v3 (optional) | 3.1 GB | Bangla speech + reliable language detection | [whisper.cpp models](https://huggingface.co/ggerganov/whisper.cpp) |
+| **Silero VAD** | 0.9 MB | Detects voice, so music and silence don't become made-up text | [ggml-org/whisper-vad](https://huggingface.co/ggml-org/whisper-vad) |
+
+**Already have Whisper models** (for example from [AI Caption Studio](https://github.com/biplobsec21/ai-caption-studio))?
+Point the app at them instead of downloading again: create a `.env` file with
+`WHISPER_MODEL_DIR=/path/to/your/models` (see [`.env.example`](.env.example)).
+
+**Use another vision model:** any Ollama vision model works, e.g. `VISION_MODEL=qwen3-vl:8b-instruct` in `.env`.
+Use the [benchmark tool](bench/README.md) to compare them on your own videos.
+
+---
+
+## 📖 How to use it
+
+1. **Add videos**: click **Add videos** → browse to a folder (or a whole drive) → choose how many → **Add**.
+   Videos stay where they are; the app only remembers their location. You can also drag & drop files onto the window.
+   Tick **Also write captions** to get social captions automatically.
+2. **Watch it work**: the progress bar shows each step (*Extract frames → Listen → Vision model → Save tags*),
+   how many are done and the time left. **Pause**, **Resume** or **Clear queue** at any time.
+3. **Browse & search**: filter by status or category in the sidebar, search tags, descriptions *and transcripts*
+   (press <kbd>/</kbd>), sort, switch between grid and list. **Folders** shows progress per folder.
+4. **Open a video** for everything about it: player, description, mood, *What's said* (transcript), captions,
+   search tags, details, and the frames the model looked at. Use <kbd>←</kbd> <kbd>→</kbd> to move between videos.
+5. **Speech**: **Edit** the transcript line by line (start/end time, text, ▶ play from that line, add/delete lines),
+   or **Transcribe again**. Edited transcripts are kept when a video is re-analyzed.
+6. **Captions**: pick a platform tab and **Copy for Instagram** (caption + hashtags in one click). The title is
+   written from the speech when there is speech, otherwise from what is seen. **Rewrite** for a new version.
+7. **Export**: **Captions & export →**
+   - **Export videos with metadata…**: renamed copies (e.g. `Nature/forest-waterfall-wildflowers-383547.mp4`) with
+     title, description and keywords inside the file, Finder tags, and a ready-to-paste caption `.txt`. Originals are never changed.
+   - **Download spreadsheet (CSV)** / **JSON**: everything, including captions and transcripts.
+8. **Delete**: *Remove from library* (file stays) or *Move file to Trash* (recoverable).
+
+---
+
+## ⚙️ Settings
+
+Copy [`.env.example`](.env.example) to `.env` and change what you need. The most useful ones:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `VISION_MODEL` | `qwen3-vl:4b-instruct` | Ollama vision model |
+| `FRAME_COUNT` / `FRAME_LAYOUT` | `6` / `sheet` | Frames per video; `sheet` tiles them into one image (3× faster) |
+| `TRANSCRIBE` | `1` | Listen for speech (`0` = off) |
+| `WHISPER_MODEL_DIR` | `data/models` | Where the Whisper models are |
+| `WHISPER_MAX_SECONDS` / `WHISPER_SLOW_MAX_SECONDS` | `0` | Seconds of speech to transcribe (`0` = whole video); the SLOW one is for Bangla |
+| `SPEECH_TEXT_LANGS` | `en` | Languages whose transcript the vision model reads |
+| `MAX_ATTEMPTS` | `3` | Automatic retries per video |
+| `KEEP_AWAKE` | `1` | Keep the Mac awake while the queue runs |
+| `EXPORT_DIR` | `~/Movies/Footage Analyzer Export` | Default export folder |
+
+---
+
+## 📊 Performance
+
+Measured on a Mac with an **M4 Pro (24 GB)**:
+
+| Task | Time |
+|---|---|
+| Analyze one video (Qwen3-VL 4B, 6-frame grid) | **~8.6 s** (≈ 420 videos/hour) |
+| Copy of a video already analyzed | **~0.2 s** (results reused) |
+| Speech: music or silence | < 1 s |
+| Speech: English (turbo) | ~5 s per minute of video |
+| Speech: Bangla (large-v3) | ~3× the video length |
+| Captions for all 4 platforms | ~6 s |
+| Import 36,797 videos from a USB drive | 4 s |
+| Library views with 36,800 videos | < 25 ms each |
+| Export 10 videos with metadata | 1.6 s |
+
+**Why the frame grid matters.** Ollama charges ~1,000 tokens per image regardless of its size, so sending 6 separate
+frames was slow. Tiling them into a single grid image changed everything (10 varied test videos):
+
+| Setting | Seconds per video | Correct category |
+|---|---|---|
+| 4B, 6 separate frames | 24.8 | 5 / 10 |
+| 4B, 3 separate frames | 13.7 | 8 / 10 |
+| **4B, 6 frames in one grid + improved prompt (default)** | **8.3** | **10 / 10** |
+| 2B, 6 frames in one grid + improved prompt | 4.6 | 10 / 10 |
+
+---
+
+## 🔍 How it works
+
+```mermaid
+flowchart LR
+    A[Video file] --> B[ffmpeg<br/>6 evenly spaced frames<br/>tiled into one grid]
+    A --> C[whisper.cpp + Silero VAD<br/>speech → timestamped transcript]
+    B --> D[Qwen3-VL via Ollama<br/>JSON schema output]
+    C --> D
+    D --> E[(SQLite library<br/>category · tags · description)]
+    E --> F[Caption writer<br/>title from speech · per-platform captions]
+    E --> G[Export<br/>exiftool metadata · Finder tags · CSV/JSON]
+```
+
+- **Frames**: ffmpeg grabs 6 frames spread across the video and tiles them into one image.
+- **Speech**: a fast Whisper pass with voice detection; if there is speech, the language is confirmed with large-v3,
+  then the whole video is transcribed (Bangla with large-v3 in 10-second pieces so long sentences aren't cut off).
+- **Vision**: Qwen3-VL gets the grid (and the English transcript) and must answer in a fixed JSON shape, so every
+  video in the library has the same fields. Categories come from a fixed list with definitions.
+- **Library**: one SQLite file; tags in their own table for fast search. A background queue processes one video
+  at a time and survives restarts.
+- **Honesty rules**: the model is told not to guess places, brands or people, and not to translate text it can't
+  read reliably (e.g. Bangla on screen), because a confident wrong tag is worse than none.
+
+**Tech stack:** Python 3.12 · FastAPI · SQLite · vanilla HTML/CSS/JS (no build step) · Ollama · whisper.cpp · ffmpeg · exiftool.
+
+---
+
+## 🛠 Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| Sidebar says *Ollama is not running* | `brew services start ollama` |
+| *Model not installed* | `ollama pull qwen3-vl:4b-instruct` |
+| *Whisper model not found* | Run `./scripts/setup.sh`, or set `WHISPER_MODEL_DIR` in `.env` |
+| Queue *Paused automatically: drive not connected* | Plug the drive in and press **Resume**; nothing was marked as failed |
+| Bangla transcription is slow | Expected (~3× real time with large-v3); set `WHISPER_SLOW_MAX_SECONDS=60` to only do the first minute |
+| Out of memory / very slow on 8 GB | `./scripts/setup.sh --small` (2B model) |
+| Spotlight doesn't find exported keywords | Use the Finder tags instead; Spotlight ignores keywords inside video files |
+
+---
+
+## 🗺 Roadmap
+
+- [ ] Desktop app (Tauri) with a settings screen and first-run checks
+- [ ] Translate Bangla/Arabic speech to English for richer summaries
+- [ ] Run 2 videos in parallel on bigger Macs
+- [ ] More vision models and a side-by-side model comparison view
+
+Ideas and pull requests are welcome: open an issue.
+
+---
+
+## 🙏 Credits
+
+[Qwen3-VL](https://github.com/QwenLM/Qwen3-VL) · [Ollama](https://ollama.com) · [whisper.cpp](https://github.com/ggml-org/whisper.cpp) ·
+[OpenAI Whisper](https://github.com/openai/whisper) · [Silero VAD](https://github.com/snakers4/silero-vad) ·
+[FFmpeg](https://ffmpeg.org) · [ExifTool](https://exiftool.org) · [FastAPI](https://fastapi.tiangolo.com) ·
+demo clips from [Pexels](https://www.pexels.com).
+
+Also by the same author: **[AI Caption Studio](https://github.com/biplobsec21/ai-caption-studio)**, free offline animated captions for Reels, Shorts and TikTok.
+
+## 📄 License
+
+[MIT](LICENSE): free for personal and commercial use.
+
+<div align="center"><br><b>⭐ If Footage Analyzer helps you, star the repo so more creators can find it.</b></div>

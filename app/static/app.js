@@ -1,0 +1,1574 @@
+'use strict';
+
+/* =========================================================
+   Helpers
+   ========================================================= */
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const words = (v) => String(v ?? '').replace(/_/g, ' ');
+const human = (v) => { const s = words(v).trim(); return s ? s[0].toUpperCase() + s.slice(1) : s; };
+const num = (n) => Number(n || 0).toLocaleString();
+const plural = (n, w, many = `${w}s`) => `${num(n)} ${n === 1 ? w : many}`;
+const icon = (name, cls = 'ic') => `<svg class="${cls}"><use href="#i-${name}"/></svg>`;
+const baseName = (p) => String(p || '').split('/').filter(Boolean).pop() || p;
+
+function fmtDur(s) {
+  if (s == null) return '';
+  s = Math.round(s);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+function fmtSecs(ms) { return ms == null ? '—' : `${(ms / 1000).toFixed(1)} s`; }
+function fmtEta(ms) {
+  const s = ms / 1000;
+  if (s < 60) return `${Math.max(1, Math.round(s))} s`;
+  if (s < 5400) return `${Math.round(s / 60)} min`;
+  if (s < 172800) return `${(s / 3600).toFixed(1)} hours`;
+  return `${(s / 86400).toFixed(1)} days`;
+}
+
+const CAT_COLORS = {
+  nature: '#2f9e6b', animals: '#d08a1e', people: '#e0703a', sports: '#3b7fd1', fitness: '#d9488f',
+  travel: '#1597a6', city: '#6366d9', vehicles: '#64748b', technology: '#2b8bd6', food: '#e2732b',
+  art: '#8b5cf6', music: '#c2418a', entertainment: '#e5484d', education: '#14918a', quotes_and_text: '#8a8f98',
+  religion: '#a8741a', fashion: '#e05599', home: '#3fa45b', business: '#475569', other: '#9aa3ad',
+};
+const catColor = (c) => CAT_COLORS[c] || '#9aa3ad';
+const catDot = (c) => `<span class="cat-dot" style="background:${catColor(c)}"></span>`;
+const FOOTAGE = {
+  real_footage: 'Real footage', cgi_or_ai_generated: 'CGI / AI-generated', animation: 'Animation',
+  slideshow_or_photos: 'Photo slideshow', screen_recording: 'Screen recording', mixed: 'Mixed footage',
+};
+const footage = (f) => FOOTAGE[f] || human(f) || '—';
+const LANG = {
+  en: 'English', bn: 'Bangla', ar: 'Arabic', hi: 'Hindi', ur: 'Urdu', es: 'Spanish', fr: 'French', de: 'German',
+  pt: 'Portuguese', ru: 'Russian', tr: 'Turkish', id: 'Indonesian', ms: 'Malay', fa: 'Persian', it: 'Italian',
+  ja: 'Japanese', ko: 'Korean', zh: 'Chinese',
+};
+
+const VIEW_TITLES = {
+  all: 'All videos', pending: 'Not analyzed', active: 'In progress', done: 'Analyzed',
+  failed: 'Needs attention', duplicate: 'Copies (results reused)',
+};
+const STATUS = {
+  pending: { label: 'Not analyzed', icon: 'clock' },
+  queued: { label: 'Waiting', icon: 'clock' },
+  analyzing: { label: 'Analyzing', icon: 'spark' },
+  failed: { label: 'Failed', icon: 'alert' },
+};
+const VIDEO_RE = /\.(mp4|mov|m4v|webm|mkv|avi)$/i;
+const PAGE = 120;
+const BIG_RUN = 200; // ask before starting a run larger than this
+
+const state = {
+  page: 'library', // library | folders
+  status: 'all',
+  category: '',
+  folder: '',
+  q: '',
+  sort: localStorage.getItem('sort') || 'newest',
+  view: localStorage.getItem('view') || 'grid',
+  videos: [],
+  total: 0,
+  folders: [],
+  summary: null,
+  listKey: '',
+  seq: 0,
+  loadingMore: false,
+  open: null,
+  wasRunning: false,
+  importRunning: false,
+  captionsRunning: false,
+  exportRunning: false,
+  capTab: localStorage.getItem('capTab') || 'instagram',
+  editing: null, // id of the video whose transcript is being edited
+};
+const CAPTION_SECS = 6; // measured: ~6 s per video for captions
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, opts);
+  let data = null;
+  try { data = await res.json(); } catch { /* empty body */ }
+  if (!res.ok) {
+    const d = data && data.detail;
+    throw new Error(typeof d === 'string' ? d : d ? JSON.stringify(d) : `${res.status} ${res.statusText}`);
+  }
+  return data;
+}
+const postJSON = (path, body = {}) =>
+  api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+function toast(text) {
+  const t = $('#toast');
+  t.textContent = text;
+  t.classList.add('show');
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.remove('show'), 3200);
+}
+async function copy(text, what) {
+  try { await navigator.clipboard.writeText(text); toast(`${what} copied`); } catch { toast('Could not copy'); }
+}
+
+function displayTitle(v) {
+  const captionTitle = v.caption_title || (v.captions && v.captions.title);
+  if (v.status === 'done' && captionTitle) return captionTitle;
+  if (v.status === 'done' && v.scene && v.scene !== 'unknown') return human(v.scene);
+  if (v.status === 'done' && v.subcategory) return human(v.subcategory);
+  return v.file_name;
+}
+
+/* Ask before starting a run that will take hours or days. */
+function confirmRun(count) {
+  if (count <= BIG_RUN) return true;
+  const avg = (state.summary && state.summary.avg_ms) || 8600;
+  return confirm(
+    `Analyze ${num(count)} videos?\n\nAt about ${fmtSecs(avg)} each this takes roughly ${fmtEta(count * avg)} ` +
+    '(copies of videos already analyzed are much faster).\n\nThe Mac is kept awake while it runs, and you can pause at any time.',
+  );
+}
+
+/* =========================================================
+   Status polling
+   ========================================================= */
+async function pollOnce() {
+  try {
+    const s = await api('/api/status');
+    state.summary = s;
+    renderSidebar(s);
+    renderActivity(s);
+    renderHeader();
+    const key = JSON.stringify([s.counts, s.last_change, s.current && s.current.id, s.current && s.current.stage]);
+    if (key !== state.listKey) {
+      state.listKey = key;
+      await loadVideos('refresh');
+      await refreshOpen();
+    }
+  } catch {
+    renderEngine({ ollama: false, error: 'The app server is not reachable' });
+  }
+}
+async function pollLoop() {
+  await pollOnce();
+  setTimeout(pollLoop, 2000);
+}
+
+function renderEngine(e) {
+  const el = $('#engine');
+  el.classList.toggle('ok', !!(e.ollama && e.model_ready));
+  el.classList.toggle('bad', !(e.ollama && e.model_ready));
+  $('.engine-text', el).textContent = e.ollama && e.model_ready ? `${e.model} ready` : (e.error || 'Vision model unavailable');
+}
+
+function updateNav() {
+  $$('.nav-item[data-status]').forEach((b) => b.classList.toggle(
+    'on', state.page === 'library' && !state.category && b.dataset.status === state.status,
+  ));
+  $('.nav-item[data-page="folders"]').classList.toggle('on', state.page === 'folders');
+  $$('#cat-nav .nav-item').forEach((b) => b.classList.toggle('on', state.page === 'library' && b.dataset.cat === state.category));
+}
+
+function renderSpeechEngine(sp) {
+  const el = $('#speech-engine');
+  if (!sp) { el.hidden = true; return; }
+  el.hidden = false;
+  el.classList.toggle('ok', sp.ok);
+  el.classList.toggle('bad', !sp.ok);
+  $('.engine-text', el).textContent = sp.ok ? `Whisper ${sp.model} ready` : sp.reason;
+}
+
+function renderSidebar(s) {
+  renderEngine(s.engine);
+  renderSpeechEngine(s.speech);
+  const c = s.counts;
+  const values = {
+    total: c.total, pending: c.pending, active: c.queued + c.analyzing, done: c.done,
+    failed: c.failed, duplicate: c.duplicate, folders: c.folders,
+  };
+  $$('[data-count]').forEach((el) => { el.textContent = num(values[el.dataset.count]); });
+  $('.nav-item[data-status="failed"]').classList.toggle('has', c.failed > 0);
+  $('.nav-item[data-status="duplicate"]').hidden = !c.duplicate;
+
+  const cats = s.categories || [];
+  if (state.category && !cats.some((x) => x.name === state.category)) state.category = '';
+  $('#cat-label').hidden = !cats.length;
+  $('#cat-nav').innerHTML = cats.map((x) => `
+    <button class="nav-item" data-cat="${esc(x.name)}">
+      ${catDot(x.name)}<span>${esc(human(x.name))}</span><em>${num(x.count)}</em>
+    </button>`).join('');
+  updateNav();
+}
+
+function importMessage(imp) {
+  if (imp.state === 'error') return `Import stopped: ${imp.error}`;
+  if (!imp.added) {
+    return imp.already ? `No new videos: all ${num(imp.already)} were already in the library` : 'No videos found in that folder';
+  }
+  const parts = [`Added ${plural(imp.added, 'video')}`];
+  if (imp.already) parts.push(`${num(imp.already)} already in the library`);
+  return `${parts.join(', ')}${imp.state === 'cancelled' ? ' (import stopped)' : ''}${imp.analyze ? ' — analyzing now' : ''}`;
+}
+
+function exportMessage(job) {
+  if (job.state === 'error') return `Export stopped: ${job.errors[job.errors.length - 1] || 'unknown error'}`;
+  const parts = [`Exported ${plural(job.done, 'video')}`];
+  if (job.skipped) parts.push(`${num(job.skipped)} already there`);
+  if (job.failed) parts.push(`${num(job.failed)} failed`);
+  if (job.warnings) parts.push(`${num(job.warnings)} with warnings`);
+  return `${parts.join(', ')}${job.state === 'cancelled' ? ' (stopped)' : ''}`;
+}
+
+function renderExport(s) {
+  const job = s.export;
+  const running = !!(job && job.state === 'running');
+  if (state.exportRunning && !running && job) toast(exportMessage(job));
+  state.exportRunning = running;
+  $('#m-open-export').hidden = !job;
+  const block = $('#act-export');
+  block.hidden = !running;
+  if (!running) return false;
+  const finished = job.done + job.skipped + job.failed;
+  $('#exp-title').textContent = `Exporting ${num(finished)} of ${plural(job.total, 'video')}`;
+  $('#exp-eta').textContent = `${(job.bytes_done / 1e9).toFixed(1)} of ${(job.bytes_total / 1e9).toFixed(1)} GB`;
+  $('#exp-bar').style.width = `${job.total ? Math.round((finished / job.total) * 100) : 0}%`;
+  $('#exp-file').innerHTML = job.current ? `Copying <b>${esc(job.current)}</b> to ${esc(job.dest)}` : esc(job.dest);
+  return true;
+}
+
+function renderActivity(s) {
+  const c = s.counts;
+  const cap = s.captions || { queued: 0, writing: 0 };
+  const imp = s.import;
+  const paused = s.paused;
+  const importing = !!(imp && imp.state === 'running');
+  const remaining = c.queued + c.analyzing;
+  const capLeft = cap.queued + cap.writing;
+  const tr = s.transcriptions || { queued: 0, running: 0 };
+  const transLeft = tr.queued + tr.running;
+  const box = $('#activity');
+
+  if (state.importRunning && !importing && imp) toast(importMessage(imp));
+  state.importRunning = importing;
+  if (state.wasRunning && !remaining && !paused) {
+    const b = s.batch || {};
+    const bits = [`${plural(b.done || 0, 'video')} analyzed`];
+    if (b.duplicates) bits.push(`${num(b.duplicates)} ${b.duplicates === 1 ? 'copy' : 'copies'} reused`);
+    if (b.failed) bits.push(`${num(b.failed)} failed`);
+    toast(`Finished: ${bits.join(', ')}`);
+  }
+  state.wasRunning = remaining > 0;
+  if (state.captionsRunning && !capLeft && !paused) toast('Captions are ready');
+  state.captionsRunning = capLeft > 0;
+
+  const exporting = renderExport(s);
+  if (state.transRunning && !transLeft && !paused) toast('New transcript is ready');
+  state.transRunning = transLeft > 0;
+  const mainVisible = importing || remaining > 0 || capLeft > 0 || transLeft > 0 || !!paused;
+  $('#act-main').hidden = !mainVisible;
+  box.hidden = !(mainVisible || exporting);
+  if (!mainVisible) return;
+  box.classList.toggle('paused', !!paused);
+
+  // Only captions left: a simpler panel without the frame/vision steps.
+  if (!remaining && (capLeft || transLeft)) {
+    $('#act-icon').outerHTML = paused
+      ? `<svg id="act-icon" class="ic pause-ic"><use href="#i-pause"/></svg>`
+      : '<span id="act-icon" class="spinner"></span>';
+    $('#act-count').textContent = transLeft
+      ? `${paused ? 'Paused · ' : ''}Transcribing again · ${plural(transLeft, 'video')} left`
+      : `${paused ? 'Paused · ' : ''}Writing captions · ${plural(capLeft, 'video')} left`;
+    $('#act-eta').textContent = paused || transLeft ? '' : `about ${fmtEta(capLeft * CAPTION_SECS * 1000)} left`;
+    const reason = $('#act-reason');
+    reason.hidden = !(paused && paused.reason);
+    reason.textContent = paused && paused.reason ? paused.reason : '';
+    $('#act-progress').hidden = true;
+    const cur = s.current;
+    const doing = cur && (cur.stage === 'captions' || cur.stage === 'transcribe');
+    $('#act-stats').innerHTML = [doing ? `Now: <b>${esc(cur.file_name)}</b>` : '',
+      transLeft && capLeft ? `then captions for <b>${num(capLeft)}</b>` : ''].filter(Boolean).join(' · ');
+    $('#q-pause').hidden = !!paused;
+    $('#q-resume').hidden = !paused;
+    $('#q-cancel').hidden = !cap.queued;
+    $('#imp-cancel').hidden = !importing;
+    return;
+  }
+
+  const b = s.batch || {};
+  const finished = (b.done || 0) + (b.duplicates || 0) + (b.failed || 0);
+  const total = finished + remaining;
+
+  $('#act-icon').outerHTML = paused
+    ? `<svg id="act-icon" class="ic pause-ic"><use href="#i-pause"/></svg>`
+    : '<span id="act-icon" class="spinner"></span>';
+
+  let title;
+  if (paused) title = `${paused.auto ? 'Paused automatically' : 'Paused'}${remaining ? ` · ${plural(remaining, 'video')} waiting` : ''}`;
+  else if (remaining) title = `Analyzing ${plural(total, 'video')} · ${num(finished)} done`;
+  else title = 'Importing videos…';
+  $('#act-count').textContent = title;
+  $('#act-eta').textContent = !paused && remaining && s.avg_ms ? `about ${fmtEta(remaining * s.avg_ms)} left` : '';
+
+  const reason = $('#act-reason');
+  const why = paused && (paused.reason || (!remaining ? 'New videos you add will wait until you press Resume.' : ''));
+  reason.hidden = !why;
+  reason.textContent = why || '';
+
+  $('#act-progress').hidden = !remaining;
+  if (remaining) {
+    $('#act-bar').style.width = `${total ? Math.round((finished / total) * 100) : 0}%`;
+    const cur = s.current;
+    if (cur) {
+      const secs = Math.max(0, Date.now() / 1000 - cur.started_at);
+      $('#act-file').innerHTML = `${paused ? 'Finishing' : 'Now'}: <b>${esc(cur.file_name)}</b> · ${secs.toFixed(0)} s`;
+    } else {
+      $('#act-file').textContent = paused ? 'Nothing running. Press Resume to continue.' : 'Starting the next video…';
+    }
+    const active = cur ? ({ frames: 0, audio: 1, vision: 2 }[cur.stage] ?? 0) : -1;
+    $$('#stepper li').forEach((li, i) => {
+      li.classList.toggle('active', i === active);
+      li.classList.toggle('done', i < active);
+    });
+  }
+
+  const stats = [];
+  if (importing) stats.push(`Importing from “${esc(baseName(imp.folder))}”: <b>${num(imp.found)}</b> found, <b>${num(imp.added)}</b> new`);
+  if (b.duplicates) stats.push(`<b>${num(b.duplicates)}</b> ${b.duplicates === 1 ? 'copy' : 'copies'} reused`);
+  if (b.retried) stats.push(`<b>${num(b.retried)}</b> retried`);
+  if (b.failed) stats.push(`<b>${num(b.failed)}</b> failed`);
+  if (capLeft) stats.push(`then captions for <b>${num(capLeft)}</b>`);
+  $('#act-stats').innerHTML = stats.join(' · ');
+
+  $('#q-pause').hidden = !(remaining && !paused);
+  $('#q-resume').hidden = !paused;
+  $('#q-cancel').hidden = !(c.queued || cap.queued);
+  $('#imp-cancel').hidden = !importing;
+}
+
+function exportHref(format) {
+  const p = new URLSearchParams({ format, category: state.category, folder: state.folder, q: state.q });
+  return `/api/export?${p}`;
+}
+
+function renderHeader() {
+  const s = state.summary;
+  if (!s) return;
+  const c = s.counts;
+  const folders = state.page === 'folders';
+
+  let title = VIEW_TITLES[state.status];
+  if (folders) title = 'Folders';
+  else if (state.folder) title = baseName(state.folder);
+  else if (state.category) title = human(state.category);
+  $('#view-title').textContent = title;
+
+  if (folders) {
+    $('#view-sub').textContent = `${plural(state.folders.length, 'folder')} · ${plural(c.total, 'video')}`;
+  } else {
+    const filtered = state.q || state.category || state.folder || state.status !== 'all';
+    $('#view-sub').textContent = c.total
+      ? `${plural(state.total, 'video')}${filtered ? ` of ${num(c.total)}` : ''}${state.videos.length < state.total ? ` · showing ${num(state.videos.length)}` : ''}`
+      : '';
+  }
+
+  const pending = $('#analyze-pending');
+  if (state.folder && !folders) {
+    const f = state.folders.find((x) => x.folder === state.folder);
+    const n = f ? f.pending + f.failed : 0;
+    pending.hidden = !n;
+    pending.dataset.scope = 'folder';
+    $('span', pending).textContent = `Analyze ${plural(n, 'video')} in this folder`;
+  } else {
+    pending.hidden = folders || !c.pending;
+    pending.dataset.scope = 'pending';
+    $('span', pending).textContent = `Analyze ${plural(c.pending, 'new video')}`;
+  }
+  const failed = $('#retry-failed');
+  failed.hidden = folders || !c.failed || (state.status !== 'failed' && state.status !== 'all') || !!state.folder;
+  $('span', failed).textContent = `Retry ${num(c.failed)} failed`;
+
+  $('#export-menu').hidden = folders || !c.done;
+  const sp = s.speech;
+  $('#m-speech').hidden = !(sp && sp.ok && sp.needs_audio);
+  if (sp && sp.needs_audio) $('#m-speech b').textContent = `Add speech to ${plural(sp.needs_audio, 'earlier video')}`;
+  $('#exp-csv').href = exportHref('csv');
+  $('#exp-json').href = exportHref('json');
+
+  const chips = [];
+  if (!folders && state.folder) chips.push({ key: 'folder', label: `Folder: ${baseName(state.folder)}` });
+  if (!folders && state.category) chips.push({ key: 'category', label: `Category: ${human(state.category)}` });
+  if (state.q) chips.push({ key: 'q', label: `Search: “${state.q}”` });
+  $('#filters').innerHTML = chips.map((f) =>
+    `<span class="filter-chip">${esc(f.label)}<button data-clear="${f.key}" aria-label="Remove filter">${icon('x')}</button></span>`).join('');
+}
+
+/* =========================================================
+   Library
+   ========================================================= */
+// mode: 'reset' (filters changed), 'refresh' (keep what is loaded), 'append' (next page)
+async function loadVideos(mode = 'reset') {
+  if (state.page === 'folders') { await loadFolders(); return; }
+  const append = mode === 'append';
+  const offset = append ? state.videos.length : 0;
+  const limit = append ? PAGE : mode === 'refresh' ? Math.min(Math.max(PAGE, state.videos.length), 1000) : PAGE;
+  const params = new URLSearchParams({
+    status: state.status, category: state.category, folder: state.folder, q: state.q, sort: state.sort, limit, offset,
+  });
+  const seq = ++state.seq;
+  const r = await api(`/api/videos?${params}`);
+  if (seq !== state.seq) return; // a newer request replaced this one
+  state.videos = append ? state.videos.concat(r.videos) : r.videos;
+  state.total = r.total;
+  if (state.folder && !state.folders.length) await loadFolderStats();
+  renderVideos();
+  renderHeader();
+}
+
+async function loadFolderStats() {
+  const { folders } = await api('/api/folders');
+  state.folders = folders;
+}
+
+function statusPill(v) {
+  const st = STATUS[v.status];
+  if (!st) return '';
+  const stageLabel = { vision: 'Analyzing…', audio: 'Listening…' }[v.stage] || 'Reading video…';
+  const label = v.status === 'analyzing' ? stageLabel : st.label;
+  return `<span class="pill ${v.status}">${icon(st.icon)}${label}</span>`;
+}
+
+function cardInfo(v) {
+  if (v.status === 'done') {
+    const tags = (v.tags || []).slice(0, 4).map((t) => `#${esc(t)}`).join(' ');
+    return `<div class="cat-line">${catDot(v.category)}<span><b>${esc(words(v.category))}</b> · ${esc(words(v.subcategory))}</span></div>
+            <div class="tags-line">${tags || '&nbsp;'}</div>`;
+  }
+  if (v.status === 'failed') return `<div class="err-line">${esc(v.error)}</div>`;
+  if (v.status === 'pending') return '<div class="tags-line">Not analyzed yet</div>';
+  if (v.status === 'queued') return `<div class="tags-line">${v.attempts ? `Retrying (try ${v.attempts + 1})…` : 'Waiting in line…'}</div>`;
+  return '<div class="tags-line">Working on it…</div>';
+}
+
+function cardHTML(v) {
+  const working = v.status === 'analyzing' ? 'working' : '';
+  return `<article class="card" tabindex="0" role="button" data-id="${v.id}" aria-label="${esc(displayTitle(v))}">
+    <div class="thumb ${working}">
+      <img loading="lazy" alt="" src="/api/videos/${v.id}/thumb" onerror="this.parentElement.classList.add('noimg')">
+      ${v.status === 'analyzing' ? '' : `<button class="card-del" data-del="${v.id}" title="Delete" aria-label="Delete video">${icon('trash')}</button>`}
+      ${statusPill(v)}
+      ${v.duplicate_of ? `<span class="pill copy" title="Same file as another video; results were reused">${icon('copies')}Copy</span>` : ''}
+      ${v.audio_status === 'speech' ? `<span class="pill speech" title="Has speech">${icon('mic')}${esc(LANG[v.audio_lang] || 'Speech')}</span>` : ''}
+      ${v.duration_sec ? `<span class="dur">${fmtDur(v.duration_sec)}</span>` : ''}
+    </div>
+    <div class="body"><h3 title="${esc(v.file_name)}" ${v.caption_title && v.title_language ? `lang="${esc(v.title_language)}"` : ''}>${esc(displayTitle(v))}</h3>${cardInfo(v)}</div>
+  </article>`;
+}
+
+function rowHTML(v) {
+  const cat = v.status === 'done'
+    ? `<div class="cat-line">${catDot(v.category)}<span><b>${esc(words(v.category))}</b>${v.duplicate_of ? ' · copy' : ''}</span></div>`
+    : statusPill(v);
+  const tags = v.status === 'done' ? (v.tags || []).slice(0, 5).map((t) => `#${esc(t)}`).join(' ') : (v.status === 'failed' ? esc(v.error) : '');
+  return `<div class="row" tabindex="0" role="button" data-id="${v.id}">
+    <img loading="lazy" alt="" src="/api/videos/${v.id}/thumb" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'noimg'}))">
+    <div class="t"><b>${esc(displayTitle(v))}</b><small>${esc(v.file_name)}</small></div>
+    <div>${cat}</div>
+    <div class="tags-line c-tags">${tags}</div>
+    <div class="num c-dur">${fmtDur(v.duration_sec)}</div>
+    <div class="num">${v.status === 'done' ? esc(words(v.subcategory)) : ''}</div>
+  </div>`;
+}
+
+function renderVideos() {
+  if (state.page === 'folders') return;
+  const box = $('#videos');
+  const empty = $('#empty');
+  $$('.seg button').forEach((b) => b.classList.toggle('on', b.dataset.view === state.view));
+  $('.seg').hidden = false;
+  $('#sort').hidden = false;
+
+  const more = $('#more');
+  more.hidden = state.videos.length >= state.total;
+  $('#more-info').textContent = `Showing ${num(state.videos.length)} of ${num(state.total)}`;
+
+  if (!state.videos.length) {
+    box.innerHTML = '';
+    box.className = '';
+    empty.hidden = false;
+    const total = state.summary ? state.summary.counts.total : 0;
+    empty.innerHTML = total
+      ? `${icon('search', 'ic big')}<h2>No videos match</h2><p>Try a different search, category or folder, or clear the filters.</p>
+         <button class="btn" data-clear="all">Clear filters</button>`
+      : `${icon('film', 'ic big')}<h2>Let's tag your first videos</h2>
+         <p>Pick a folder or drop some videos. A vision model on this Mac watches each one and writes its category, description and tags.</p>
+         <ol class="steps3"><li><b>1</b>Add videos</li><li><b>2</b>The model watches them</li><li><b>3</b>Search &amp; copy tags</li></ol>
+         <button class="btn primary" data-open-add>${icon('plus')}Add videos</button>`;
+    return;
+  }
+  empty.hidden = true;
+  if (state.view === 'list') {
+    box.className = 'list';
+    box.innerHTML = `<div class="row head"><span></span><span>Video</span><span>Category</span><span class="c-tags">Tags</span><span class="c-dur">Length</span><span>Topic</span></div>`
+      + state.videos.map(rowHTML).join('');
+  } else {
+    box.className = 'grid';
+    box.innerHTML = state.videos.map(cardHTML).join('');
+  }
+}
+
+/* ---------- folders page ---------- */
+async function loadFolders() {
+  await loadFolderStats();
+  renderFolders();
+  renderHeader();
+}
+
+function renderFolders() {
+  const box = $('#videos');
+  $('#empty').hidden = true;
+  $('#more').hidden = true;
+  $('.seg').hidden = true;
+  $('#sort').hidden = true;
+  const q = state.q.toLowerCase();
+  const list = state.folders.filter((f) => !q || f.folder.toLowerCase().includes(q));
+  box.className = 'folders';
+  if (!list.length) {
+    box.innerHTML = `<div class="br-empty">${state.folders.length ? 'No folders match your search.' : 'No folders yet. Add some videos first.'}</div>`;
+    return;
+  }
+  box.innerHTML = `<div class="frow head"><span>Folder</span><span>Progress</span><span class="c-n">Videos</span><span class="c-n">Waiting</span><span class="c-n">Failed</span><span></span></div>`
+    + list.map((f) => {
+      const pct = f.total ? Math.round((f.done / f.total) * 100) : 0;
+      const todo = f.pending + f.failed;
+      let action;
+      if (f.active) action = `<span class="pill analyzing">${icon('spark')}In progress</span>`;
+      else if (todo) action = `<button class="btn small" data-analyze-folder="${esc(f.folder)}" data-n="${todo}">${icon('spark')}Analyze ${num(todo)}</button>`;
+      else action = `<span class="pill">${icon('check')}All done</span>`;
+      const parent = f.folder.split('/').slice(0, -1).join('/');
+      return `<div class="frow">
+        <div class="fname"><button data-open-folder="${esc(f.folder)}" title="${esc(f.folder)}">${esc(baseName(f.folder))}</button><small>${esc(parent)}</small></div>
+        <div class="fprog"><div class="bar"><span style="width:${pct}%"></span></div>${num(f.done)} of ${num(f.total)} analyzed${f.duplicates ? ` · ${num(f.duplicates)} copies` : ''}</div>
+        <div class="num c-n">${num(f.total)}</div>
+        <div class="num c-n">${num(f.pending + f.active)}</div>
+        <div class="num c-n ${f.failed ? 'bad' : ''}">${num(f.failed)}</div>
+        ${action}
+      </div>`;
+    }).join('');
+}
+
+/* ---------- navigation ---------- */
+function showLibrary() {
+  state.page = 'library';
+  updateNav();
+}
+function setStatus(status) {
+  showLibrary();
+  state.status = status;
+  state.category = '';
+  state.folder = '';
+  updateNav();
+  loadVideos('reset');
+}
+function setCategory(cat) {
+  showLibrary();
+  state.category = cat === state.category ? '' : cat;
+  state.status = 'all';
+  updateNav();
+  loadVideos('reset');
+}
+function setFolder(folder) {
+  showLibrary();
+  state.folder = folder;
+  state.status = 'all';
+  state.category = '';
+  state.q = '';
+  $('#search').value = '';
+  updateNav();
+  loadVideos('reset');
+}
+function showFolders() {
+  state.page = 'folders';
+  state.q = '';
+  $('#search').value = '';
+  updateNav();
+  loadFolders();
+}
+function setSearch(q) {
+  state.q = q;
+  $('#search').value = q;
+  loadVideos('reset');
+}
+
+/* =========================================================
+   Detail drawer
+   ========================================================= */
+const PLATFORMS = [
+  { key: 'youtube', label: 'YouTube Shorts' },
+  { key: 'instagram', label: 'Instagram' },
+  { key: 'tiktok', label: 'TikTok' },
+  { key: 'facebook', label: 'Facebook' },
+];
+const hashtags = (xs) => (xs || []).map((t) => `#${t}`).join(' ');
+
+/* The exact text to paste on each platform. */
+function platformText(caps, key) {
+  const p = caps[key] || {};
+  if (key === 'youtube') return [p.title, p.description, hashtags(p.hashtags)].filter(Boolean).join('\n\n');
+  if (key === 'tiktok') return [p.caption, hashtags(p.hashtags)].filter(Boolean).join(' ');
+  return [p.caption, hashtags(p.hashtags)].filter(Boolean).join('\n\n');
+}
+
+function captionsHTML(v) {
+  if (v.status !== 'done') return '';
+  const st = v.seo_status;
+  if (st === 'queued' || st === 'writing') {
+    return `<section class="section"><h4>Captions</h4>
+      <div class="notice info"><b>${st === 'writing' ? 'Writing captions…' : 'Waiting to write captions'}</b>Takes about ${CAPTION_SECS} seconds.</div></section>`;
+  }
+  if (!v.captions) {
+    const intro = st === 'failed'
+      ? `<div class="notice bad"><b>Couldn't write captions</b>${esc(v.seo_error)}</div>`
+      : '<p class="muted">Ready-to-post title, captions and hashtags for YouTube Shorts, Instagram, TikTok and Facebook.</p>';
+    return `<section class="section"><h4>Captions</h4>${intro}
+      <div class="btn-row" style="margin-top:10px"><button class="btn primary small" data-act="write-captions">${icon('spark')}Write captions</button></div></section>`;
+  }
+  const c = v.captions;
+  const key = PLATFORMS.some((x) => x.key === state.capTab) ? state.capTab : 'instagram';
+  const label = PLATFORMS.find((x) => x.key === key).label;
+  const p = c[key] || {};
+  const body = key === 'youtube'
+    ? `<div class="cap-title">${esc(p.title)}</div><div class="cap-text">${esc(p.description)}</div>`
+    : `<div class="cap-text">${esc(p.caption)}</div>`;
+  return `<section class="section">
+    <div class="section-head"><h4>Captions</h4><button class="btn small" data-act="rewrite-captions">${icon('redo')}Rewrite</button></div>
+    <div class="cap-head">
+      <div>
+        <span class="cap-main" lang="${esc(c.title_language || 'en')}">${esc(c.title)}</span>
+        ${c.title_source === 'speech'
+          ? `<small class="cap-source">${icon('mic')}Title from what's said${c.title_language && c.title_language !== 'en' ? ` · ${esc(LANG[c.title_language] || c.title_language)}` : ''}</small>`
+          : '<small class="cap-source">Title from what\'s seen</small>'}
+      </div>
+      <button class="btn small" data-act="copy-title">${icon('copy')}Copy title</button>
+    </div>
+    <div class="cap-tabs" role="tablist">${PLATFORMS.map((x) =>
+      `<button role="tab" data-act="cap-tab" data-tab="${x.key}" class="${x.key === key ? 'on' : ''}">${x.label}</button>`).join('')}</div>
+    <div class="cap-box">${body}<div class="cap-tags">${esc(hashtags(p.hashtags))}</div>
+      <div class="btn-row"><button class="btn small primary" data-act="copy-platform">${icon('copy')}Copy for ${label}</button></div>
+    </div>
+  </section>`;
+}
+
+function fmtTime(s) {
+  s = Math.floor(s || 0);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/* Timestamps in the editor: "1:05.5" (minutes:seconds) or plain seconds. */
+function fmtStamp(s) {
+  s = Math.max(0, Number(s) || 0);
+  const m = Math.floor(s / 60);
+  const sec = s - m * 60;
+  return `${m}:${sec.toFixed(1).padStart(4, '0')}`;
+}
+function parseStamp(text) {
+  const t = String(text || '').trim();
+  if (!t) return null;
+  const m = t.match(/^(?:(\d+):)?(\d+(?:\.\d+)?)$/);
+  if (!m) return NaN;
+  return (Number(m[1] || 0) * 60) + Number(m[2]);
+}
+
+function segRowHTML(seg) {
+  return `<div class="seg-row">
+    <button class="icon-btn" data-act="seg-play" title="Play from here" aria-label="Play from here">${icon('play')}</button>
+    <input class="seg-start" value="${fmtStamp(seg.start)}" aria-label="Start time" title="Start (minutes:seconds)">
+    <input class="seg-end" value="${fmtStamp(seg.end ?? seg.start)}" aria-label="End time" title="End (minutes:seconds)">
+    <textarea class="seg-text" rows="1" aria-label="Text">${esc(seg.text)}</textarea>
+    <button class="icon-btn" data-act="seg-del" title="Delete line" aria-label="Delete line">${icon('x')}</button>
+  </div>`;
+}
+
+function speechEditorHTML(v) {
+  const segs = (v.speech && v.speech.segments && v.speech.segments.length)
+    ? v.speech.segments
+    : [{ start: 0, end: 0, text: v.transcript || '' }];
+  return `<section class="section" id="speech-section">
+    <div class="section-head"><h4>Edit what's said</h4></div>
+    <p class="meta" style="margin:0 0 8px">Times are minutes:seconds (e.g. 1:05.5). ▶ plays the video from that line.</p>
+    <div class="seg-head"><span></span><span>Start</span><span>End</span><span>Text</span><span></span></div>
+    <div class="seg-edit" id="seg-edit" lang="${esc(v.audio_lang || '')}">${segs.map(segRowHTML).join('')}</div>
+    <div class="seg-tools">
+      <button class="btn small" data-act="seg-add">${icon('plus')}Add line</button>
+      <span class="spacer"></span>
+      <button class="btn small" data-act="edit-cancel">Cancel</button>
+      <button class="btn small primary" data-act="edit-save">${icon('check')}Save transcript</button>
+    </div>
+  </section>`;
+}
+
+function speechHTML(v) {
+  if (v.status !== 'done' && !v.audio_status) return '';
+  if (state.editing === v.id) return speechEditorHTML(v);
+  const sp = v.speech;
+  const a = v.analysis || {};
+  const busy = v.audio_job === 'queued' || v.audio_job === 'running';
+  // No speech found (or no sound at all): nothing to transcribe again, so the button is disabled.
+  const noSpeech = v.audio_status === 'no_speech' || v.audio_status === 'no_audio';
+  const againTitle = noSpeech ? 'No speech was found in this video' : 'Transcribe the speech again';
+  const again = `<button class="btn small" data-act="transcribe" title="${againTitle}" ${busy || noSpeech ? 'disabled' : ''}>${icon('redo')}Transcribe again</button>`;
+  const edit = (label) => `<button class="btn small" data-act="edit-transcript" ${busy ? 'disabled' : ''}>${icon('copy')}${label}</button>`;
+  const head = (buttons) => `<div class="section-head"><h4>What's said</h4><div class="btn-row">${buttons}</div></div>`;
+  const working = busy
+    ? `<div class="notice info" style="margin-bottom:10px"><b>${v.audio_job === 'running' ? 'Transcribing again…' : 'Waiting to transcribe again'}</b>The new transcript will replace this one.</div>`
+    : '';
+
+  if (v.audio_status === 'speech') {
+    const lang = LANG[v.audio_lang] || (v.audio_lang || '').toUpperCase();
+    const segs = (sp && sp.segments) || [];
+    const lines = segs.length
+      ? segs.map((x) => `<p><time>${fmtTime(x.start)}</time><span>${esc(x.text)}</span></p>`).join('')
+      : `<p><time></time><span>${esc(v.transcript || '')}</span></p>`;
+    const source = sp?.edited
+      ? '<span class="edited-mark">edited by hand</span>'
+      : `${sp?.max_seconds ? `first ${sp.max_seconds} s` : 'whole video'} · ${esc(sp?.model || 'whisper')} · automatic, may contain mistakes`;
+    return `<section class="section" id="speech-section">
+      ${head(`<button class="btn small" data-act="copy-transcript">${icon('copy')}Copy</button>${edit('Edit')}${again}`)}
+      ${working}
+      ${a.speech_summary ? `<p class="speech-summary">${esc(a.speech_summary)}</p>` : ''}
+      <div class="transcript" lang="${esc(v.audio_lang || '')}">${lines}</div>
+      <p class="meta" style="margin-top:6px">${esc(lang)} · ${source}</p>
+    </section>`;
+  }
+
+  let body;
+  switch (v.audio_status) {
+    case 'no_speech': body = '<p class="muted">No speech heard: music, sound or silence.</p>'; break;
+    case 'no_audio': body = '<p class="muted">This video has no sound.</p>'; break;
+    case 'failed': body = `<div class="notice bad"><b>Couldn't transcribe</b>${esc(sp?.error || '')}</div>`; break;
+    default: body = '<p class="muted">Not listened to yet: this video was analyzed before speech was added.</p>';
+  }
+  return `<section class="section" id="speech-section">
+    ${head(`${edit('Type it in')}${again}`)}
+    ${working}${body}</section>`;
+}
+
+/* Read the editor rows back; marks bad times in red. Returns null if anything is wrong. */
+function readEditor() {
+  const rows = $$('#seg-edit .seg-row');
+  const segments = [];
+  let ok = true;
+  rows.forEach((row) => {
+    const startEl = $('.seg-start', row);
+    const endEl = $('.seg-end', row);
+    const text = $('.seg-text', row).value.trim();
+    const start = parseStamp(startEl.value);
+    const end = parseStamp(endEl.value);
+    const badStart = start === null || Number.isNaN(start);
+    const badEnd = Number.isNaN(end) || (end !== null && !badStart && end < start);
+    startEl.classList.toggle('bad', !!text && badStart);
+    endEl.classList.toggle('bad', !!text && badEnd);
+    if (!text) return; // empty lines are simply dropped
+    if (badStart || badEnd) { ok = false; return; }
+    segments.push({ start, end: end ?? start, text });
+  });
+  return ok ? segments : null;
+}
+
+function addEditorRow() {
+  const box = $('#seg-edit');
+  const rows = $$('.seg-row', box);
+  const video = $('#drawer video');
+  let start = video && !video.paused ? video.currentTime : 0;
+  if (!start && rows.length) start = parseStamp($('.seg-end', rows[rows.length - 1]).value) || 0;
+  box.insertAdjacentHTML('beforeend', segRowHTML({ start, end: start + 3, text: '' }));
+  const text = $('.seg-row:last-child .seg-text', box);
+  autosize(text);
+  text.focus();
+}
+
+function playFrom(btn) {
+  const video = $('#drawer video');
+  const at = parseStamp($('.seg-start', btn.closest('.seg-row')).value);
+  if (!video || at === null || Number.isNaN(at)) return;
+  video.currentTime = at;
+  video.muted = false;
+  video.play().catch(() => {});
+}
+
+/* =========================================================
+   Delete (from a card or the detail panel)
+   ========================================================= */
+function ask({ title, text, buttons }) {
+  return new Promise((resolve) => {
+    const dlg = $('#ask-dialog');
+    $('#ask-title').textContent = title;
+    $('#ask-text').innerHTML = text;
+    const box = $('#ask-buttons');
+    box.innerHTML = buttons.map((b, i) => `<button class="btn ${b.kind || ''}" data-i="${i}">${esc(b.label)}</button>`).join('');
+    let answered = false;
+    const finish = (value) => {
+      if (answered) return;
+      answered = true;
+      if (dlg.open) dlg.close();
+      resolve(value);
+    };
+    box.onclick = (e) => { const b = e.target.closest('[data-i]'); if (b) finish(buttons[Number(b.dataset.i)].value); };
+    dlg.onclose = () => finish(null);
+    dlg.showModal();
+    $('.btn:last-child', box).focus();
+  });
+}
+
+async function deleteVideo(v) {
+  const uploaded = v.source === 'upload';
+  const choice = await ask(uploaded
+    ? {
+      title: 'Delete this video?',
+      text: 'It was uploaded into the app, so the app\'s copy will be deleted along with its analysis.',
+      buttons: [{ label: 'Cancel', value: null }, { label: 'Delete', value: 'library', kind: 'danger-solid' }],
+    }
+    : {
+      title: 'Delete this video?',
+      text: `Remove it from the library only, or also move the video file to the Trash (you can put it back from the Trash).<code>${esc(v.file_path)}</code>`,
+      buttons: [
+        { label: 'Cancel', value: null },
+        { label: 'Remove from library', value: 'library' },
+        { label: 'Move file to Trash', value: 'trash', kind: 'danger-solid' },
+      ],
+    });
+  if (!choice) return false;
+  try {
+    const r = await api(`/api/videos/${v.id}?delete_file=${choice === 'trash'}`, { method: 'DELETE' });
+    if (state.open && state.open.id === v.id) closeDetail();
+    toast(r.trashed ? 'Video moved to the Trash' : 'Removed from the library');
+    await pollOnce();
+    return true;
+  } catch (err) {
+    toast(err.message);
+    return false;
+  }
+}
+
+/* Text boxes in the transcript editor grow to fit their text. */
+function autosize(el) {
+  el.style.height = 'auto';
+  el.style.height = `${el.scrollHeight + 2}px`;
+}
+
+/* Re-render the open drawer in place, keeping the playing video and the scroll position. */
+function rerenderDrawer() {
+  if (!state.open) return;
+  const oldVideo = $('#drawer video');
+  const scroll = $('#drawer').scrollTop;
+  $('#drawer-body').innerHTML = detailHTML(state.open);
+  const newVideo = $('#drawer video');
+  if (oldVideo && newVideo) newVideo.replaceWith(oldVideo);
+  $('#drawer').scrollTop = scroll;
+  $$('#drawer .seg-text').forEach(autosize);
+}
+function chips(items, cls = '') {
+  return (items || []).map((t) => `<span class="chip ${cls}">${esc(words(t))}</span>`).join('') || '<span class="muted">—</span>';
+}
+
+function detailHTML(v) {
+  const a = v.analysis;
+  const busy = v.status === 'queued' || v.status === 'analyzing';
+  const idx = state.videos.findIndex((x) => x.id === v.id);
+  const pos = idx >= 0 ? `${num(idx + 1)} / ${num(state.total)}` : '';
+
+  const player = v.file_available
+    ? `<video src="/api/videos/${v.id}/stream" controls muted loop playsinline preload="metadata"></video>`
+    : '<div class="notice warn"><b>File not available</b>Is the drive connected?</div>';
+
+  let summary;
+  if (v.status === 'done' && a) {
+    const badges = [
+      v.duplicate_of ? `<span class="pill">${icon('copies')}Copy</span>` : '',
+      a.footage_type && a.footage_type !== 'real_footage' ? `<span class="pill">${esc(footage(a.footage_type))}</span>` : '',
+      ...(a.atmosphere || []).slice(0, 3).map((m) => `<span class="pill">${esc(human(m))}</span>`),
+    ].join('');
+    summary = `<div class="headline">
+      <span class="cat-tag">${catDot(a.category)}${esc(words(a.category))}</span>
+      <h3>${esc(human(a.scene !== 'unknown' ? a.scene : a.subcategory))}</h3>
+      <div class="sub">${esc(human(a.subcategory))}</div>
+      <p>${esc(a.description)}</p>
+      <div class="badges">${badges}</div>
+    </div>`;
+  } else if (v.status === 'failed') {
+    const tries = v.attempts > 1 ? ` (tried ${v.attempts} times)` : '';
+    summary = `<div class="notice bad"><b>Analysis failed${tries}</b>${esc(v.error)}</div>`;
+  } else if (v.status === 'analyzing') {
+    const doing = { vision: 'The vision model is looking at the frames…', audio: 'Listening for speech…' }[v.stage] || 'Reading the video…';
+    summary = `<div class="notice info"><b>Analyzing now</b>${doing}</div>`;
+  } else if (v.status === 'queued') {
+    summary = v.attempts
+      ? `<div class="notice warn"><b>Will retry (try ${v.attempts + 1})</b>Last error: ${esc(v.error)}</div>`
+      : '<div class="notice info"><b>Waiting in line</b>It will be analyzed shortly.</div>';
+  } else {
+    summary = '<div class="notice info"><b>Not analyzed yet</b>Click “Analyze” below to tag this video.</div>';
+  }
+
+  let sections = '';
+  if (v.duplicate_of) {
+    sections += `<div class="notice info"><b>Copy of another video</b>This file has exactly the same contents as
+      <a href="#" data-act="open-original">video #${v.duplicate_of}</a>, so its results were reused instead of running the model again.</div>`;
+  }
+  sections += speechHTML(v);
+  sections += captionsHTML(v);
+  if (v.status === 'done' && a) {
+    const res = v.width && v.height ? `${v.width}×${v.height}` : '—';
+    const tags = a.suggested_tags || [];
+    sections += `
+      <section class="section">
+        <div class="section-head">
+          <h4>Search tags</h4>
+          <div class="btn-row">
+            <button class="btn small" data-act="copy-hashtags">${icon('copy')}Copy as #hashtags</button>
+            <button class="btn small" data-act="copy-tags">${icon('copy')}Copy list</button>
+          </div>
+        </div>
+        <div class="chips">${tags.map((t) => `<button class="chip tag" data-act="tag" data-tag="${esc(t)}" title="Find videos with this tag">${esc(words(t))}</button>`).join('')}</div>
+      </section>
+      <section class="section">
+        <h4>Details</h4>
+        <dl class="facts">
+          <div><dt>Footage</dt><dd>${esc(footage(a.footage_type))}</dd></div>
+          <div><dt>Environment</dt><dd>${esc(human(a.environment) || '—')}</dd></div>
+          <div><dt>Time of day</dt><dd>${esc(human(a.time_of_day) || '—')}</dd></div>
+          <div><dt>Camera</dt><dd>${esc(human(a.camera_movement) || '—')}</dd></div>
+          <div><dt>Style</dt><dd>${esc(human(a.visual_style) || '—')}</dd></div>
+          <div><dt>Length · size</dt><dd>${fmtDur(v.duration_sec) || '—'} · ${res}</dd></div>
+        </dl>
+      </section>
+      <section class="section"><h4>Objects</h4><div class="chips">${chips(a.objects)}</div></section>`;
+  }
+
+  const frames = (v.frames || []).length
+    ? `<section class="section"><h4>Frames the model looked at</h4>
+        <div class="frames">${v.frames.map((src, i) => `<img src="${src}?v=${v.updated_at}" alt="Frame ${i + 1}" loading="lazy">`).join('')}</div>
+      </section>`
+    : '';
+
+  const json = a
+    ? `<details class="json section">
+        <summary>Structured JSON</summary>
+        <div class="btn-row" style="margin-top:10px"><button class="btn small" data-act="copy-json">${icon('copy')}Copy JSON</button></div>
+        <pre class="json">${esc(JSON.stringify(a, null, 2))}</pre>
+      </details>`
+    : '';
+
+  let meta = '';
+  if (v.status === 'done') {
+    meta = v.duplicate_of
+      ? `<p class="meta">Results copied from video #${v.duplicate_of} in ${fmtSecs(v.analysis_ms)} · ${new Date(v.analyzed_at * 1000).toLocaleString()}</p>`
+      : `<p class="meta">Analyzed by ${esc(v.model)} in ${fmtSecs(v.analysis_ms)} · ${new Date(v.analyzed_at * 1000).toLocaleString()}</p>`;
+  }
+  if (v.exported_path) {
+    meta += `<p class="meta">Exported as <a href="#" data-act="reveal-export" title="${esc(v.exported_path)}">${esc(baseName(v.exported_path))}</a></p>`;
+  }
+
+  return `
+    <div class="d-head">
+      <div class="d-title"><h2 id="d-title">${esc(displayTitle(v))}</h2><p title="${esc(v.file_path)}">${esc(v.file_path)}</p></div>
+      <span class="d-pos">${pos}</span>
+      <button class="icon-btn" data-act="prev" aria-label="Previous video" ${idx <= 0 ? 'disabled' : ''}>${icon('left')}</button>
+      <button class="icon-btn" data-act="next" aria-label="Next video" ${idx < 0 || idx >= state.videos.length - 1 ? 'disabled' : ''}>${icon('right')}</button>
+      <button class="icon-btn" data-act="close" aria-label="Close">${icon('x')}</button>
+    </div>
+    <div class="d-body">
+      <div class="media">${player}<div>${summary}</div></div>
+      ${sections}${frames}${json}
+      <div class="d-actions">
+        ${busy ? '' : `<button class="btn primary" data-act="analyze">${icon(v.status === 'pending' ? 'spark' : 'redo')}${v.status === 'pending' ? 'Analyze' : 'Analyze again'}</button>`}
+        ${v.file_available ? `<button class="btn" data-act="reveal">${icon('finder')}Show in Finder</button>` : ''}
+        <button class="btn danger" data-act="remove" ${v.status === 'analyzing' ? 'disabled' : ''}>${icon('trash')}Delete…</button>
+      </div>
+      ${meta}
+    </div>`;
+}
+
+async function openDetail(id) {
+  let v;
+  try { v = await api(`/api/videos/${id}`); } catch (e) { toast(e.message); return; }
+  if (state.editing && state.editing !== id) state.editing = null;
+  const wasOpen = !!state.open;
+  state.open = v;
+  $('#drawer-body').innerHTML = detailHTML(v);
+  $('#drawer').scrollTop = 0;
+  if (!wasOpen) {
+    $('#scrim').hidden = false;
+    const d = $('#drawer');
+    d.classList.add('open');
+    d.setAttribute('aria-hidden', 'false');
+    $('[data-act="close"]', d).focus({ preventScroll: true });
+  }
+}
+
+async function refreshOpen(force = false) {
+  if (!state.open) return;
+  // Never redraw while the transcript editor is open: it would throw away unsaved edits.
+  if (state.editing === state.open.id && !force) return;
+  let v;
+  try { v = await api(`/api/videos/${state.open.id}`); } catch { closeDetail(); return; }
+  if (v.updated_at === state.open.updated_at && !force) return;
+  const oldVideo = $('#drawer video');
+  const scroll = $('#drawer').scrollTop;
+  state.open = v;
+  $('#drawer-body').innerHTML = detailHTML(v);
+  const newVideo = $('#drawer video');
+  if (oldVideo && newVideo) newVideo.replaceWith(oldVideo);
+  $('#drawer').scrollTop = scroll;
+}
+
+function closeDetail() {
+  const d = $('#drawer');
+  const vid = $('video', d);
+  if (vid) vid.pause();
+  d.classList.remove('open');
+  d.setAttribute('aria-hidden', 'true');
+  $('#scrim').hidden = true;
+  state.open = null;
+  state.editing = null;
+}
+
+async function step(delta) {
+  if (!state.open) return;
+  const idx = state.videos.findIndex((x) => x.id === state.open.id);
+  if (delta > 0 && idx === state.videos.length - 2 && state.videos.length < state.total) await loadVideos('append');
+  const next = state.videos[idx + delta];
+  if (next) openDetail(next.id);
+}
+
+async function onDrawerAction(btn, e) {
+  const act = btn.dataset.act;
+  const v = state.open;
+  if (!v) return;
+  const a = v.analysis || {};
+  switch (act) {
+    case 'close': closeDetail(); break;
+    case 'prev': step(-1); break;
+    case 'next': step(1); break;
+    case 'open-original': e.preventDefault(); openDetail(v.duplicate_of); break;
+    case 'copy-hashtags': copy((a.suggested_tags || []).map((t) => `#${t.replace(/_/g, '')}`).join(' '), 'Hashtags'); break;
+    case 'copy-tags': copy((a.suggested_tags || []).map(words).join(', '), 'Tags'); break;
+    case 'copy-json': copy(JSON.stringify(a, null, 2), 'JSON'); break;
+    case 'copy-title': copy((v.captions || {}).title || '', 'Title'); break;
+    case 'copy-transcript': copy(v.transcript || '', 'Transcript'); break;
+    case 'copy-platform': {
+      const label = PLATFORMS.find((x) => x.key === state.capTab)?.label || 'Caption';
+      copy(platformText(v.captions || {}, state.capTab), `${label} caption`);
+      break;
+    }
+    case 'cap-tab':
+      state.capTab = btn.dataset.tab;
+      localStorage.setItem('capTab', state.capTab);
+      rerenderDrawer();
+      break;
+    case 'write-captions':
+    case 'rewrite-captions':
+      try {
+        await postJSON('/api/captions', { ids: [v.id], rewrite: act === 'rewrite-captions' });
+        toast('Writing captions…');
+        await pollOnce();
+      } catch (err) { toast(err.message); }
+      break;
+    case 'reveal-export':
+      e.preventDefault();
+      api(`/api/videos/${v.id}/reveal?target=export`, { method: 'POST' }).catch((err) => toast(err.message));
+      break;
+    case 'tag': closeDetail(); showLibrary(); setSearch(btn.dataset.tag); break;
+    case 'reveal':
+      api(`/api/videos/${v.id}/reveal`, { method: 'POST' }).catch((err) => toast(err.message));
+      break;
+    case 'analyze':
+      try {
+        await postJSON('/api/analyze', { ids: [v.id] });
+        toast('Added to the queue');
+        await pollOnce();
+      } catch (err) { toast(err.message); }
+      break;
+    case 'remove': await deleteVideo(v); break;
+
+    // ----- speech: transcribe again, edit with timestamps -----
+    case 'transcribe': {
+      if (v.speech && v.speech.edited) {
+        const go = await ask({
+          title: 'Transcribe again?',
+          text: 'This replaces the transcript you edited by hand with a new automatic one.',
+          buttons: [{ label: 'Cancel', value: false }, { label: 'Transcribe again', value: true, kind: 'primary' }],
+        });
+        if (!go) return;
+      }
+      try {
+        await api(`/api/videos/${v.id}/transcribe`, { method: 'POST' });
+        toast('Transcribing again…');
+        await pollOnce();
+        await refreshOpen(true);
+      } catch (err) { toast(err.message); }
+      break;
+    }
+    case 'edit-transcript':
+      state.editing = v.id;
+      rerenderDrawer();
+      $('#speech-section')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      break;
+    case 'edit-cancel':
+      state.editing = null;
+      rerenderDrawer();
+      break;
+    case 'seg-add': addEditorRow(); break;
+    case 'seg-del': btn.closest('.seg-row').remove(); break;
+    case 'seg-play': playFrom(btn); break;
+    case 'edit-save': {
+      const segments = readEditor();
+      if (!segments) { toast('Some times are not valid: fix the red boxes (e.g. 1:05.5)'); return; }
+      try {
+        const r = await api(`/api/videos/${v.id}/transcript`, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ segments }),
+        });
+        state.editing = null;
+        toast(r.segments ? `Transcript saved (${plural(r.segments, 'line')}). Rewrite captions to use it in the title.` : 'Transcript cleared');
+        await refreshOpen(true);
+        await pollOnce();
+      } catch (err) { toast(err.message); }
+      break;
+    }
+    default: break;
+  }
+}
+
+/* =========================================================
+   Add videos dialog
+   ========================================================= */
+const add = { tab: 'folder', info: null };
+
+function recentFolders() {
+  try { return JSON.parse(localStorage.getItem('recentFolders') || '[]'); } catch { return []; }
+}
+function rememberFolder(path) {
+  const list = [path, ...recentFolders().filter((p) => p !== path)].slice(0, 5);
+  localStorage.setItem('recentFolders', JSON.stringify(list));
+}
+
+function openAdd(tab = 'folder') {
+  const dlg = $('#add-dialog');
+  setAddMsg('');
+  switchTab(tab);
+  renderRecent();
+  $('#auto-captions').checked = !!(state.summary && state.summary.auto_captions);
+  if (!dlg.open) dlg.showModal();
+  if (!add.info) browse(recentFolders()[0] || '');
+}
+
+function switchTab(tab) {
+  add.tab = tab;
+  $$('#add-dialog .tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  $$('#add-dialog .tab-pane').forEach((p) => { p.hidden = p.dataset.pane !== tab; });
+  updateAddButton();
+}
+
+function renderRecent() {
+  const list = recentFolders();
+  $('#recent').innerHTML = list.length
+    ? `<small>Recent:</small>${list.map((p) => `<button class="chip-btn" data-path="${esc(p)}" title="${esc(p)}">${icon('folder')}${esc(baseName(p))}</button>`).join('')}`
+    : '';
+}
+
+async function browse(path) {
+  try {
+    const d = await api(`/api/browse?path=${encodeURIComponent(path)}`);
+    add.info = d;
+    renderBrowser(d);
+    setAddMsg('');
+  } catch (e) {
+    setAddMsg(e.message, 'err');
+  }
+}
+
+function renderBrowser(d) {
+  $('#br-path').value = d.path;
+  $('#br-up').disabled = !d.path;
+  const list = $('#br-list');
+  if (!d.dirs.length) {
+    list.innerHTML = `<div class="br-empty">${d.video_count ? 'No subfolders here.' : 'This folder is empty.'}</div>`;
+  } else {
+    list.innerHTML = d.dirs.map((x) => {
+      const ic = x.kind === 'drive' ? 'drive' : x.kind === 'home' ? 'home' : 'folder';
+      return `<button class="br-item ${x.kind}" data-path="${esc(x.path)}">${icon(ic)}<span>${esc(x.name)}</span>${icon('right', 'ic chev')}</button>`;
+    }).join('');
+  }
+  list.scrollTop = 0;
+
+  const info = $('#br-info');
+  if (!d.path) {
+    info.innerHTML = '<span class="muted">Choose a drive or folder to look inside.</span>';
+  } else if (d.video_count) {
+    const already = d.in_library ? ` · <span class="muted">${num(d.in_library)} already in the library</span>` : '';
+    info.innerHTML = `${icon('film')}<span><b>${plural(d.video_count, 'video')}</b> in “${esc(baseName(d.path))}”${already}</span>`;
+  } else {
+    info.innerHTML = `<span class="muted">No videos directly in “${esc(baseName(d.path))}”${d.dirs.length ? '. Open a subfolder, or tick “Include subfolders”' : ''}.</span>`;
+  }
+  updateAddButton();
+}
+
+function updateAddButton() {
+  const btn = $('#add-submit');
+  if (add.tab === 'upload') { btn.hidden = true; return; }
+  btn.hidden = false;
+  const d = add.info;
+  const recursive = $('#recursive').checked;
+  const limit = Number($('#limit').value);
+  const available = d && d.path ? Math.max(0, d.video_count - d.in_library) : 0;
+  btn.disabled = !d || !d.path || (!available && !recursive);
+  const all = limit >= 1000000;
+  if (!d || !d.path) btn.textContent = 'Add videos';
+  else if (!available && !recursive) btn.textContent = d.video_count ? 'All already added' : 'No videos here';
+  else if (recursive) btn.textContent = all ? 'Add all, with subfolders' : `Add up to ${plural(limit, 'video')}`;
+  else if (all) btn.textContent = `Add all ${num(available)} videos`;
+  else btn.textContent = `Add ${plural(Math.min(limit, available), 'video')}`;
+}
+
+function setAddMsg(text, kind = '') {
+  const m = $('#add-msg');
+  m.textContent = text;
+  m.className = `msg ${kind}`;
+}
+
+async function submitFolder() {
+  const d = add.info;
+  if (!d || !d.path) return;
+  const recursive = $('#recursive').checked;
+  const limit = Number($('#limit').value);
+  const analyze = $('#auto-analyze').checked;
+  const estimate = recursive ? limit : Math.min(limit, Math.max(0, d.video_count - d.in_library));
+  if (analyze && (recursive || estimate > BIG_RUN)) {
+    const ok = confirm(
+      `This can add ${recursive && limit >= 1000000 ? 'thousands of' : `up to ${num(estimate)}`} videos and start analyzing them right away.\n\n` +
+      'Big runs take hours or days. You can pause at any time.\n\nContinue?',
+    );
+    if (!ok) return;
+  }
+  const btn = $('#add-submit');
+  btn.disabled = true;
+  try {
+    await postJSON('/api/videos/scan', { folder: d.path, limit, recursive, analyze });
+    rememberFolder(d.path);
+    $('#add-dialog').close();
+    add.info = null;
+    toast(`Importing from “${baseName(d.path)}”…`);
+    await pollOnce();
+  } catch (e) {
+    setAddMsg(e.message, 'err');
+  } finally {
+    btn.disabled = false;
+    updateAddButton();
+  }
+}
+
+async function uploadFiles(fileList) {
+  const files = [...fileList].filter((f) => f.type.startsWith('video/') || VIDEO_RE.test(f.name));
+  if (!files.length) { toast('No video files in that selection'); return; }
+  const fd = new FormData();
+  files.forEach((f) => fd.append('files', f));
+  fd.append('analyze', String($('#auto-analyze').checked));
+  const dlg = $('#add-dialog');
+  if (dlg.open) dlg.close();
+  toast(`Uploading ${plural(files.length, 'video')}…`);
+  try {
+    const r = await api('/api/videos/upload', { method: 'POST', body: fd });
+    toast(`Added ${plural(r.added, 'video')}${r.skipped.length ? `, skipped ${r.skipped.length}` : ''}${r.queued ? ' — analyzing now' : ''}`);
+    await pollOnce();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+/* =========================================================
+   Captions for a whole view, and the export dialog
+   ========================================================= */
+function viewScopeText() {
+  if (state.folder) return `in “${baseName(state.folder)}”`;
+  if (state.category) return `in ${human(state.category)}`;
+  if (state.q) return 'matching your search';
+  return 'in the library';
+}
+
+async function writeCaptionsForView() {
+  $('#export-menu').open = false;
+  const missing = state.summary ? state.summary.captions.missing : 0;
+  if (missing > BIG_RUN && !confirm(
+    `Write captions for every analyzed video ${viewScopeText()} that doesn't have them yet?\n\n` +
+    `Up to ${num(missing)} videos at about ${CAPTION_SECS} seconds each (${fmtEta(missing * CAPTION_SECS * 1000)}). You can pause at any time.`,
+  )) return;
+  queueAction('/api/captions', { category: state.category, folder: state.folder, q: state.q },
+    (r) => (r.queued ? `Writing captions for ${plural(r.queued, 'video')}` : `Every analyzed video ${viewScopeText()} already has captions`));
+}
+
+function setExpMsg(text, kind = '') {
+  const m = $('#exp-msg');
+  m.textContent = text;
+  m.className = `msg ${kind}`;
+}
+
+async function refreshExportPreview() {
+  const p = new URLSearchParams({
+    category: state.category, folder: state.folder, q: state.q,
+    dest: $('#exp-dest').value.trim(), skip_copies: $('#o-skip-copies').checked,
+  });
+  try {
+    const d = await api(`/api/export/preview?${p}`);
+    if (!$('#exp-dest').value.trim()) $('#exp-dest').value = d.dest;
+    const gb = (b) => `${(b / 1e9).toFixed(b < 1e9 ? 2 : 1)} GB`;
+    const lowSpace = d.bytes > d.free_bytes - 1e9;
+    const skipped = $('#o-skip-copies').checked && d.copies ? ` · ${num(d.copies)} copies skipped` : '';
+    const noCaps = d.count - d.with_captions;
+    $('#exp-summary').innerHTML = `
+      <div><b>${num(d.count)}</b><span>videos ${esc(viewScopeText())}${skipped}</span></div>
+      <div class="${noCaps ? 'warn' : ''}"><b>${num(d.with_captions)}</b><span>${noCaps ? `have captions · ${num(noCaps)} will use the description` : 'all have captions'}</span></div>
+      <div class="${lowSpace ? 'warn' : ''}"><b>${gb(d.bytes)}</b><span>to copy · ${gb(d.free_bytes)} free</span></div>`;
+    const btn = $('#exp-start');
+    btn.disabled = !d.count || lowSpace;
+    btn.textContent = d.count ? `Export ${plural(d.count, 'video')}` : 'Nothing to export';
+    if (lowSpace) setExpMsg('Not enough free space in that folder.', 'err');
+    else if (d.already_exported) setExpMsg(`${num(d.already_exported)} were exported before and will be skipped.`);
+    else setExpMsg('');
+  } catch (e) {
+    setExpMsg(e.message, 'err');
+  }
+}
+
+async function openExport() {
+  $('#export-menu').open = false;
+  $('#exp-dest').value = localStorage.getItem('exportDest') || '';
+  $('#exp-summary').innerHTML = '';
+  setExpMsg('Counting videos…');
+  const dlg = $('#export-dialog');
+  if (!dlg.open) dlg.showModal();
+  await refreshExportPreview();
+}
+
+async function startExport() {
+  const dest = $('#exp-dest').value.trim();
+  const btn = $('#exp-start');
+  btn.disabled = true;
+  try {
+    await postJSON('/api/export/start', {
+      category: state.category, folder: state.folder, q: state.q, dest,
+      skip_copies: $('#o-skip-copies').checked, rename: $('#o-rename').checked,
+      metadata: $('#o-metadata').checked, finder_tags: $('#o-finder').checked,
+      caption_files: $('#o-captions').checked, by_category: $('#o-by-category').checked,
+    });
+    localStorage.setItem('exportDest', dest);
+    $('#export-dialog').close();
+    toast('Export started');
+    await pollOnce();
+  } catch (e) {
+    setExpMsg(e.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* =========================================================
+   Wiring
+   ========================================================= */
+async function queueAction(path, body, message) {
+  try {
+    const r = await postJSON(path, body);
+    if (message) toast(message(r));
+    await pollOnce();
+  } catch (e) { toast(e.message); }
+}
+
+function init() {
+  // Sidebar
+  $('#add-btn').addEventListener('click', () => openAdd('folder'));
+  $('.nav').addEventListener('click', (e) => {
+    const s = e.target.closest('[data-status]');
+    if (s) { setStatus(s.dataset.status); return; }
+    if (e.target.closest('[data-page="folders"]')) { showFolders(); return; }
+    const c = e.target.closest('[data-cat]');
+    if (c) setCategory(c.dataset.cat);
+  });
+
+  // Toolbar
+  let t;
+  $('#search').addEventListener('input', (e) => {
+    clearTimeout(t);
+    t = setTimeout(() => {
+      state.q = e.target.value.trim();
+      if (state.page === 'folders') { renderFolders(); renderHeader(); } else loadVideos('reset');
+    }, 250);
+  });
+  $('#sort').value = state.sort;
+  $('#sort').addEventListener('change', (e) => { state.sort = e.target.value; localStorage.setItem('sort', state.sort); loadVideos('reset'); });
+  $('.seg').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-view]');
+    if (!b) return;
+    state.view = b.dataset.view;
+    localStorage.setItem('view', state.view);
+    renderVideos();
+  });
+
+  // Queue controls
+  $('#q-pause').addEventListener('click', () => queueAction('/api/queue/pause', {}, () => 'Pausing after the current video'));
+  $('#q-resume').addEventListener('click', () => queueAction('/api/queue/resume', {}, () => 'Resumed'));
+  $('#q-cancel').addEventListener('click', async () => {
+    const s = state.summary;
+    const videos = s ? s.counts.queued : 0;
+    const caps = s ? s.captions.queued : 0;
+    const what = [videos && plural(videos, 'video waiting to be analyzed', 'videos waiting to be analyzed'),
+      caps && plural(caps, 'video waiting for captions', 'videos waiting for captions')].filter(Boolean).join(' and ');
+    if (!confirm(`Clear the queue (${what})?\n\nThey go back to how they were before. Whatever is running now will finish.`)) return;
+    try {
+      if (videos) await postJSON('/api/queue/cancel');
+      if (caps) await postJSON('/api/captions/cancel');
+      toast('Queue cleared');
+      await pollOnce();
+    } catch (e) { toast(e.message); }
+  });
+  $('#imp-cancel').addEventListener('click', () => queueAction('/api/import/cancel', {}, () => 'Stopping the import…'));
+  $('#exp-cancel').addEventListener('click', () => queueAction('/api/export/cancel', {}, () => 'Stopping the export…'));
+  $('#exp-reveal').addEventListener('click', () => postJSON('/api/export/reveal').catch((e) => toast(e.message)));
+
+  // Captions & export menu, export dialog, captions setting
+  $('#m-captions').addEventListener('click', writeCaptionsForView);
+  $('#m-export').addEventListener('click', openExport);
+  $('#m-speech').addEventListener('click', () => {
+    $('#export-menu').open = false;
+    const n = state.summary?.speech?.needs_audio || 0;
+    if (!confirmRun(n)) return;
+    queueAction('/api/analyze', { scope: 'needs_audio', category: state.category, folder: state.folder, q: state.q },
+      (r) => (r.queued ? `Analyzing ${plural(r.queued, 'video')} again with speech` : 'Nothing to redo in this view'));
+  });
+  $('#m-open-export').addEventListener('click', () => {
+    $('#export-menu').open = false;
+    postJSON('/api/export/reveal').catch((e) => toast(e.message));
+  });
+  $('#exp-start').addEventListener('click', startExport);
+  let expT;
+  $('#exp-dest').addEventListener('input', () => { clearTimeout(expT); expT = setTimeout(refreshExportPreview, 400); });
+  $('#o-skip-copies').addEventListener('change', refreshExportPreview);
+  $('#export-dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+  $('#auto-captions').addEventListener('change', (e) =>
+    postJSON('/api/settings', { auto_captions: e.target.checked })
+      .then((r) => toast(r.auto_captions ? 'Captions will be written after each analysis' : 'Captions only when you ask'))
+      .catch((err) => toast(err.message)));
+
+  // Header actions + filter chips + empty state + folders page
+  $('#analyze-pending').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (btn.dataset.scope === 'folder') {
+      const f = state.folders.find((x) => x.folder === state.folder);
+      if (!confirmRun(f ? f.pending + f.failed : 0)) return;
+      queueAction('/api/analyze', { scope: 'unfinished', folder: state.folder }, (r) => `${plural(r.queued, 'video')} added to the queue`);
+    } else {
+      if (!confirmRun(state.summary ? state.summary.counts.pending : 0)) return;
+      queueAction('/api/analyze', { scope: 'pending' }, (r) => `${plural(r.queued, 'video')} added to the queue`);
+    }
+  });
+  $('#retry-failed').addEventListener('click', () =>
+    queueAction('/api/analyze', { scope: 'failed' }, (r) => `Retrying ${plural(r.queued, 'video')}`));
+  $('#more-btn').addEventListener('click', () => loadVideos('append'));
+  document.addEventListener('click', (e) => {
+    const clear = e.target.closest('[data-clear]');
+    if (clear) {
+      const k = clear.dataset.clear;
+      if (k === 'category' || k === 'all') state.category = '';
+      if (k === 'folder' || k === 'all') state.folder = '';
+      if (k === 'q' || k === 'all') { state.q = ''; $('#search').value = ''; }
+      if (k === 'all') setStatus('all');
+      else if (state.page === 'folders') { renderFolders(); renderHeader(); } else { updateNav(); loadVideos('reset'); }
+    }
+    if (e.target.closest('[data-open-add]')) openAdd('folder');
+    const of = e.target.closest('[data-open-folder]');
+    if (of) setFolder(of.dataset.openFolder);
+    const af = e.target.closest('[data-analyze-folder]');
+    if (af) {
+      if (!confirmRun(Number(af.dataset.n))) return;
+      queueAction('/api/analyze', { scope: 'unfinished', folder: af.dataset.analyzeFolder },
+        (r) => `${plural(r.queued, 'video')} from “${baseName(af.dataset.analyzeFolder)}” added to the queue`);
+    }
+    const menu = $('#export-menu');
+    if (menu.open && !e.target.closest('#export-menu')) menu.open = false;
+    if (e.target.closest('.menu-pop a')) menu.open = false;
+  });
+
+  // Load the next page automatically when the "Show more" row scrolls into view
+  new IntersectionObserver(async (entries) => {
+    if (!entries.some((x) => x.isIntersecting) || state.loadingMore || state.page !== 'library') return;
+    if (state.videos.length >= state.total) return;
+    state.loadingMore = true;
+    try { await loadVideos('append'); } finally { state.loadingMore = false; }
+  }, { rootMargin: '600px' }).observe($('#more'));
+
+  // Library
+  const videos = $('#videos');
+  videos.addEventListener('click', (e) => {
+    const del = e.target.closest('[data-del]');
+    if (del) {
+      e.stopPropagation();
+      const v = state.videos.find((x) => x.id === Number(del.dataset.del));
+      if (v) deleteVideo(v);
+      return;
+    }
+    const el = e.target.closest('[data-id]');
+    if (el) openDetail(Number(el.dataset.id));
+  });
+  videos.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const el = e.target.closest('[data-id]');
+    if (el) { e.preventDefault(); openDetail(Number(el.dataset.id)); }
+  });
+
+  // Drawer
+  $('#drawer').addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (b && !b.disabled) onDrawerAction(b, e); });
+  $('#drawer').addEventListener('input', (e) => { if (e.target.matches('.seg-text')) autosize(e.target); });
+  $('#scrim').addEventListener('click', closeDetail);
+
+  // Add dialog
+  $('.tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) switchTab(b.dataset.tab); });
+  $('#br-list').addEventListener('click', (e) => { const b = e.target.closest('[data-path]'); if (b) browse(b.dataset.path); });
+  $('#recent').addEventListener('click', (e) => { const b = e.target.closest('[data-path]'); if (b) browse(b.dataset.path); });
+  $('#br-up').addEventListener('click', () => { if (add.info) browse(add.info.parent || ''); });
+  $('#br-places').addEventListener('click', () => browse(''));
+  $('#br-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); browse(e.target.value.trim()); } });
+  $('#limit').addEventListener('change', updateAddButton);
+  $('#recursive').addEventListener('change', updateAddButton);
+  $('#add-submit').addEventListener('click', submitFolder);
+  $('#add-dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+
+  const drop = $('#dropzone');
+  const input = $('#file-input');
+  ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', (e) => { e.stopPropagation(); uploadFiles(e.dataTransfer.files); });
+  drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
+  input.addEventListener('change', () => { uploadFiles(input.files); input.value = ''; });
+
+  // Drop anywhere on the window
+  const overlay = $('#drop-overlay');
+  let depth = 0;
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  window.addEventListener('dragenter', (e) => { if (!hasFiles(e) || $('#add-dialog').open) return; depth++; overlay.hidden = false; });
+  window.addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) overlay.hidden = true; });
+  window.addEventListener('dragover', (e) => e.preventDefault());
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    depth = 0;
+    overlay.hidden = true;
+    if (hasFiles(e) && !$('#add-dialog').open) uploadFiles(e.dataTransfer.files);
+  });
+
+  // Keyboard
+  document.addEventListener('keydown', (e) => {
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
+    if (e.key === '/' && !typing && !$('#add-dialog').open) { e.preventDefault(); $('#search').focus(); return; }
+    if (!state.open || $('#add-dialog').open) return;
+    if (e.key === 'Escape') closeDetail();
+    else if (e.key === 'ArrowLeft' && !typing) step(-1);
+    else if (e.key === 'ArrowRight' && !typing) step(1);
+  });
+
+  pollLoop();
+}
+
+init();

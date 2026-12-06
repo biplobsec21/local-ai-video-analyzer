@@ -1,7 +1,7 @@
 {
   "name": "footage-analyzer-desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Footage Analyzer desktop app (Tauri) \u2014 bundles the local AI video analyzer engine",
   "scripts": {
     "engine": "./engine/build.sh",

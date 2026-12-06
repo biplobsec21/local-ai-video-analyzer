@@ -58,7 +58,7 @@ Both builds first freeze the engine (`engine/build.sh`, from the repository root
 Output in `src-tauri/target/release/bundle/`:
 
 - `macos/Footage Analyzer.app` (~23 MB): open it from there or drag it to Applications
-- `dmg/Footage Analyzer_0.1.0_aarch64.dmg` (~19 MB)
+- `dmg/Footage Analyzer_0.2.0_aarch64.dmg` (~19 MB)
 
 The app icon is drawn by `scripts/make_icon.py`. To change it, edit the script, then:
 

@@ -1,6 +1,6 @@
 [project]
 name = "footage-analyzer"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local video understanding: frames -> vision model -> category, description and tags"
 requires-python = ">=3.12"
 dependencies = [

@@ -327,7 +327,7 @@ home page are both built from one list.
 |---|---|
 | `/` | Home: a card for every tool |
 | `/footage-analyzer` | Footage Analyzer |
-| `/download` | Download Any Content (coming soon) |
+| `/download` | Download Any Content: Facebook reels into folders you choose |
 
 ```
 app/static/
@@ -341,7 +341,7 @@ app/static/
 └── tools/
     ├── registry.js          ← THE list of tools
     ├── footage-analyzer/    index.html, app.js, styles.css
-    └── download/            index.html, download.css
+    └── download/            index.html, download.js, download.css
 ```
 
 **To add a tool:**
@@ -353,7 +353,27 @@ app/static/
    `description` and `icon` (a name from `shared/icons.js`).
 
 That's all. The server opens `/<your-id>` from the folder by itself, and the sidebar and home page pick up the
-new entry. A tool that needs its own server endpoints adds them under `/api/<your-id>/...` in `app/`.
+new entry. A tool that needs its own server endpoints adds them under `/api/<your-id>/...` in `app/`, the way
+Download Any Content does in `app/downloader/`.
+
+### Download Any Content
+
+Downloads Facebook reels listed in the JSON file from the reels Chrome extension.
+
+1. **Drop the file** on the page (or click to choose it). It shows the page, how many reels it lists and how many
+   are already saved.
+2. **Choose where**: a saved location or **Choose folder…** (type or paste a path, or click through folders and
+   drives), an optional **location name** shown instead of the path, and the **folder name** made inside it. The
+   folder name defaults to the page's id and is remembered per page, so the next file from the same page lands in
+   the same folder.
+3. **Download.** Reels download one at a time in HD (SD if there's no HD), as `[reel id].mp4`. Pause and resume at
+   the top; **Retry failed**, **Stop**, **Show in Finder** and **Remove** (forgets the list, keeps the files) on each
+   list. Click a list to see every reel and what happened to it.
+
+Every saved reel is recorded in `downloads.db` (next to the library), so a reel that is already saved anywhere is
+skipped, as is a file already in the folder. If the folder's drive isn't connected, the queue pauses until you
+resume. Facebook login cookies in the extension's file are ignored and never stored, and no login is used: only
+public reels download.
 
 ---
 

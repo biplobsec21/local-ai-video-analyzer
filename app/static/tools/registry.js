@@ -24,9 +24,8 @@ export const TOOLS = [
   {
     id: 'download',
     name: 'Download Any Content',
-    description: 'Save videos and other content from the web to this Mac.',
+    description: 'Download Facebook reels from a page into folders you choose, and keep track of what is saved.',
     icon: 'download',
-    soon: true,
   },
 ];
 

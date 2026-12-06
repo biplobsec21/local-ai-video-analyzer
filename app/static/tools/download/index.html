@@ -13,24 +13,132 @@
 <body class="with-rail" data-tool="download">
   <nav id="rail" class="rail" aria-label="Tools"></nav>
 
-  <main class="page">
+  <main class="page dl">
     <header class="page-head">
       <span class="tile"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m0 0l-4-4m4 4l4-4M4 18v1a1 1 0 001 1h14a1 1 0 001-1v-1"/></svg></span>
       <div>
         <h1>Download Any Content</h1>
-        <p>Save videos and other content from the web to this Mac.</p>
+        <p>Save videos to a folder of your choice. Every download is remembered, so nothing is saved twice.</p>
       </div>
     </header>
 
-    <section class="empty-state download-soon">
-      <span class="tile"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></span>
-      <span class="chip">Coming soon</span>
-      <h2>This tool is on its way</h2>
-      <p>Downloading isn't available yet. When it's ready, it will show up right here, alongside your other tools.</p>
-      <a class="btn" href="/footage-analyzer">Go to Footage Analyzer</a>
+    <!-- What's downloading right now -->
+    <section id="now" class="dl-card now" hidden aria-live="polite">
+      <div class="now-row">
+        <span id="now-spin" class="spin" aria-hidden="true"></span>
+        <div class="now-text">
+          <b id="now-title"></b>
+          <small id="now-sub" class="muted"></small>
+        </div>
+        <button id="now-toggle" class="btn small"></button>
+      </div>
+      <div class="bar"><span id="now-bar"></span></div>
     </section>
+
+    <!-- New download -->
+    <section class="dl-card">
+      <div class="card-head">
+        <h2>New download</h2>
+        <div class="sources" role="tablist" aria-label="Where from">
+          <button class="source on" role="tab" aria-selected="true">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M10 9l5 3-5 3z"/></svg>Facebook reels
+          </button>
+          <span class="muted more-sources">More sources later</span>
+        </div>
+      </div>
+
+      <label id="drop" class="drop" tabindex="0">
+        <input id="file" type="file" accept=".json,application/json" hidden>
+        <svg class="ic big" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0l-4 4m4-4l4 4M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>
+        <strong>Drop the reels file from the Chrome extension</strong>
+        <span class="muted">or click to choose it (.json)</span>
+      </label>
+      <p id="cookie-hint" class="hint">The extension's file also holds your Facebook login cookies. They're ignored here and never saved.
+        Keep those files private.</p>
+
+      <!-- After a file is read: where to save -->
+      <form id="setup" class="setup" hidden>
+        <div class="src-line">
+          <span id="src-avatar" class="avatar" aria-hidden="true"></span>
+          <div>
+            <b id="src-name"></b>
+            <small id="src-meta" class="muted"></small>
+          </div>
+          <div id="src-counts" class="src-counts"></div>
+        </div>
+
+        <div class="fields">
+          <label class="field">Save to
+            <div class="loc-row">
+              <select id="loc-select" aria-label="Saved locations"></select>
+              <button id="loc-browse" class="btn" type="button">Choose folder…</button>
+            </div>
+          </label>
+          <label class="field">Location name <small class="muted">optional, shown instead of the path</small>
+            <input id="loc-label" type="text" maxlength="80" placeholder="e.g. Islamic reels drive">
+          </label>
+          <label class="field">Folder name
+            <input id="folder-name" type="text" maxlength="120" required>
+            <small class="muted">A folder with this name is made inside the location. It's remembered for this page.</small>
+          </label>
+        </div>
+
+        <p class="dest">Saves into <code id="dest-path">—</code></p>
+        <p id="setup-msg" class="msg" hidden></p>
+
+        <div class="actions">
+          <button id="setup-cancel" class="btn" type="button">Cancel</button>
+          <button id="setup-start" class="btn primary" type="submit">Download</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- History -->
+    <section class="dl-card">
+      <div class="card-head">
+        <h2>Downloads</h2>
+        <span id="hist-sub" class="muted"></span>
+      </div>
+      <div id="history" class="history"></div>
+    </section>
+
+    <!-- Saved locations -->
+    <details class="dl-card locs">
+      <summary><h2>Saved locations</h2><span id="locs-sub" class="muted"></span></summary>
+      <div id="locs" class="locs-list"></div>
+    </details>
   </main>
 
+  <!-- Folder picker -->
+  <dialog id="picker" class="picker" aria-labelledby="picker-title">
+    <div class="picker-head">
+      <h2 id="picker-title">Choose a folder</h2>
+      <div class="picker-path">
+        <button id="pk-up" class="btn small" type="button" title="Up one folder">↑ Up</button>
+        <button id="pk-places" class="btn small" type="button">Places</button>
+        <input id="pk-path" type="text" spellcheck="false" aria-label="Folder path (type or paste, then press Return)" placeholder="Type or paste a folder path">
+      </div>
+    </div>
+    <div id="pk-list" class="pk-list"></div>
+    <div class="picker-foot">
+      <button id="pk-cancel" class="btn" type="button">Cancel</button>
+      <button id="pk-choose" class="btn primary" type="button" disabled>Choose this folder</button>
+    </div>
+  </dialog>
+
+  <!-- Question box -->
+  <dialog id="ask" class="ask">
+    <h2 id="ask-title"></h2>
+    <p id="ask-text" class="muted"></p>
+    <div class="actions">
+      <button id="ask-no" class="btn" type="button">Cancel</button>
+      <button id="ask-yes" class="btn danger-solid" type="button"></button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/static/tools/download/download.js"></script>
   <script type="module" src="/static/shared/shell.js"></script>
 </body>
 </html>

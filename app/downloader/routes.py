@@ -1,0 +1,188 @@
+"""HTTP API for Download Any Content, under /api/download."""
+
+import json
+import re
+import subprocess
+from pathlib import Path
+
+from fastapi import APIRouter, File, HTTPException, UploadFile
+from pydantic import BaseModel, Field
+
+from .. import folders
+from . import facebook, store
+from .worker import DownloadWorker
+
+router = APIRouter(prefix="/api/download", tags=["download"])
+worker = DownloadWorker()
+MAX_IMPORT_BYTES = 20 * 1024 * 1024
+BAD_FOLDER_CHARS = re.compile(r'[/\\:\x00-\x1f]')
+
+
+def _batch_or_404(batch_id: int) -> dict:
+    b = store.batch(batch_id)
+    if not b:
+        raise HTTPException(404, "That download isn't in the list any more.")
+    return b
+
+
+def _clean_folder_name(name: str) -> str:
+    name = " ".join((name or "").split())
+    if not name or name in {".", ".."} or name.startswith(".") or BAD_FOLDER_CHARS.search(name) or len(name) > 120:
+        raise HTTPException(400, "Use a folder name without / : or a leading dot (up to 120 characters).")
+    return name
+
+
+# ---------- status ----------
+
+@router.get("/status")
+def status():
+    cur = worker.current
+    return {
+        "paused": worker.paused,
+        "pause_reason": worker.pause_reason,
+        "current": dict(cur) if cur else None,
+        **store.queue_counts(),
+    }
+
+
+@router.post("/pause")
+def pause():
+    worker.pause()
+    return {"paused": True}
+
+
+@router.post("/resume")
+def resume():
+    worker.resume()
+    return {"paused": False}
+
+
+# ---------- importing ----------
+
+@router.post("/facebook/import")
+def import_facebook(file: UploadFile = File(...)):  # noqa: B008 (FastAPI's way to declare an upload)
+    """Read a reels file from the Chrome extension. Nothing downloads until the batch is started."""
+    raw = file.file.read(MAX_IMPORT_BYTES + 1)
+    if len(raw) > MAX_IMPORT_BYTES:
+        raise HTTPException(413, "That file is too big for a reels list.")
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+        parsed = facebook.parse_export(data)
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise HTTPException(400, "That file isn't valid JSON.") from e
+    except facebook.BadExport as e:
+        raise HTTPException(400, str(e)) from e
+    src = parsed["source"]
+    source = store.upsert_source(src["platform"], src["slug"], src["name"], src["url"], src["followers"])
+    batch_id = store.create_batch(source["id"], Path(file.filename or "").name, parsed["collected_at"],
+                                  parsed["reels"], facebook.PLATFORM)
+    return store.batch(batch_id)
+
+
+# ---------- batches ----------
+
+class StartRequest(BaseModel):
+    location: str
+    folder_name: str = Field(max_length=200)
+    location_label: str | None = Field(default=None, max_length=80)
+
+
+@router.get("/batches")
+def list_batches(limit: int = 50):
+    return {"batches": store.batches(max(1, min(limit, 500)))}
+
+
+@router.get("/batches/{batch_id}")
+def get_batch(batch_id: int):
+    b = _batch_or_404(batch_id)
+    b["items"] = store.items(batch_id)
+    return b
+
+
+@router.post("/batches/{batch_id}/start")
+def start_batch(batch_id: int, req: StartRequest):
+    _batch_or_404(batch_id)
+    location = Path(req.location.strip()).expanduser()
+    if not location.is_absolute() or not location.is_dir():
+        raise HTTPException(400, f"Folder not found: {location} (is the drive connected?)")
+    name = _clean_folder_name(req.folder_name)
+    folder = location / name
+    if folder.exists() and not folder.is_dir():
+        raise HTTPException(400, f"There's already a file called “{name}” there.")
+    counts = store.start_batch(batch_id, str(location), str(folder), name)
+    if req.location_label is not None:
+        store.touch_location(str(location), req.location_label.strip() or None)
+    worker.wake()
+    return {**counts, "folder": str(folder)}
+
+
+@router.post("/batches/{batch_id}/retry")
+def retry(batch_id: int):
+    _batch_or_404(batch_id)
+    n = store.retry_failed(batch_id)
+    worker.wake()
+    return {"queued": n}
+
+
+@router.post("/batches/{batch_id}/cancel")
+def cancel(batch_id: int):
+    _batch_or_404(batch_id)
+    return {"cancelled": store.cancel(batch_id)}
+
+
+@router.delete("/batches/{batch_id}")
+def delete(batch_id: int):
+    _batch_or_404(batch_id)
+    if not store.delete_batch(batch_id):
+        raise HTTPException(409, "A video from this list is downloading right now. Try again in a moment.")
+    return {"deleted": batch_id}
+
+
+@router.post("/batches/{batch_id}/reveal")
+def reveal(batch_id: int):
+    b = _batch_or_404(batch_id)
+    folder = Path(b["folder"] or "")
+    if not b["folder"] or not folder.is_dir():
+        raise HTTPException(404, "The folder isn't there (not started yet, or the drive isn't connected).")
+    subprocess.run(["open", str(folder)], check=False)
+    return {"opened": str(folder)}
+
+
+# ---------- locations ----------
+
+class LabelRequest(BaseModel):
+    label: str = Field(default="", max_length=80)
+
+
+@router.get("/locations")
+def list_locations():
+    return {"locations": store.locations()}
+
+
+@router.patch("/locations/{location_id}")
+def label_location(location_id: int, req: LabelRequest):
+    if not store.set_location_label(location_id, req.label.strip()):
+        raise HTTPException(404, "That location isn't saved.")
+    return {"ok": True}
+
+
+@router.delete("/locations/{location_id}")
+def forget_location(location_id: int):
+    if not store.forget_location(location_id):
+        raise HTTPException(404, "That location isn't saved.")
+    return {"ok": True}
+
+
+@router.get("/browse")
+def browse(path: str = ""):
+    """Subfolders of a folder, for picking where downloads go."""
+    if not path.strip():
+        return {"path": "", "parent": None, "dirs": folders.places()}
+    folder = Path(path.strip()).expanduser()
+    if not folder.is_dir():
+        raise HTTPException(404, f"Folder not found: {folder}")
+    try:
+        dirs = folders.subfolders(folder)
+    except PermissionError as e:
+        raise HTTPException(403, "macOS did not allow reading this folder") from e
+    return {"path": str(folder), "parent": str(folder.parent) if folder.parent != folder else "", "dirs": dirs}

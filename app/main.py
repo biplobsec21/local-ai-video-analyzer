@@ -19,8 +19,9 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import analyzer, config, db, heat, media, transcribe
+from . import analyzer, config, db, downloader, heat, media, transcribe
 from .exporter import ExportBusy, Exporter, ExportError
+from .folders import places as folder_places
 from .importer import Importer, ImportBusy
 from .worker import Worker
 
@@ -37,16 +38,19 @@ async def lifespan(_app: FastAPI):
     db.init_db()
     db.requeue_interrupted()
     worker.start()
+    downloader.start()
     watcher = threading.Thread(target=_watch_gone_files, name="gone-files", daemon=True)
     watcher.start()
     yield
     _stop_watch.set()
+    downloader.stop()
     worker.stop()
 
 
 app = FastAPI(title="Footage Analyzer", lifespan=lifespan)
 STATIC_DIR = config.APP_DIR / "static"
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+app.include_router(downloader.router)  # Download Any Content: /api/download/...
 
 FRAME_NAME = re.compile(r"^frame_\d+\.jpg$")
 
@@ -96,29 +100,11 @@ def status():
 
 # ---------- folder browser ----------
 
-SYSTEM_VOLUMES = {"Recovery", "Preboot", "VM", "Update", "Macintosh HD"}
-
-def _places() -> list[dict]:
-    home = Path.home()
-    places = [{"name": "Home", "path": str(home), "kind": "home"}]
-    for name in ("Desktop", "Movies", "Downloads", "Documents"):
-        if (home / name).is_dir():
-            places.append({"name": name, "path": str(home / name), "kind": "folder"})
-    volumes = Path("/Volumes")
-    if volumes.is_dir():
-        for entry in sorted(volumes.iterdir(), key=lambda p: p.name.lower()):
-            if entry.name.startswith(".") or entry.name in SYSTEM_VOLUMES:
-                continue
-            if entry.is_dir() and not entry.is_symlink():
-                places.append({"name": entry.name, "path": str(entry), "kind": "drive"})
-    return places
-
-
 @app.get("/api/browse")
 def browse(path: str = ""):
     """List the subfolders of a folder and how many videos it holds, for the folder picker."""
     if not path.strip():
-        return {"path": "", "parent": None, "dirs": _places(), "video_count": 0, "in_library": 0}
+        return {"path": "", "parent": None, "dirs": folder_places(), "video_count": 0, "in_library": 0}
     folder = Path(path.strip()).expanduser()
     if not folder.is_dir():
         raise HTTPException(404, f"Folder not found: {folder}")

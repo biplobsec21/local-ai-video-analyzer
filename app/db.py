@@ -229,6 +229,13 @@ def add_videos_bulk(rows: list[tuple[str, int | None]], queue_them: bool) -> int
         return c.total_changes - before
 
 
+def set_fingerprints_by_path(rows: list[tuple[str, str]]) -> None:
+    """Save (fingerprint, file_path) pairs that are already known, for videos that have none yet."""
+    if rows:
+        with connect() as c:
+            c.executemany("UPDATE videos SET fingerprint=? WHERE file_path=? AND fingerprint IS NULL", rows)
+
+
 def paths_under(folder: str) -> set[str]:
     """Every library path inside a folder (any depth), to skip known files quickly during an import."""
     prefix = folder.rstrip("/") + "/"

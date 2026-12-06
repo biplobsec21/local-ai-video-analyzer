@@ -241,6 +241,14 @@ Use the [benchmark tool](bench/README.md) to compare them on your own videos.
    folder is still there: if a whole folder or drive disappears, its videos stay, in case it was renamed or unplugged.)
 9. **Discarded**: copies of a video already in the library land here, not analyzed. Open one to jump to the
    original, or **Analyze anyway**.
+10. **Downloads**: the videos you saved with [Download Any Content](#download-any-content), one card per download
+    with its covers, its site and how far its videos got (analyzed, in line, not analyzed, not added). **Add &
+    analyze** puts a whole download in the library and in the queue; open a card to pick single videos (**Add only**
+    or **Add & analyze**), filter them, or open one that is already analyzed. Files stay where they were saved. The
+    sidebar shows how many downloaded videos aren't in the library yet, and **Add videos → From downloads** does the
+    same from the dialog. In the library, a downloaded video shows its site's badge and its post's title, and its
+    details have an **Original post** part: author, date, caption, views, likes, comments, sound, hashtags and a link
+    to the post. A video already in the library as a copy somewhere else (same fingerprint) is not added twice.
 
 ---
 
@@ -441,7 +449,8 @@ JOIN dl.media m ON m.id = f.media_ref
 LEFT JOIN dl.authors a ON a.id = m.author_id;
 ```
 
-(`files.path = videos.file_path` works too while files stay where they were saved.) Lists saved before this
+(`files.path = videos.file_path` works too while files stay where they were saved.) Footage Analyzer's
+**Downloads** page uses exactly this link (path first, then fingerprint), in `app/from_downloads.py`. Lists saved before this
 version get their posts and files added on the next start; **Fill in** adds the details and fingerprints.
 
 Each site is one module in `app/downloader/` (`facebook.py`, `instagram.py`, `tiktok.py`, `youtube.py`, `pinterest.py`)

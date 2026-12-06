@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import analyzer, config, db, downloader, heat, media, transcribe
+from . import analyzer, config, db, downloader, from_downloads, heat, media, transcribe
 from .exporter import ExportBusy, Exporter, ExportError
 from .folders import places as folder_places
 from .importer import Importer, ImportBusy
@@ -212,7 +212,19 @@ def list_videos(status: str = "all", category: str = "", folder: str = "", q: st
                 sort: str = "newest", limit: int = 120, offset: int = 0):
     videos, total = db.list_videos(status=status, category=category, folder=folder, q=q, sort=sort,
                                    limit=max(1, min(limit, 1000)), offset=max(0, offset))
+    _attach_origins(videos)
     return {"videos": videos, "total": total, "offset": offset}
+
+
+def _attach_origins(videos: list[dict]) -> None:
+    """Mark the videos that came from Download Any Content with their platform and post title."""
+    try:
+        found = from_downloads.origins([v["file_path"] for v in videos])
+    except Exception:  # never let the downloads database break the library
+        log.exception("reading downloads.db failed")
+        return
+    for v in videos:
+        v["origin"] = found.get(v["file_path"])
 
 
 @app.get("/api/videos/ids")
@@ -289,7 +301,50 @@ def get_video(video_id: int):
     ) if frame_dir.is_dir() else []
     video["frames"] = [f"/api/videos/{frames_of}/frames/{n}" for n in names]
     video["file_available"] = Path(video["file_path"]).exists()
+    try:
+        video["origin"] = from_downloads.origin(video["file_path"], video.get("fingerprint"))
+    except Exception:
+        log.exception("reading downloads.db failed")
+        video["origin"] = None
     return video
+
+
+# ---------- videos saved by Download Any Content ----------
+
+class FromDownloadsRequest(BaseModel):
+    batch_ids: list[int] = Field(default_factory=list)
+    file_ids: list[int] = Field(default_factory=list)
+    analyze: bool = True
+
+
+@app.get("/api/from-downloads")
+def from_downloads_lists():
+    """Each download list with saved videos, and how many of them are in the library and analyzed."""
+    return from_downloads.lists()
+
+
+@app.get("/api/from-downloads/count")
+def from_downloads_count():
+    return {"new": from_downloads.new_count()}
+
+
+@app.get("/api/from-downloads/{batch_id}")
+def from_downloads_posts(batch_id: int):
+    out = from_downloads.posts(batch_id)
+    if not out:
+        raise HTTPException(404, "That download list isn't there any more.")
+    return out
+
+
+@app.post("/api/from-downloads/add")
+def from_downloads_add(req: FromDownloadsRequest):
+    """Add downloaded videos to the library where they are, and analyze them if asked."""
+    if not req.batch_ids and not req.file_ids:
+        raise HTTPException(400, "Choose a download list or some videos first.")
+    out = from_downloads.add(req.batch_ids, req.file_ids, req.analyze)
+    if out["queued"]:
+        worker.wake()
+    return out
 
 
 class QueueRequest(BaseModel):

@@ -577,3 +577,165 @@ body.has-bulk .toast { bottom: 88px; }
   .bulkbar { left: 50%; max-width: calc(100vw - 24px); flex-wrap: wrap; justify-content: center; }
   .pager { justify-content: center; }
 }
+
+/* =========================================================
+   Downloads: videos saved with Download Any Content
+   ========================================================= */
+[data-pf] { --pf: var(--ink); }
+[data-pf="facebook"] { --pf: #1877f2; }
+[data-pf="instagram"] { --pf: #d62976; }
+[data-pf="youtube"] { --pf: #e62117; }
+[data-pf="pinterest"] { --pf: #e60023; }
+.pill.done { background: var(--accent-soft); color: var(--accent); }
+.pill.new { background: var(--panel); color: var(--ink-2); }
+.nav-item #dl-count { color: var(--accent); font-weight: 650; }
+
+/* the platform a library video came from, on its card */
+.pf-badge {
+  position: absolute; right: 8px; top: 8px; z-index: 2; width: 26px; height: 26px; border-radius: 50%;
+  display: grid; place-items: center; background: var(--pf); color: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 25%);
+  transition: opacity .12s;
+}
+.pf-badge[data-pf="tiktok"] { background: #111; }
+.pf-badge[data-pf="instagram"], .pf-dot[data-pf="instagram"], [data-pf="instagram"] > .pf-dot,
+.pf-chip { background: var(--pf); }
+.pf-badge[data-pf="instagram"], [data-pf="instagram"] .pf-dot { background: linear-gradient(45deg, #f9b54a, #d62976 55%, #4f5bd5); }
+.pf-badge .ic { width: 15px; height: 15px; stroke-width: 2; }
+.thumb .pill.copy ~ .pf-badge { top: 40px; }
+.card:hover .pf-badge, .card:focus-within .pf-badge { opacity: 0; }
+.row .t small .pf-ic { width: 12px; height: 12px; vertical-align: -2px; margin-right: 4px; color: var(--pf, var(--muted)); }
+
+/* overview */
+.dl-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.dl-intro {
+  display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: var(--radius);
+  background: var(--accent-soft); color: var(--ink-2); font-size: 13.5px;
+}
+.dl-intro > .ic { color: var(--accent); flex: none; }
+.dl-intro p { flex: 1; margin: 0; }
+.dl-intro .btn { flex: none; }
+.dl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 18px; }
+.dl-card {
+  display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  overflow: hidden; cursor: pointer; box-shadow: var(--shadow); transition: transform .14s ease, border-color .14s;
+}
+.dl-card:hover, .dl-card:focus-visible { transform: translateY(-2px); border-color: color-mix(in srgb, var(--pf) 45%, var(--line)); outline: none; }
+.dl-covers { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); height: 150px; background: var(--soft); gap: 2px; }
+.dl-covers.n1 { grid-template-columns: 1fr; }
+.dl-covers.n2 { grid-template-columns: repeat(2, 1fr); }
+.dl-covers.n3 { grid-template-columns: repeat(3, 1fr); }
+.dl-covers img { width: 100%; height: 150px; object-fit: cover; display: block; min-width: 0; }
+.dl-covers.n1 img { object-position: center 30%; }
+.dl-nocover { grid-column: 1 / -1; display: grid; place-items: center; color: var(--pf); opacity: .5; }
+.dl-nocover .ic.big { width: 40px; height: 40px; }
+.pf-chip {
+  position: absolute; left: 10px; top: 10px; display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px 3px 7px;
+  border-radius: 99px; color: #fff; font-size: 11.5px; font-weight: 650; box-shadow: 0 1px 4px rgb(0 0 0 / 25%);
+}
+[data-pf="tiktok"] .pf-chip { background: #111; }
+[data-pf="instagram"] .pf-chip { background: linear-gradient(45deg, #f9b54a, #d62976 55%, #4f5bd5); }
+.pf-chip .ic { width: 13px; height: 13px; stroke-width: 2.2; }
+.dl-new {
+  position: absolute; right: 10px; top: 10px; padding: 3px 9px; border-radius: 99px; font-size: 11.5px; font-weight: 650;
+  background: var(--accent); color: var(--accent-ink); box-shadow: 0 1px 4px rgb(0 0 0 / 20%);
+}
+.dl-body { padding: 13px 15px 15px; display: grid; gap: 7px; }
+.dl-body h3 { font-size: 15px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: -.01em; }
+.dl-sub { margin: -4px 0 0; font-size: 12.5px; color: var(--muted); }
+.dl-bar { display: flex; height: 6px; border-radius: 99px; overflow: hidden; background: var(--soft); gap: 2px; }
+.dl-bar span { min-width: 4px; }
+.dl-bar .s-done { background: var(--accent); }
+.dl-bar .s-work { background: var(--warn); }
+.dl-bar .s-queue { background: var(--info); }
+.dl-bar .s-wait { background: color-mix(in srgb, var(--accent) 30%, var(--soft)); }
+.dl-bar .s-fail { background: var(--bad); }
+.dl-bar .s-new { background: transparent; }
+.dl-sum { margin: 0; font-size: 12.5px; color: var(--ink-2); }
+.dl-sum b { font-weight: 650; font-variant-numeric: tabular-nums; }
+.dl-sum b.bad { color: var(--bad); }
+.dl-note { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12.5px; color: var(--info); }
+.dl-note.bad { color: var(--bad); }
+.dl-note .ic { width: 14px; height: 14px; flex: none; }
+.dl-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 3px; }
+
+/* loading placeholders */
+.skel { cursor: default; pointer-events: none; }
+.skel .dl-covers, .skel .thumb, .skel i { background: linear-gradient(100deg, var(--soft) 30%, var(--hover) 50%, var(--soft) 70%); background-size: 250% 100%; animation: shimmer 1.4s linear infinite; }
+.skel i { display: block; height: 11px; border-radius: 6px; }
+.skel i:nth-child(1) { width: 60%; height: 14px; }
+.skel i:nth-child(2) { width: 85%; }
+.skel i:nth-child(3) { width: 40%; }
+@media (prefers-reduced-motion: reduce) { .skel .dl-covers, .skel .thumb, .skel i { animation: none; } }
+
+/* one list */
+.dl-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dl-head .spacer { flex: 1; }
+.dl-path {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: min(520px, 100%); padding: 5px 10px; border-radius: 8px;
+  background: var(--soft); color: var(--ink-2); font: 12px ui-monospace, "SF Mono", Menlo, monospace;
+}
+.dl-path .ic { width: 14px; height: 14px; flex: none; color: var(--muted); }
+.dl-path > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.dl-filter { flex-wrap: wrap; height: auto; }
+.dl-filter button { white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; width: auto; padding: 0 10px; font-size: 12.5px; font-weight: 550; }
+.dl-filter button em { font-style: normal; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dl-filter button:disabled { opacity: .45; cursor: default; }
+.dl-post .body { gap: 3px; }
+.dl-post h3 { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.3; min-height: 2.6em; }
+.dl-post.gone .thumb img { filter: grayscale(1); opacity: .5; }
+.dl-post .thumb > .pill.new { color: #3d4541; }
+.dl-posts .card .tick { opacity: 0; }
+.dl-posts .card:hover .tick, .dl-posts .card:focus-within .tick, .dl-posts.selecting .tick, .dl-posts .card.selected .tick { opacity: 1; }
+.dl-posts.selecting .thumb > .pill:not(.speech) { transform: translateX(32px); }
+.dl-pickbar[hidden] { display: none; }
+
+/* the "Original post" part of a video's details */
+.origin-card { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; display: grid; gap: 10px; }
+.origin-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.pf-dot {
+  width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--pf); color: #fff;
+}
+[data-pf="tiktok"] .pf-dot { background: #111; }
+.pf-dot .ic { width: 17px; height: 17px; stroke-width: 2; }
+.origin-who { min-width: 0; display: grid; }
+.origin-who b { display: flex; align-items: center; gap: 4px; font-weight: 650; }
+.origin-who .ver { width: 15px; height: 15px; color: var(--info); }
+.origin-who small { color: var(--muted); font-size: 12px; }
+.origin-text {
+  margin: 0; font-size: 13.5px; color: var(--ink-2); white-space: pre-line; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden;
+}
+.origin-stats { display: flex; flex-wrap: wrap; gap: 6px; }
+.origin-stats span { display: inline-flex; align-items: baseline; gap: 5px; padding: 5px 10px; border-radius: 8px; background: var(--soft); font-size: 12px; color: var(--muted); }
+.origin-stats .ic { width: 13px; height: 13px; align-self: center; }
+.origin-stats b { color: var(--ink); font-size: 13.5px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.origin-music { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12.5px; color: var(--muted); min-width: 0; }
+.origin-music .ic { width: 14px; height: 14px; flex: none; }
+.origin-music span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.origin .meta { margin: 0; }
+
+/* "From downloads" in the Add videos dialog */
+.dl-pick { display: grid; gap: 6px; max-height: 330px; overflow-y: auto; padding: 2px; }
+.dl-pick-row {
+  display: grid; grid-template-columns: auto 34px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 10px; cursor: pointer; transition: border-color .12s, background .12s;
+}
+.dl-pick-row:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.dl-pick-row:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.dl-pick-row.off { opacity: .55; cursor: default; }
+.dl-pick-row input { width: 16px; height: 16px; accent-color: var(--accent); }
+.dl-pick-row .t { min-width: 0; display: grid; }
+.dl-pick-row .t b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dl-pick-row .t small { color: var(--muted); font-size: 12px; }
+.mini-covers { display: flex; }
+.mini-covers img { width: 30px; height: 38px; object-fit: cover; border-radius: 6px; border: 2px solid var(--panel); margin-left: -8px; background: var(--soft); }
+.mini-covers img:first-child { margin-left: 0; }
+
+@media (max-width: 760px) {
+  .dl-intro { flex-wrap: wrap; }
+  .dl-grid { grid-template-columns: minmax(0, 1fr); }
+  .dl-head .spacer { display: none; }
+  .mini-covers { display: none; }
+  .dl-pick-row { grid-template-columns: auto 34px minmax(0, 1fr); }
+  .dl-posts { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+}

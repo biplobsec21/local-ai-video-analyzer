@@ -66,7 +66,7 @@ const DELETE_CHUNK = 200; // ids per bulk-delete request
 const BIG_RUN = 200; // ask before starting a run larger than this
 
 const state = {
-  page: 'library', // library | folders
+  page: 'library', // library | folders | downloads
   status: 'all',
   category: '',
   folder: '',
@@ -90,6 +90,8 @@ const state = {
   exportRunning: false,
   capTab: localStorage.getItem('capTab') || 'instagram',
   editing: null, // id of the video whose transcript is being edited
+  // Downloads page: videos saved with Download Any Content
+  dl: { lists: null, totals: null, open: null, list: null, filter: 'all', picked: new Set(), newCount: 0 },
 };
 const CAPTION_SECS = 6; // measured: ~6 s per video for captions
 
@@ -120,6 +122,7 @@ async function copy(text, what) {
 function displayTitle(v) {
   const captionTitle = v.caption_title || (v.captions && v.captions.title);
   if (v.status === 'done' && captionTitle) return captionTitle;
+  if (v.origin && v.origin.title) return postTitle(v.origin.title);
   if (v.status === 'done' && v.scene && v.scene !== 'unknown') return human(v.scene);
   if (v.status === 'done' && v.subcategory) return human(v.subcategory);
   return v.file_name;
@@ -182,6 +185,8 @@ function updateNav() {
     'on', state.page === 'library' && !state.category && b.dataset.status === state.status,
   ));
   $('.nav-item[data-page="folders"]').classList.toggle('on', state.page === 'folders');
+  $('.nav-item[data-page="downloads"]').classList.toggle('on', state.page === 'downloads');
+  $('#search').placeholder = state.page === 'downloads' ? 'Search downloads…' : 'Search videos…';
   $$('#cat-nav .nav-item').forEach((b) => b.classList.toggle('on', state.page === 'library' && b.dataset.cat === state.category));
 }
 
@@ -432,6 +437,7 @@ function exportHref(format) {
 function renderHeader() {
   const s = state.summary;
   if (!s) return;
+  if (state.page === 'downloads') { renderDlHeader(); return; }
   const c = s.counts;
   const folders = state.page === 'folders';
 
@@ -489,6 +495,7 @@ const lastPage = (total = state.total) => Math.max(1, Math.ceil(total / state.pe
 // mode: 'reset' (filters changed: back to page 1), 'refresh' (same page, new data), 'page' (another page)
 async function loadVideos(mode = 'reset') {
   if (state.page === 'folders') { await loadFolders(); return; }
+  if (state.page === 'downloads') { await loadDownloads(); return; }
   if (mode === 'reset') { state.pageNum = 1; clearSelection(); }
   const fetchPage = () => api(`/api/videos?${new URLSearchParams({
     status: state.status, category: state.category, folder: state.folder, q: state.q, sort: state.sort,
@@ -536,7 +543,7 @@ function pageNumbers(cur, last) {
 function renderPager() {
   const pager = $('#pager');
   const last = lastPage();
-  pager.hidden = state.page === 'folders' || !state.total;
+  pager.hidden = state.page !== 'library' || !state.total;
   if (pager.hidden) return;
   const from = (state.pageNum - 1) * state.perPage + 1;
   const to = from + state.videos.length - 1;
@@ -615,7 +622,7 @@ function renderSelection() {
   if (head) head.setAttribute('aria-checked', onPage === 0 ? 'false' : onPage === state.videos.length ? 'true' : 'mixed');
 
   const bar = $('#bulkbar');
-  bar.hidden = n === 0 || state.page === 'folders';
+  bar.hidden = n === 0 || state.page !== 'library';
   document.body.classList.toggle('has-bulk', !bar.hidden);
   if (bar.hidden) return;
   $('#bulk-count').textContent = `${num(n)} selected`;
@@ -713,6 +720,7 @@ function cardHTML(v) {
       ${statusPill(v)}
       ${v.audio_status === 'speech' ? `<span class="pill speech" title="Has speech">${icon('mic')}${esc(LANG[v.audio_lang] || 'Speech')}</span>` : ''}
       ${v.duration_sec ? `<span class="dur">${fmtDur(v.duration_sec)}</span>` : ''}
+      ${pfBadge(v.origin)}
     </div>
     <div class="body"><h3 title="${esc(v.file_name)}" ${v.caption_title && v.title_language ? `lang="${esc(v.title_language)}"` : ''}>${esc(displayTitle(v))}</h3>${cardInfo(v)}</div>
   </article>`;
@@ -728,7 +736,7 @@ function rowHTML(v) {
   return `<div class="row${on ? ' selected' : ''}" tabindex="0" role="button" data-id="${v.id}">
     ${tickHTML(on, `data-check="${v.id}"`, 'Select video')}
     <img loading="lazy" alt="" src="/api/videos/${v.id}/thumb" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'noimg'}))">
-    <div class="t"><b>${esc(displayTitle(v))}</b><small>${esc(v.file_name)}</small></div>
+    <div class="t"><b>${esc(displayTitle(v))}</b><small>${v.origin ? `${pfIcon(v.origin.platform, 'ic pf-ic')}${esc([pfName(v.origin.platform), v.origin.username && `@${v.origin.username}`].filter(Boolean).join(' · '))}` : esc(v.file_name)}</small></div>
     <div>${cat}</div>
     <div class="tags-line c-tags">${tags}</div>
     <div class="num c-dur">${fmtDur(v.duration_sec)}</div>
@@ -737,7 +745,7 @@ function rowHTML(v) {
 }
 
 function renderVideos() {
-  if (state.page === 'folders') return;
+  if (state.page !== 'library') return;
   const box = $('#videos');
   const empty = $('#empty');
   $$('.seg button').forEach((b) => b.classList.toggle('on', b.dataset.view === state.view));
@@ -812,6 +820,437 @@ function renderFolders() {
         ${action}
       </div>`;
     }).join('');
+}
+
+/* =========================================================
+   Downloads: videos saved with Download Any Content
+   ========================================================= */
+const PLATFORM_NAMES = { facebook: 'Facebook', instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube', pinterest: 'Pinterest' };
+const pfName = (p) => PLATFORM_NAMES[p] || human(p);
+const pfIcon = (p, cls = 'ic') => icon(PLATFORM_NAMES[p] ? `pf-${p}` : 'download', cls);
+const compact = (n) => new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n || 0);
+const fmtDay = (t) => (t ? new Date(t * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+// A post's caption as a title: its first line, without the run of hashtags at the end.
+const postTitle = (t) => String(t || '').split('\n')[0].replace(/(\s*#[^\s#]+)+\s*$/u, '').trim() || String(t || '').split('\n')[0];
+
+function pfBadge(o) {
+  if (!o) return '';
+  const who = o.username ? ` · @${o.username}` : '';
+  return `<span class="pf-badge" data-pf="${esc(o.platform)}" title="Downloaded from ${esc(pfName(o.platform) + who)}">${pfIcon(o.platform)}</span>`;
+}
+
+// Where one downloaded video is in the library
+const DL_STATE = {
+  new: { label: 'Not added', icon: 'plus', cls: 'new' },
+  waiting: { label: 'Not analyzed', icon: 'clock', cls: 'pending' },
+  queued: { label: 'In line', icon: 'clock', cls: 'queued' },
+  working: { label: 'Analyzing', icon: 'spark', cls: 'analyzing' },
+  done: { label: 'Analyzed', icon: 'check', cls: 'done' },
+  failed: { label: 'Failed', icon: 'alert', cls: 'failed' },
+  copy: { label: 'In library', icon: 'copies', cls: 'discarded' },
+};
+const DL_FILTERS = [['all', 'All'], ['new', 'Not added'], ['todo', 'Not analyzed'], ['done', 'Analyzed']];
+const dlTodo = (s) => s.new + s.waiting + s.failed; // what "Add & analyze" would queue
+
+function setDlCount(n) {
+  state.dl.newCount = n;
+  const em = $('#dl-count');
+  em.hidden = !n;
+  em.textContent = `${num(n)} new`;
+}
+async function refreshDlCount() {
+  try { setDlCount((await api('/api/from-downloads/count')).new); } catch { /* the downloads database may not exist yet */ }
+}
+
+function showDownloads(batchId = null) {
+  state.page = 'downloads';
+  state.dl.open = batchId;
+  state.dl.list = null;
+  state.dl.filter = 'all';
+  state.dl.picked.clear();
+  state.q = '';
+  $('#search').value = '';
+  updateNav();
+  window.scrollTo(0, 0);
+  renderDownloads(); // skeleton while loading
+  loadDownloads();
+}
+
+async function loadDownloads() {
+  try {
+    if (state.dl.open) {
+      state.dl.list = await api(`/api/from-downloads/${state.dl.open}`);
+    } else {
+      const r = await api('/api/from-downloads');
+      state.dl.lists = r.lists;
+      state.dl.totals = r.totals;
+      setDlCount(r.totals.new);
+    }
+  } catch (e) {
+    if (state.dl.open) { // the list was removed in Download Any Content
+      state.dl.open = null;
+      state.dl.list = null;
+      await loadDownloads();
+      return;
+    }
+    toast(e.message);
+  }
+  if (state.page !== 'downloads') return;
+  renderDownloads();
+  renderHeader();
+}
+
+function renderDlHeader() {
+  const pending = $('#analyze-pending');
+  $('#retry-failed').hidden = true;
+  $('#export-menu').hidden = true;
+  $('#filters').innerHTML = state.q
+    ? `<span class="filter-chip">${esc(`Search: “${state.q}”`)}<button data-clear="q" aria-label="Remove filter">${icon('x')}</button></span>` : '';
+  pending.dataset.scope = 'downloads';
+  const L = state.dl.list;
+  if (state.dl.open) {
+    const posts = L ? L.posts : [];
+    const count = (k) => posts.filter((p) => p.state === k).length;
+    const todo = count('new') + count('waiting') + count('failed');
+    $('#view-title').textContent = L ? L.name : 'Download list';
+    $('#view-sub').textContent = L ? `${pfName(L.platform)} · ${plural(posts.length, 'video')} · ${num(count('done'))} analyzed` : '';
+    pending.hidden = !todo || (L && !L.folder_found);
+    pending.dataset.n = todo;
+    $('span', pending).textContent = count('new') ? `Add & analyze ${plural(todo, 'video')}` : `Analyze ${plural(todo, 'video')}`;
+    return;
+  }
+  const t = state.dl.totals;
+  const lists = state.dl.lists || [];
+  const todo = lists.filter((x) => x.folder_found).reduce((n, x) => n + dlTodo(x), 0);
+  $('#view-title').textContent = 'Downloads';
+  $('#view-sub').textContent = t && t.videos
+    ? `${plural(t.videos, 'video')} in ${plural(t.lists, 'list')} · ${t.new ? `${num(t.new)} not in the library yet` : 'all in the library'}`
+    : '';
+  pending.hidden = !todo;
+  pending.dataset.n = todo;
+  $('span', pending).textContent = t && t.new ? `Add & analyze all ${num(todo)}` : `Analyze ${plural(todo, 'video')}`;
+}
+
+function renderDownloads() {
+  const box = $('#videos');
+  $('#empty').hidden = true;
+  $('#pager').hidden = true;
+  clearSelection();
+  $('.seg').hidden = true;
+  $('#sort').hidden = true;
+  box.className = 'dl-page';
+  if (state.dl.open) renderDlList(box);
+  else renderDlOverview(box);
+}
+
+function dlBar(s) {
+  const seg = (k, cls) => (s[k] ? `<span class="${cls}" style="flex:${s[k]}"></span>` : '');
+  const label = `${num(s.done)} of ${num(s.videos)} analyzed`;
+  return `<div class="dl-bar" role="img" aria-label="${label}">${seg('done', 's-done')}${seg('copy', 's-done')}${seg('working', 's-work')}${seg('queued', 's-queue')}${seg('failed', 's-fail')}${seg('waiting', 's-wait')}${seg('new', 's-new')}</div>`;
+}
+
+function dlSummary(s) {
+  const bits = [];
+  if (s.done) bits.push(`<b>${num(s.done)}</b> analyzed`);
+  if (s.working) bits.push(`<b>${num(s.working)}</b> analyzing`);
+  if (s.queued) bits.push(`<b>${num(s.queued)}</b> in line`);
+  if (s.waiting) bits.push(`<b>${num(s.waiting)}</b> not analyzed`);
+  if (s.failed) bits.push(`<b class="bad">${num(s.failed)}</b> failed`);
+  if (s.copy) bits.push(`<b>${num(s.copy)}</b> already in the library`);
+  if (s.new) bits.push(`<b>${num(s.new)}</b> not added`);
+  return bits.join(' · ');
+}
+
+function dlAction(s) {
+  const todo = dlTodo(s);
+  if (!s.folder_found) return `<span class="pill failed">${icon('alert')}Folder not found</span>`;
+  if (todo) {
+    return `<button class="btn small primary" data-dl-add="${s.batch_id}" data-n="${todo}">${icon('spark')}${s.new ? 'Add &amp; analyze' : 'Analyze'} ${num(todo)}</button>`;
+  }
+  if (s.working) return `<span class="pill analyzing">${icon('spark')}Analyzing…</span>`;
+  if (s.queued) return `<span class="pill queued">${icon('clock')}In line</span>`;
+  return `<span class="pill done">${icon('check')}All analyzed</span>`;
+}
+
+function coversHTML(ids, platform) {
+  const imgs = ids.slice(0, 4).map((id) => `<img loading="lazy" alt="" src="/api/download/files/${id}" onerror="this.remove()">`).join('');
+  return imgs || `<span class="dl-nocover">${pfIcon(platform, 'ic big')}</span>`;
+}
+
+function dlCardHTML(s) {
+  const inLib = s.videos - s.new;
+  const sub = [plural(s.videos, 'video'), s.images ? `${plural(s.images, 'image')} (not analyzed)` : '', fmtDay(s.created_at)].filter(Boolean).join(' · ');
+  return `<article class="dl-card" data-pf="${esc(s.platform)}" data-dl-open="${s.batch_id}" tabindex="0" role="button" aria-label="Open ${esc(s.name)}">
+    <div class="dl-covers n${Math.min(s.covers.length, 4)}">${coversHTML(s.covers, s.platform)}
+      <span class="pf-chip">${pfIcon(s.platform)}${esc(pfName(s.platform))}</span>
+      ${s.new ? `<span class="dl-new">${num(s.new)} new</span>` : ''}
+    </div>
+    <div class="dl-body">
+      <h3 title="${esc(s.folder)}">${esc(s.name)}</h3>
+      <p class="dl-sub">${esc(sub)}</p>
+      ${dlBar(s)}
+      <p class="dl-sum">${dlSummary(s)}</p>
+      ${s.downloading ? `<p class="dl-note">${icon('download')}Still downloading ${num(s.downloading)}…</p>` : ''}
+      ${s.folder_found ? '' : `<p class="dl-note bad">${icon('alert')}Its folder isn't there. Is the drive connected?</p>`}
+      <div class="dl-actions">${dlAction(s)}${inLib && s.folder_found ? `<button class="btn small" data-open-folder="${esc(s.folder)}">Show in library</button>` : ''}</div>
+    </div>
+  </article>`;
+}
+
+function renderDlOverview(box) {
+  const lists = state.dl.lists;
+  if (!lists) {
+    box.innerHTML = `<div class="dl-grid">${'<div class="dl-card skel"><div class="dl-covers"></div><div class="dl-body"><i></i><i></i><i></i></div></div>'.repeat(3)}</div>`;
+    return;
+  }
+  if (!lists.length) {
+    box.innerHTML = `<div class="empty">${icon('download', 'ic big')}<h2>No downloaded videos yet</h2>
+      <p>Save reels, TikToks, Shorts and pins with Download Any Content. They show up here, ready to analyze.</p>
+      <a class="btn primary" href="/download">${icon('download')}Open Download Any Content</a></div>`;
+    return;
+  }
+  const q = state.q.toLowerCase();
+  const shown = lists.filter((s) => !q || `${s.name} ${s.source_name} ${pfName(s.platform)} ${s.folder}`.toLowerCase().includes(q));
+  box.innerHTML = `<div class="dl-intro">${icon('download')}<p>Videos you saved with <b>Download Any Content</b>, one card per download.
+      Add them to the library to analyze them. They stay where they were saved.</p>
+      <a class="btn small" href="/download">Open Download Any Content</a></div>`
+    + (shown.length ? `<div class="dl-grid">${shown.map(dlCardHTML).join('')}</div>` : '<div class="br-empty">No downloads match your search.</div>');
+}
+
+function dlMatches(p, f) {
+  if (f === 'new') return p.state === 'new';
+  if (f === 'todo') return ['waiting', 'queued', 'working', 'failed'].includes(p.state);
+  if (f === 'done') return p.state === 'done' || p.state === 'copy';
+  return true;
+}
+const dlPickable = (p) => p.found && ['new', 'waiting', 'failed'].includes(p.state);
+
+function dlStateText(p) {
+  if (p.state === 'new') return p.found ? 'Not in the library yet' : 'File not found';
+  if (p.state === 'waiting') return 'In the library, not analyzed';
+  if (p.state === 'queued') return 'Waiting in line to be analyzed';
+  if (p.state === 'working') return 'Analyzing…';
+  if (p.state === 'failed') return 'Analysis failed';
+  if (p.state === 'copy') return 'A copy of it is in the library';
+  return '';
+}
+
+function dlPostHTML(p) {
+  const st = DL_STATE[p.state] || DL_STATE.new;
+  const on = state.dl.picked.has(p.file_id);
+  const title = p.title ? postTitle(p.title) : p.file_name;
+  const who = [p.username ? `@${p.username}` : p.author_name, p.view_count != null ? `${compact(p.view_count)} views` : '', fmtDay(p.published_at)]
+    .filter(Boolean).join(' · ');
+  const info = p.state === 'done' && p.category
+    ? `<div class="cat-line">${catDot(p.category)}<span><b>${esc(words(p.category))}</b>${p.subcategory ? ` · ${esc(words(p.subcategory))}` : ''}</span></div>`
+    : `<div class="tags-line">${esc(dlStateText(p))}</div>`;
+  const opens = p.video_id ? 'Open its analysis' : dlPickable(p) ? 'Select it' : '';
+  return `<article class="card dl-post${on ? ' selected' : ''}${p.found ? '' : ' gone'}" tabindex="0" role="button" data-dl-post="${p.file_id}"
+      aria-label="${esc(title)}${opens ? `. ${opens}` : ''}">
+    <div class="thumb ${p.state === 'working' ? 'working' : ''}${p.cover ? '' : ' noimg'}">
+      ${p.cover ? `<img loading="lazy" alt="" src="/api/download/files/${p.cover}" onerror="this.parentElement.classList.add('noimg')">` : ''}
+      ${dlPickable(p) ? tickHTML(on, `data-dl-tick="${p.file_id}"`, 'Select video') : ''}
+      <span class="pill ${st.cls}">${icon(st.icon)}${st.label}</span>
+      ${p.duration_ms ? `<span class="dur">${fmtDur(p.duration_ms / 1000)}</span>` : ''}
+    </div>
+    <div class="body"><h3 title="${esc(p.title || p.file_name)}">${esc(title)}</h3><div class="tags-line">${esc(who)}</div>${info}</div>
+  </article>`;
+}
+
+function renderDlList(box) {
+  const L = state.dl.list;
+  if (!L) {
+    box.innerHTML = `<div class="grid">${'<div class="card skel"><div class="thumb"></div><div class="body"><i></i><i></i></div></div>'.repeat(6)}</div>`;
+    return;
+  }
+  const posts = L.posts;
+  const counts = Object.fromEntries(DL_FILTERS.map(([k]) => [k, posts.filter((p) => dlMatches(p, k)).length]));
+  if (state.dl.filter !== 'all' && !counts[state.dl.filter]) state.dl.filter = 'all';
+  const q = state.q.toLowerCase();
+  const shown = posts.filter((p) => dlMatches(p, state.dl.filter)
+    && (!q || `${p.title || ''} ${p.username || ''} ${p.author_name || ''} ${p.file_name}`.toLowerCase().includes(q)));
+  // forget picks that can't be added any more (added meanwhile, or filtered out of sight is fine)
+  const pickable = new Set(posts.filter(dlPickable).map((p) => p.file_id));
+  [...state.dl.picked].forEach((id) => { if (!pickable.has(id)) state.dl.picked.delete(id); });
+  const n = state.dl.picked.size;
+
+  box.innerHTML = `
+    <div class="dl-head" data-pf="${esc(L.platform)}">
+      <button class="btn small" data-dl-back>${icon('left')}All downloads</button>
+      <span class="dl-path" title="${esc(L.folder)}">${icon('folder')}<span><bdi>${esc(L.folder)}</bdi></span></span>
+      <span class="spacer"></span>
+      <div class="seg dl-filter" role="group" aria-label="Show">${DL_FILTERS.map(([k, label]) =>
+    `<button data-dl-filter="${k}" class="${state.dl.filter === k ? 'on' : ''}" ${counts[k] || k === 'all' ? '' : 'disabled'}>${label}<em>${num(counts[k])}</em></button>`).join('')}</div>
+    </div>
+    ${L.folder_found ? '' : `<div class="notice warn"><b>The folder isn't there</b>Connect the drive these videos were saved to, then try again.</div>`}
+    ${shown.length ? `<div class="grid dl-posts${n ? ' selecting' : ''}">${shown.map(dlPostHTML).join('')}</div>` : '<div class="br-empty">No videos match.</div>'}
+    <div class="bulkbar dl-pickbar" ${n ? '' : 'hidden'} role="region" aria-label="Selected videos">
+      <button class="bulk-x" data-dl-clear title="Clear selection (Esc)" aria-label="Clear selection">${icon('x')}</button>
+      <b aria-live="polite">${num(n)} selected</b>
+      ${n < pickable.size ? `<button class="btn small" data-dl-pickall>Select all ${num(pickable.size)}</button>` : ''}
+      <button class="btn small" data-dl-addsel="0">Add only</button>
+      <button class="btn small primary" data-dl-addsel="1">${icon('spark')}Add &amp; analyze</button>
+    </div>`;
+  document.body.classList.toggle('has-bulk', n > 0);
+}
+
+async function addFromDownloads({ batchIds = [], fileIds = [], analyze = true, n = 0 }) {
+  if (analyze && !(await confirmRun(n))) return null;
+  try {
+    const r = await postJSON('/api/from-downloads/add', { batch_ids: batchIds, file_ids: fileIds, analyze });
+    toast(addedMessage(r, analyze));
+    state.dl.picked.clear();
+    await pollOnce();
+    refreshDlCount();
+    if (state.page === 'downloads') await loadDownloads();
+    return r;
+  } catch (e) {
+    toast(e.message);
+    return null;
+  }
+}
+
+function addedMessage(r, analyze) {
+  const bits = [];
+  if (r.added) bits.push(`Added ${plural(r.added, 'video')}`);
+  const requeued = analyze ? r.queued - r.added : 0;
+  if (requeued > 0) bits.push(`queued ${plural(requeued, 'video')} that ${requeued === 1 ? 'was' : 'were'} already in the library`);
+  if (r.already) bits.push(`${num(r.already)} already in the library`);
+  if (r.copies) bits.push(`${num(r.copies)} already there as copies`);
+  if (r.missing) bits.push(`${num(r.missing)} files not found`);
+  if (!bits.length) return 'Nothing new to add';
+  const paused = state.summary && state.summary.paused;
+  return `${bits.join(', ')}${r.queued ? (paused ? '. They will be analyzed when you press Resume' : '. Analyzing now') : ''}`;
+}
+
+function onDownloadsClick(e) {
+  const t = e.target;
+  const back = t.closest('[data-dl-back]');
+  if (back) { showDownloads(); return; }
+  const add1 = t.closest('[data-dl-add]');
+  if (add1) { addFromDownloads({ batchIds: [Number(add1.dataset.dlAdd)], n: Number(add1.dataset.n) }); return; }
+  const f = t.closest('[data-dl-filter]');
+  if (f) { state.dl.filter = f.dataset.dlFilter; renderDownloads(); return; }
+  if (t.closest('[data-dl-clear]')) { state.dl.picked.clear(); renderDownloads(); return; }
+  if (t.closest('[data-dl-pickall]')) {
+    state.dl.list.posts.filter(dlPickable).forEach((p) => state.dl.picked.add(p.file_id));
+    renderDownloads();
+    return;
+  }
+  const sel = t.closest('[data-dl-addsel]');
+  if (sel) {
+    const ids = [...state.dl.picked];
+    addFromDownloads({ fileIds: ids, analyze: sel.dataset.dlAddsel === '1', n: ids.length });
+    return;
+  }
+  if (t.closest('a, button:not(.tick)')) return; // other buttons (Show in library…) are handled elsewhere
+  const card = t.closest('[data-dl-open]');
+  if (card) { showDownloads(Number(card.dataset.dlOpen)); return; }
+  const tick = t.closest('[data-dl-tick]');
+  const post = t.closest('[data-dl-post]');
+  if (!post) return;
+  const p = state.dl.list.posts.find((x) => x.file_id === Number(post.dataset.dlPost));
+  if (!p) return;
+  // a tick, or any click while picking, picks; otherwise a video in the library opens its analysis
+  if (dlPickable(p) && (tick || state.dl.picked.size || e.metaKey || e.shiftKey || !p.video_id)) {
+    if (state.dl.picked.has(p.file_id)) state.dl.picked.delete(p.file_id); else state.dl.picked.add(p.file_id);
+    renderDownloads();
+    const again = $(`[data-dl-post="${p.file_id}"]`);
+    if (again) again.focus({ preventScroll: true });
+    return;
+  }
+  if (p.video_id) openDetail(p.video_id);
+  else if (!p.found) toast('This file is not where it was saved. Is the drive connected?');
+}
+
+/* The "Original post" part of a video's details, for videos that were downloaded. */
+function originHTML(v) {
+  const o = v.origin;
+  if (!o) return '';
+  const a = o.author || {};
+  const c = o.counts || {};
+  const stat = (ic, n, label) => (n != null ? `<span title="${label}">${icon(ic)}<b>${compact(n)}</b><small>${label}</small></span>` : '');
+  const name = a.name || (a.username ? `@${a.username}` : pfName(o.platform));
+  const line = [a.username && a.name ? `@${a.username}` : '', a.followers != null ? `${compact(a.followers)} followers` : '', fmtDay(o.published_at)]
+    .filter(Boolean).join(' · ');
+  const text = o.description || o.title || '';
+  return `<section class="section origin" data-pf="${esc(o.platform)}">
+    <div class="section-head"><h4>Original post</h4>
+      ${o.url ? `<a class="btn small" href="${esc(o.url)}" target="_blank" rel="noopener noreferrer">${icon('link')}Open on ${esc(pfName(o.platform))}</a>` : ''}</div>
+    <div class="origin-card">
+      <div class="origin-top"><span class="pf-dot">${pfIcon(o.platform)}</span>
+        <div class="origin-who"><b>${esc(name)}${a.verified ? icon('verified', 'ic ver') : ''}</b><small>${esc(line)}</small></div></div>
+      ${text ? `<p class="origin-text">${esc(text)}</p>` : ''}
+      <div class="origin-stats">${stat('eye', c.view, 'views')}${stat('heart', c.like, 'likes')}${stat('chat', c.comment, 'comments')}${stat('share', c.share, 'shares')}</div>
+      ${o.music ? `<p class="origin-music">${icon('music')}<span>${esc(o.music)}</span></p>` : ''}
+      ${o.hashtags && o.hashtags.length ? `<div class="chips">${o.hashtags.slice(0, 14).map((t) => `<span class="chip">#${esc(t)}</span>`).join('')}</div>` : ''}
+      ${o.batch ? `<p class="meta">Saved in the download <a href="#" data-act="open-dl" data-batch="${o.batch.id}">${esc(o.batch.name)}</a></p>` : ''}
+    </div>
+  </section>`;
+}
+
+/* The "From downloads" tab of the Add videos dialog */
+async function loadDlPick() {
+  const box = $('#dl-pick');
+  if (!add.dlLists) box.innerHTML = '<div class="br-empty">Loading…</div>';
+  try {
+    const r = await api('/api/from-downloads');
+    const first = !add.dlLists;
+    add.dlLists = r.lists;
+    if (first) add.dlPick = new Set(r.lists.filter((x) => x.new && x.folder_found).map((x) => x.batch_id));
+  } catch (e) {
+    box.innerHTML = `<div class="br-empty">${esc(e.message)}</div>`;
+    return;
+  }
+  renderDlPick();
+  updateAddButton();
+}
+
+function renderDlPick() {
+  const lists = add.dlLists || [];
+  if (!lists.length) {
+    $('#dl-pick').innerHTML = `<div class="br-empty">No downloaded videos yet. Save some with <a href="/download">Download Any Content</a> first.</div>`;
+    return;
+  }
+  $('#dl-pick').innerHTML = lists.map((s) => {
+    const todo = dlTodo(s);
+    const off = !s.folder_found || !todo;
+    const what = !s.folder_found ? 'Folder not found' : s.new ? `${num(s.new)} not added` : todo ? `${num(todo)} not analyzed` : 'All in the library';
+    return `<label class="dl-pick-row${off ? ' off' : ''}" data-pf="${esc(s.platform)}">
+      <input type="checkbox" data-batch="${s.batch_id}" ${add.dlPick.has(s.batch_id) && !off ? 'checked' : ''} ${off ? 'disabled' : ''}>
+      <span class="pf-dot">${pfIcon(s.platform)}</span>
+      <span class="t"><b>${esc(s.name)}</b><small>${esc(`${pfName(s.platform)} · ${plural(s.videos, 'video')} · ${what}`)}</small></span>
+      <span class="mini-covers">${s.covers.slice(0, 3).map((id) => `<img loading="lazy" alt="" src="/api/download/files/${id}" onerror="this.remove()">`).join('')}</span>
+    </label>`;
+  }).join('');
+}
+
+function dlPickCounts() {
+  const picked = (add.dlLists || []).filter((s) => add.dlPick.has(s.batch_id) && s.folder_found);
+  return { lists: picked, fresh: picked.reduce((n, s) => n + s.new, 0), todo: picked.reduce((n, s) => n + dlTodo(s), 0) };
+}
+
+function updateDlPickButton(btn) {
+  const { fresh, todo } = dlPickCounts();
+  const analyze = $('#auto-analyze').checked;
+  btn.disabled = analyze ? !todo : !fresh;
+  if (analyze && todo) btn.textContent = `${fresh ? 'Add & analyze' : 'Analyze'} ${plural(todo, 'video')}`;
+  else if (fresh) btn.textContent = `Add ${plural(fresh, 'video')}`;
+  else btn.textContent = 'Add videos';
+}
+
+async function submitDownloads() {
+  const { lists, todo, fresh } = dlPickCounts();
+  if (!lists.length) return;
+  const analyze = $('#auto-analyze').checked;
+  const btn = $('#add-submit');
+  btn.disabled = true;
+  const r = await addFromDownloads({ batchIds: lists.map((s) => s.batch_id), analyze, n: analyze ? todo : fresh });
+  btn.disabled = false;
+  if (r) {
+    $('#add-dialog').close();
+    add.dlLists = null;
+  }
 }
 
 /* ---------- navigation ---------- */
@@ -1235,7 +1674,7 @@ function detailHTML(v) {
     </div>
     <div class="d-body">
       <div class="media">${player}<div>${summary}</div></div>
-      ${sections}${frames}${json}
+      ${originHTML(v)}${sections}${frames}${json}
       <div class="d-actions">
         ${busy ? '' : v.status === 'discarded'
     ? `<button class="btn primary" data-act="analyze-anyway" title="Analyze this copy after all">${icon('spark')}Analyze anyway</button>`
@@ -1315,6 +1754,7 @@ async function onDrawerAction(btn, e) {
     case 'prev': step(-1); break;
     case 'next': step(1); break;
     case 'open-original': e.preventDefault(); openDetail(v.duplicate_of); break;
+    case 'open-dl': e.preventDefault(); closeDetail(); showDownloads(Number(btn.dataset.batch)); break;
     case 'analyze-anyway':
       try {
         await postJSON('/api/videos/analyze-anyway', { ids: [v.id] });
@@ -1415,7 +1855,7 @@ async function onDrawerAction(btn, e) {
 /* =========================================================
    Add videos dialog
    ========================================================= */
-const add = { tab: 'folder', info: null };
+const add = { tab: 'folder', info: null, dlLists: null, dlPick: new Set() };
 
 function recentFolders() {
   try { return JSON.parse(localStorage.getItem('recentFolders') || '[]'); } catch { return []; }
@@ -1439,6 +1879,7 @@ function switchTab(tab) {
   add.tab = tab;
   $$('#add-dialog .tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   $$('#add-dialog .tab-pane').forEach((p) => { p.hidden = p.dataset.pane !== tab; });
+  if (tab === 'downloads') loadDlPick();
   updateAddButton();
 }
 
@@ -1490,6 +1931,7 @@ function updateAddButton() {
   const btn = $('#add-submit');
   if (add.tab === 'upload') { btn.hidden = true; return; }
   btn.hidden = false;
+  if (add.tab === 'downloads') { updateDlPickButton(btn); return; }
   const d = add.info;
   const recursive = $('#recursive').checked;
   const limit = Number($('#limit').value);
@@ -1666,6 +2108,7 @@ function init() {
     const s = e.target.closest('[data-status]');
     if (s) { setStatus(s.dataset.status); return; }
     if (e.target.closest('[data-page="folders"]')) { showFolders(); return; }
+    if (e.target.closest('[data-page="downloads"]')) { showDownloads(); return; }
     const c = e.target.closest('[data-cat]');
     if (c) setCategory(c.dataset.cat);
   });
@@ -1676,7 +2119,7 @@ function init() {
     clearTimeout(t);
     t = setTimeout(() => {
       state.q = e.target.value.trim();
-      if (state.page === 'folders') { renderFolders(); renderHeader(); } else loadVideos('reset');
+      if (state.page === 'folders') { renderFolders(); renderHeader(); } else if (state.page === 'downloads') { renderDownloads(); renderHeader(); } else loadVideos('reset');
     }, 250);
   });
   $('#sort').value = state.sort;
@@ -1752,6 +2195,11 @@ function init() {
   // Header actions + filter chips + empty state + folders page
   $('#analyze-pending').addEventListener('click', async (e) => {
     const btn = e.currentTarget;
+    if (btn.dataset.scope === 'downloads') {
+      const lists = state.dl.open ? [state.dl.open] : (state.dl.lists || []).map((x) => x.batch_id);
+      addFromDownloads({ batchIds: lists, n: Number(btn.dataset.n) });
+      return;
+    }
     if (btn.dataset.scope === 'folder') {
       const f = state.folders.find((x) => x.folder === state.folder);
       if (!(await confirmRun(f ? f.pending + f.failed : 0))) return;
@@ -1786,7 +2234,7 @@ function init() {
       if (k === 'folder' || k === 'all') state.folder = '';
       if (k === 'q' || k === 'all') { state.q = ''; $('#search').value = ''; }
       if (k === 'all') setStatus('all');
-      else if (state.page === 'folders') { renderFolders(); renderHeader(); } else { updateNav(); loadVideos('reset'); }
+      else if (state.page === 'folders') { renderFolders(); renderHeader(); } else if (state.page === 'downloads') { renderDownloads(); renderHeader(); } else { updateNav(); loadVideos('reset'); }
     }
     if (e.target.closest('[data-open-add]')) openAdd('folder');
     const of = e.target.closest('[data-open-folder]');
@@ -1805,6 +2253,7 @@ function init() {
   // Library
   const videos = $('#videos');
   videos.addEventListener('click', (e) => {
+    if (state.page === 'downloads') { onDownloadsClick(e); return; }
     const all = e.target.closest('[data-check-page]');
     if (all) {
       e.stopPropagation();
@@ -1832,6 +2281,12 @@ function init() {
   });
   videos.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
+    if (state.page === 'downloads') {
+      if (e.target.closest('button, a')) return;
+      const el = e.target.closest('[data-dl-open], [data-dl-post]');
+      if (el) { e.preventDefault(); el.click(); }
+      return;
+    }
     if (e.target.closest('button')) return; // ticks and buttons handle their own keys
     const el = e.target.closest('[data-id]');
     if (!el) return;
@@ -1854,7 +2309,14 @@ function init() {
   $('#br-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); browse(e.target.value.trim()); } });
   $('#limit').addEventListener('change', updateAddButton);
   $('#recursive').addEventListener('change', updateAddButton);
-  $('#add-submit').addEventListener('click', submitFolder);
+  $('#add-submit').addEventListener('click', () => (add.tab === 'downloads' ? submitDownloads() : submitFolder()));
+  $('#auto-analyze').addEventListener('change', updateAddButton);
+  $('#dl-pick').addEventListener('change', (e) => {
+    const box = e.target.closest('[data-batch]');
+    if (!box) return;
+    if (box.checked) add.dlPick.add(Number(box.dataset.batch)); else add.dlPick.delete(Number(box.dataset.batch));
+    updateAddButton();
+  });
   $('#add-dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 
   const drop = $('#dropzone');
@@ -1884,6 +2346,9 @@ function init() {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
     if (e.key === '/' && !typing && !$('#add-dialog').open) { e.preventDefault(); $('#search').focus(); return; }
     if (e.key === 'Escape' && !state.open && state.selected.size && !document.querySelector('dialog[open]')) { clearSelection(); return; }
+    if (e.key === 'Escape' && !state.open && state.page === 'downloads' && state.dl.picked.size && !document.querySelector('dialog[open]')) {
+      state.dl.picked.clear(); renderDownloads(); return;
+    }
     if (!state.open || $('#add-dialog').open) return;
     if (e.key === 'Escape') closeDetail();
     else if (e.key === 'ArrowLeft' && !typing) step(-1);
@@ -1891,6 +2356,8 @@ function init() {
   });
 
   pollLoop();
+  refreshDlCount();
+  setInterval(refreshDlCount, 20000);
 }
 
 init();

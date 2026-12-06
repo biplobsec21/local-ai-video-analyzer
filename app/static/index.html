@@ -38,6 +38,7 @@
     <symbol id="i-temp" viewBox="0 0 24 24"><path d="M14 14.8V5a2 2 0 10-4 0v9.8a4 4 0 104 0z"/><path d="M12 9v7"/></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></symbol>
     <symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M6.4 6.4l11.2 11.2"/></symbol>
+    <symbol id="i-tick" viewBox="0 0 24 24"><path d="M5.5 12.5l4 4 9-9"/></symbol>
     <symbol id="i-copies" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/><path d="M11.5 14l1.8 1.8 3.2-3.6"/></symbol>
   </svg>
 
@@ -165,8 +166,29 @@
       <div id="filters" class="filters"></div>
 
       <div id="videos"></div>
-      <div id="more" class="more" hidden><button id="more-btn" class="btn">Show more</button><span id="more-info" class="muted"></span></div>
+      <nav id="pager" class="pager" hidden aria-label="Pages">
+        <span id="pager-info" class="muted"></span>
+        <div id="pager-pages" class="pager-pages"></div>
+        <label class="pager-size">Show
+          <select id="per-page" aria-label="Videos per page">
+            <option value="30">30</option>
+            <option value="60">60</option>
+            <option value="120">120</option>
+            <option value="240">240</option>
+          </select>
+          per page
+        </label>
+      </nav>
       <div id="empty" class="empty" hidden></div>
+
+      <!-- Shown while videos are selected -->
+      <div id="bulkbar" class="bulkbar" hidden role="region" aria-label="Selected videos">
+        <button id="bulk-clear" class="bulk-x" title="Clear selection (Esc)" aria-label="Clear selection"><svg class="ic"><use href="#i-x"/></svg></button>
+        <b id="bulk-count" aria-live="polite"></b>
+        <button id="bulk-page" class="btn small">Select this page</button>
+        <button id="bulk-all" class="btn small"></button>
+        <button id="bulk-delete" class="btn small danger-solid"><svg class="ic"><use href="#i-trash"/></svg>Delete…</button>
+      </div>
     </main>
   </div>
 

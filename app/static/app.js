@@ -61,7 +61,8 @@ const DISCARD = {
   duplicate: { label: 'Copy', icon: 'copies' },
 };
 const VIDEO_RE = /\.(mp4|mov|m4v|webm|mkv|avi)$/i;
-const PAGE = 120;
+const PER_PAGE = [30, 60, 120, 240];
+const DELETE_CHUNK = 200; // ids per bulk-delete request
 const BIG_RUN = 200; // ask before starting a run larger than this
 
 const state = {
@@ -74,11 +75,14 @@ const state = {
   view: localStorage.getItem('view') || 'grid',
   videos: [],
   total: 0,
+  pageNum: 1,
+  perPage: PER_PAGE.includes(Number(localStorage.getItem('perPage'))) ? Number(localStorage.getItem('perPage')) : 60,
+  selected: new Set(), // ids of selected videos (kept across pages, cleared when the filters change)
+  lastPicked: null, // id of the last video ticked, for shift-click ranges
   folders: [],
   summary: null,
   listKey: '',
   seq: 0,
-  loadingMore: false,
   open: null,
   wasRunning: false,
   importRunning: false,
@@ -442,7 +446,7 @@ function renderHeader() {
   } else {
     const filtered = state.q || state.category || state.folder || state.status !== 'all';
     $('#view-sub').textContent = c.total
-      ? `${plural(state.total, 'video')}${filtered ? ` of ${num(c.total)}` : ''}${state.videos.length < state.total ? ` · showing ${num(state.videos.length)}` : ''}`
+      ? `${plural(state.total, 'video')}${filtered ? ` of ${num(c.total)}` : ''}${state.total > state.perPage ? ` · page ${num(state.pageNum)} of ${num(lastPage())}` : ''}`
       : '';
   }
 
@@ -480,23 +484,188 @@ function renderHeader() {
 /* =========================================================
    Library
    ========================================================= */
-// mode: 'reset' (filters changed), 'refresh' (keep what is loaded), 'append' (next page)
+const lastPage = (total = state.total) => Math.max(1, Math.ceil(total / state.perPage));
+
+// mode: 'reset' (filters changed: back to page 1), 'refresh' (same page, new data), 'page' (another page)
 async function loadVideos(mode = 'reset') {
   if (state.page === 'folders') { await loadFolders(); return; }
-  const append = mode === 'append';
-  const offset = append ? state.videos.length : 0;
-  const limit = append ? PAGE : mode === 'refresh' ? Math.min(Math.max(PAGE, state.videos.length), 1000) : PAGE;
-  const params = new URLSearchParams({
-    status: state.status, category: state.category, folder: state.folder, q: state.q, sort: state.sort, limit, offset,
-  });
+  if (mode === 'reset') { state.pageNum = 1; clearSelection(); }
+  const fetchPage = () => api(`/api/videos?${new URLSearchParams({
+    status: state.status, category: state.category, folder: state.folder, q: state.q, sort: state.sort,
+    limit: state.perPage, offset: (state.pageNum - 1) * state.perPage,
+  })}`);
   const seq = ++state.seq;
-  const r = await api(`/api/videos?${params}`);
+  let r = await fetchPage();
   if (seq !== state.seq) return; // a newer request replaced this one
-  state.videos = append ? state.videos.concat(r.videos) : r.videos;
+  if (!r.videos.length && r.total && state.pageNum > lastPage(r.total)) {
+    // videos were removed and this page is now past the end: show the last page instead
+    state.pageNum = lastPage(r.total);
+    r = await fetchPage();
+    if (seq !== state.seq) return;
+  }
+  state.videos = r.videos;
   state.total = r.total;
   if (state.folder && !state.folders.length) await loadFolderStats();
   renderVideos();
   renderHeader();
+}
+
+async function goPage(n) {
+  const page = Math.min(Math.max(1, n), lastPage());
+  if (page === state.pageNum) return;
+  state.pageNum = page;
+  await loadVideos('page');
+  window.scrollTo({ top: 0 });
+}
+
+// 1 … 4 5 [6] 7 8 … 20
+function pageNumbers(cur, last) {
+  const show = new Set([1, last, cur - 1, cur, cur + 1]);
+  if (cur <= 4) [2, 3, 4, 5].forEach((n) => show.add(n));
+  if (cur >= last - 3) [last - 4, last - 3, last - 2, last - 1].forEach((n) => show.add(n));
+  const nums = [...show].filter((n) => n >= 1 && n <= last).sort((a, b) => a - b);
+  const out = [];
+  nums.forEach((n, i) => {
+    if (i && n - nums[i - 1] === 2) out.push(n - 1); // a gap of one page: just show it
+    else if (i && n - nums[i - 1] > 2) out.push('…');
+    out.push(n);
+  });
+  return out;
+}
+
+function renderPager() {
+  const pager = $('#pager');
+  const last = lastPage();
+  pager.hidden = state.page === 'folders' || !state.total;
+  if (pager.hidden) return;
+  const from = (state.pageNum - 1) * state.perPage + 1;
+  const to = from + state.videos.length - 1;
+  $('#pager-info').textContent = `${num(from)}–${num(to)} of ${plural(state.total, 'video')}`;
+  $('#per-page').value = String(state.perPage);
+  const cur = state.pageNum;
+  $('#pager-pages').innerHTML = last < 2 ? '' : [
+    `<button data-page="${cur - 1}" ${cur === 1 ? 'disabled' : ''} aria-label="Previous page" title="Previous page">${icon('left')}</button>`,
+    ...pageNumbers(cur, last).map((n) => (n === '…'
+      ? '<span class="gap">…</span>'
+      : `<button data-page="${n}" ${n === cur ? 'aria-current="page"' : ''} aria-label="Page ${n}">${num(n)}</button>`)),
+    `<button data-page="${cur + 1}" ${cur === last ? 'disabled' : ''} aria-label="Next page" title="Next page">${icon('right')}</button>`,
+  ].join('');
+}
+
+/* ---------- selecting videos ---------- */
+function tickHTML(checked, attrs, label) {
+  return `<button class="tick" role="checkbox" aria-checked="${checked}" ${attrs} aria-label="${label}">${icon('tick')}</button>`;
+}
+
+function clearSelection() {
+  state.selected.clear();
+  state.lastPicked = null;
+  renderSelection();
+}
+
+function toggleSelect(id, range = false) {
+  if (range && state.lastPicked != null) {
+    const ids = state.videos.map((v) => v.id);
+    const a = ids.indexOf(state.lastPicked);
+    const b = ids.indexOf(id);
+    if (a >= 0 && b >= 0) {
+      const on = !state.selected.has(id);
+      ids.slice(Math.min(a, b), Math.max(a, b) + 1).forEach((x) => (on ? state.selected.add(x) : state.selected.delete(x)));
+      state.lastPicked = id;
+      renderSelection();
+      return;
+    }
+  }
+  if (state.selected.has(id)) state.selected.delete(id);
+  else state.selected.add(id);
+  state.lastPicked = id;
+  renderSelection();
+}
+
+function selectPage(on = true) {
+  state.videos.forEach((v) => (on ? state.selected.add(v.id) : state.selected.delete(v.id)));
+  renderSelection();
+}
+
+async function selectAllMatching() {
+  const params = new URLSearchParams({ status: state.status, category: state.category, folder: state.folder, q: state.q });
+  try {
+    const { ids } = await api(`/api/videos/ids?${params}`);
+    ids.forEach((id) => state.selected.add(id));
+    renderSelection();
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+// Update ticks and the bar without redrawing the videos
+function renderSelection() {
+  const sel = state.selected;
+  const n = sel.size;
+  $$('#videos [data-id]').forEach((el) => {
+    const on = sel.has(Number(el.dataset.id));
+    el.classList.toggle('selected', on);
+    const t = $('.tick', el);
+    if (t) t.setAttribute('aria-checked', String(on));
+  });
+  const box = $('#videos');
+  box.classList.toggle('selecting', n > 0);
+  const onPage = state.videos.filter((v) => sel.has(v.id)).length;
+  const head = $('[data-check-page]', box);
+  if (head) head.setAttribute('aria-checked', onPage === 0 ? 'false' : onPage === state.videos.length ? 'true' : 'mixed');
+
+  const bar = $('#bulkbar');
+  bar.hidden = n === 0 || state.page === 'folders';
+  document.body.classList.toggle('has-bulk', !bar.hidden);
+  if (bar.hidden) return;
+  $('#bulk-count').textContent = `${num(n)} selected`;
+  $('#bulk-page').hidden = onPage === state.videos.length || state.total <= state.videos.length;
+  const all = $('#bulk-all');
+  all.hidden = n >= state.total;
+  all.textContent = `Select all ${num(state.total)}`;
+}
+
+async function deleteSelected() {
+  const ids = [...state.selected];
+  const n = ids.length;
+  if (!n) return;
+  const choice = await ask({
+    title: `Delete ${plural(n, 'video')}?`,
+    text: `Remove ${n === 1 ? 'it' : 'them'} from the library only, or also move the video files to the Trash (you can put them back from the Trash).
+      Videos that were uploaded into the app are deleted either way.`,
+    buttons: [
+      { label: 'Cancel', value: null },
+      { label: 'Remove from library', value: 'library' },
+      { label: 'Move files to Trash', value: 'trash', kind: 'danger-solid' },
+    ],
+  });
+  if (!choice) return;
+  const total = { removed: 0, trashed: 0, busy: 0, failed: 0, errors: [] };
+  const btn = $('#bulk-delete');
+  btn.disabled = true;
+  try {
+    for (let i = 0; i < n; i += DELETE_CHUNK) {
+      if (n > DELETE_CHUNK) toast(`Deleting… ${num(i)} of ${num(n)}`);
+      const r = await postJSON('/api/videos/delete', { ids: ids.slice(i, i + DELETE_CHUNK), delete_file: choice === 'trash' });
+      ['removed', 'trashed', 'busy', 'failed'].forEach((k) => { total[k] += r[k]; });
+      total.errors.push(...r.errors);
+    }
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    btn.disabled = false;
+  }
+  if (state.open && ids.includes(state.open.id)) closeDetail();
+  clearSelection();
+  let msg = choice === 'trash' && total.trashed
+    ? `${plural(total.removed, 'video')} deleted · ${num(total.trashed)} moved to the Trash`
+    : `${plural(total.removed, 'video')} removed from the library`;
+  if (total.busy) msg += ` · ${num(total.busy)} skipped (being analyzed)`;
+  if (total.failed) msg += ` · ${num(total.failed)} could not be moved to the Trash`;
+  toast(msg);
+  if (total.errors.length) console.warn('Delete errors:', total.errors);
+  await pollOnce();
+  await loadVideos('refresh');
 }
 
 async function loadFolderStats() {
@@ -535,9 +704,11 @@ function cardInfo(v) {
 
 function cardHTML(v) {
   const working = v.status === 'analyzing' ? 'working' : '';
-  return `<article class="card" tabindex="0" role="button" data-id="${v.id}" aria-label="${esc(displayTitle(v))}">
+  const on = state.selected.has(v.id);
+  return `<article class="card${on ? ' selected' : ''}" tabindex="0" role="button" data-id="${v.id}" aria-label="${esc(displayTitle(v))}">
     <div class="thumb ${working}">
       <img loading="lazy" alt="" src="/api/videos/${v.id}/thumb" onerror="this.parentElement.classList.add('noimg')">
+      ${tickHTML(on, `data-check="${v.id}"`, 'Select video')}
       ${v.status === 'analyzing' ? '' : `<button class="card-del" data-del="${v.id}" title="Delete" aria-label="Delete video">${icon('trash')}</button>`}
       ${statusPill(v)}
       ${v.audio_status === 'speech' ? `<span class="pill speech" title="Has speech">${icon('mic')}${esc(LANG[v.audio_lang] || 'Speech')}</span>` : ''}
@@ -553,7 +724,9 @@ function rowHTML(v) {
     : statusPill(v);
   const tags = v.status === 'done' ? (v.tags || []).slice(0, 5).map((t) => `#${esc(t)}`).join(' ')
     : v.status === 'failed' ? esc(v.error) : v.status === 'discarded' ? esc(discardLine(v)) : '';
-  return `<div class="row" tabindex="0" role="button" data-id="${v.id}">
+  const on = state.selected.has(v.id);
+  return `<div class="row${on ? ' selected' : ''}" tabindex="0" role="button" data-id="${v.id}">
+    ${tickHTML(on, `data-check="${v.id}"`, 'Select video')}
     <img loading="lazy" alt="" src="/api/videos/${v.id}/thumb" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'noimg'}))">
     <div class="t"><b>${esc(displayTitle(v))}</b><small>${esc(v.file_name)}</small></div>
     <div>${cat}</div>
@@ -571,13 +744,12 @@ function renderVideos() {
   $('.seg').hidden = false;
   $('#sort').hidden = false;
 
-  const more = $('#more');
-  more.hidden = state.videos.length >= state.total;
-  $('#more-info').textContent = `Showing ${num(state.videos.length)} of ${num(state.total)}`;
+  renderPager();
 
   if (!state.videos.length) {
     box.innerHTML = '';
     box.className = '';
+    renderSelection();
     empty.hidden = false;
     const total = state.summary ? state.summary.counts.total : 0;
     empty.innerHTML = total
@@ -592,12 +764,13 @@ function renderVideos() {
   empty.hidden = true;
   if (state.view === 'list') {
     box.className = 'list';
-    box.innerHTML = `<div class="row head"><span></span><span>Video</span><span>Category</span><span class="c-tags">Tags</span><span class="c-dur">Length</span><span>Topic</span></div>`
+    box.innerHTML = `<div class="row head">${tickHTML(false, 'data-check-page', 'Select all on this page')}<span></span><span>Video</span><span>Category</span><span class="c-tags">Tags</span><span class="c-dur">Length</span><span>Topic</span></div>`
       + state.videos.map(rowHTML).join('');
   } else {
     box.className = 'grid';
     box.innerHTML = state.videos.map(cardHTML).join('');
   }
+  renderSelection();
 }
 
 /* ---------- folders page ---------- */
@@ -610,7 +783,8 @@ async function loadFolders() {
 function renderFolders() {
   const box = $('#videos');
   $('#empty').hidden = true;
-  $('#more').hidden = true;
+  $('#pager').hidden = true;
+  clearSelection();
   $('.seg').hidden = true;
   $('#sort').hidden = true;
   const q = state.q.toLowerCase();
@@ -924,6 +1098,8 @@ async function deleteVideo(v) {
   try {
     const r = await api(`/api/videos/${v.id}?delete_file=${choice === 'trash'}`, { method: 'DELETE' });
     if (state.open && state.open.id === v.id) closeDetail();
+    state.selected.delete(v.id);
+    renderSelection();
     toast(r.trashed ? 'Video moved to the Trash' : 'Removed from the library');
     await pollOnce();
     return true;
@@ -1118,8 +1294,14 @@ function closeDetail() {
 async function step(delta) {
   if (!state.open) return;
   const idx = state.videos.findIndex((x) => x.id === state.open.id);
-  if (delta > 0 && idx === state.videos.length - 2 && state.videos.length < state.total) await loadVideos('append');
-  const next = state.videos[idx + delta];
+  let next = state.videos[idx + delta];
+  if (!next && idx >= 0) {
+    // past either end of this page: continue on the next or previous page
+    const page = state.pageNum + delta;
+    if (page < 1 || page > lastPage()) return;
+    await goPage(page);
+    next = delta > 0 ? state.videos[0] : state.videos[state.videos.length - 1];
+  }
   if (next) openDetail(next.id);
 }
 
@@ -1581,7 +1763,21 @@ function init() {
   });
   $('#retry-failed').addEventListener('click', () =>
     queueAction('/api/analyze', { scope: 'failed' }, (r) => `Retrying ${plural(r.queued, 'video')}`));
-  $('#more-btn').addEventListener('click', () => loadVideos('append'));
+  $('#pager-pages').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-page]');
+    if (b && !b.disabled) goPage(Number(b.dataset.page));
+  });
+  $('#per-page').addEventListener('change', (e) => {
+    const first = (state.pageNum - 1) * state.perPage; // keep the first video on screen in view
+    state.perPage = Number(e.target.value);
+    localStorage.setItem('perPage', state.perPage);
+    state.pageNum = Math.floor(first / state.perPage) + 1;
+    loadVideos('page');
+  });
+  $('#bulk-clear').addEventListener('click', clearSelection);
+  $('#bulk-page').addEventListener('click', () => selectPage(true));
+  $('#bulk-all').addEventListener('click', selectAllMatching);
+  $('#bulk-delete').addEventListener('click', deleteSelected);
   document.addEventListener('click', async (e) => {
     const clear = e.target.closest('[data-clear]');
     if (clear) {
@@ -1606,17 +1802,21 @@ function init() {
     if (e.target.closest('.menu-pop a')) menu.open = false;
   });
 
-  // Load the next page automatically when the "Show more" row scrolls into view
-  new IntersectionObserver(async (entries) => {
-    if (!entries.some((x) => x.isIntersecting) || state.loadingMore || state.page !== 'library') return;
-    if (state.videos.length >= state.total) return;
-    state.loadingMore = true;
-    try { await loadVideos('append'); } finally { state.loadingMore = false; }
-  }, { rootMargin: '600px' }).observe($('#more'));
-
   // Library
   const videos = $('#videos');
   videos.addEventListener('click', (e) => {
+    const all = e.target.closest('[data-check-page]');
+    if (all) {
+      e.stopPropagation();
+      selectPage(all.getAttribute('aria-checked') !== 'true');
+      return;
+    }
+    const tick = e.target.closest('[data-check]');
+    if (tick) {
+      e.stopPropagation();
+      toggleSelect(Number(tick.dataset.check), e.shiftKey);
+      return;
+    }
     const del = e.target.closest('[data-del]');
     if (del) {
       e.stopPropagation();
@@ -1625,12 +1825,19 @@ function init() {
       return;
     }
     const el = e.target.closest('[data-id]');
-    if (el) openDetail(Number(el.dataset.id));
+    if (!el) return;
+    // While some videos are selected, a click (or Cmd/Shift-click) picks videos instead of opening them
+    if (state.selected.size || e.metaKey || e.shiftKey) toggleSelect(Number(el.dataset.id), e.shiftKey);
+    else openDetail(Number(el.dataset.id));
   });
   videos.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
+    if (e.target.closest('button')) return; // ticks and buttons handle their own keys
     const el = e.target.closest('[data-id]');
-    if (el) { e.preventDefault(); openDetail(Number(el.dataset.id)); }
+    if (!el) return;
+    e.preventDefault();
+    if (state.selected.size) toggleSelect(Number(el.dataset.id));
+    else openDetail(Number(el.dataset.id));
   });
 
   // Drawer
@@ -1676,6 +1883,7 @@ function init() {
   document.addEventListener('keydown', (e) => {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
     if (e.key === '/' && !typing && !$('#add-dialog').open) { e.preventDefault(); $('#search').focus(); return; }
+    if (e.key === 'Escape' && !state.open && state.selected.size && !document.querySelector('dialog[open]')) { clearSelection(); return; }
     if (!state.open || $('#add-dialog').open) return;
     if (e.key === 'Escape') closeDetail();
     else if (e.key === 'ArrowLeft' && !typing) step(-1);

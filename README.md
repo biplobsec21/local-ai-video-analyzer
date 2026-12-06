@@ -220,7 +220,8 @@ Use the [benchmark tool](bench/README.md) to compare them on your own videos.
 2. **Watch it work**: the progress bar shows each step (*Extract frames → Listen → Vision model → Save tags*),
    how many are done and the time left. **Pause**, **Resume** or **Clear queue** at any time.
 3. **Browse & search**: filter by status or category in the sidebar, search tags, descriptions *and transcripts*
-   (press <kbd>/</kbd>), sort, switch between grid and list. **Folders** shows progress per folder.
+   (press <kbd>/</kbd>), sort, switch between grid and list, and page through (30, 60, 120 or 240 per page).
+   **Folders** shows progress per folder.
 4. **Open a video** for everything about it: player, description, mood, *What's said* (transcript), captions,
    search tags, details, and the frames the model looked at. Use <kbd>←</kbd> <kbd>→</kbd> to move between videos.
 5. **Speech**: **Edit** the transcript line by line (start/end time, text, ▶ play from that line, add/delete lines),
@@ -231,7 +232,9 @@ Use the [benchmark tool](bench/README.md) to compare them on your own videos.
    - **Export videos with metadata…**: renamed copies (e.g. `Nature/forest-waterfall-wildflowers-383547.mp4`) with
      title, description and keywords inside the file, Finder tags, and a ready-to-paste caption `.txt`. Originals are never changed.
    - **Download spreadsheet (CSV)** / **JSON**: everything, including captions and transcripts.
-8. **Delete**: *Remove from library* (file stays) or *Move file to Trash* (recoverable).
+8. **Delete**: *Remove from library* (file stays) or *Move file to Trash* (recoverable). To delete many at once,
+   tick videos (top-left of a card; <kbd>Shift</kbd>-click for a range), or **Select this page** / **Select all**,
+   then **Delete…** in the bar at the bottom. <kbd>Esc</kbd> clears the selection.
 9. **Discarded**: copies of a video already in the library land here, not analyzed. Open one to jump to the
    original, or **Analyze anyway**.
 

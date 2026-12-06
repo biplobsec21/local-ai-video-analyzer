@@ -311,6 +311,13 @@ def list_videos(
         return _attach_tags(c, rows), total
 
 
+def list_ids(status: str = "all", category: str = "", folder: str = "", q: str = "") -> list[int]:
+    """Every id that matches the filters (for "select all")."""
+    where, args = _filters(status, category, folder, q)
+    with connect() as c:
+        return [r[0] for r in c.execute(f"SELECT id FROM videos{where}", args)]
+
+
 def get_video(video_id: int) -> dict | None:
     with connect() as c:
         row = c.execute("SELECT * FROM videos WHERE id=?", (video_id,)).fetchone()

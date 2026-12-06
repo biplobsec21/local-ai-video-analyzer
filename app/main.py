@@ -227,6 +227,12 @@ def list_videos(status: str = "all", category: str = "", folder: str = "", q: st
     return {"videos": videos, "total": total, "offset": offset}
 
 
+@app.get("/api/videos/ids")
+def list_video_ids(status: str = "all", category: str = "", folder: str = "", q: str = ""):
+    """Every id that matches the filters, for "Select all"."""
+    return {"ids": db.list_ids(status=status, category=category, folder=folder, q=q)}
+
+
 @app.get("/api/folders")
 def folders():
     """Per-folder progress: how many videos are done, waiting, failed or copies."""
@@ -340,6 +346,30 @@ def cancel_queue():
     return {"cancelled": db.cancel_queue()}
 
 
+class _Busy(Exception):
+    pass
+
+
+def _remove(video: dict, delete_file: bool) -> dict:
+    """Remove one video from the library; see remove_video for what happens to the file."""
+    from send2trash import send2trash
+
+    if video["status"] == "analyzing" or video.get("audio_job") == "running":
+        raise _Busy
+    path = Path(video["file_path"])
+    trashed = False
+    uploaded = video["source"] == "upload" and path.resolve().is_relative_to(config.UPLOADS_DIR.resolve())
+    if delete_file and not uploaded and path.exists():
+        send2trash(str(path))  # before removing the entry: if this fails, nothing is lost
+        trashed = True
+    db.delete_video(video["id"])
+    shutil.rmtree(config.FRAMES_DIR / str(video["id"]), ignore_errors=True)
+    (config.THUMBS_DIR / f"{video['id']}.jpg").unlink(missing_ok=True)
+    if uploaded:
+        path.unlink(missing_ok=True)
+    return {"trashed": trashed, "upload_deleted": uploaded}
+
+
 @app.delete("/api/videos/{video_id}")
 def remove_video(video_id: int, delete_file: bool = False):
     """Remove a video from the library.
@@ -348,26 +378,41 @@ def remove_video(video_id: int, delete_file: bool = False):
     delete_file=true: the video file is moved to the macOS Trash (recoverable from there).
     Uploaded copies (in data/uploads) are always deleted, since the app made them.
     """
-    from send2trash import send2trash
-
     video = _require(video_id)
-    if video["status"] == "analyzing" or video.get("audio_job") == "running":
-        raise HTTPException(409, "This video is being processed right now. Try again in a moment.")
-    path = Path(video["file_path"])
-    trashed = False
-    uploaded = video["source"] == "upload" and path.resolve().is_relative_to(config.UPLOADS_DIR.resolve())
-    if delete_file and not uploaded and path.exists():
+    try:
+        r = _remove(video, delete_file)
+    except _Busy:
+        raise HTTPException(409, "This video is being processed right now. Try again in a moment.") from None
+    except Exception as e:
+        raise HTTPException(500, f"Could not move the file to the Trash: {e}") from e
+    return {"removed": video_id, **r}
+
+
+class DeleteRequest(BaseModel):
+    ids: list[int] = Field(default_factory=list, max_length=5000)
+    delete_file: bool = False
+
+
+@app.post("/api/videos/delete")
+def remove_videos(req: DeleteRequest):
+    """Remove many videos at once (same rules as removing one). Busy videos are skipped."""
+    removed = trashed = busy = 0
+    errors: list[str] = []
+    for video_id in dict.fromkeys(req.ids):
+        video = db.get_video(video_id)
+        if not video:
+            continue
         try:
-            send2trash(str(path))  # before removing the entry: if this fails, nothing is lost
-            trashed = True
-        except Exception as e:
-            raise HTTPException(500, f"Could not move the file to the Trash: {e}") from e
-    db.delete_video(video_id)
-    shutil.rmtree(config.FRAMES_DIR / str(video_id), ignore_errors=True)
-    (config.THUMBS_DIR / f"{video_id}.jpg").unlink(missing_ok=True)
-    if uploaded:
-        path.unlink(missing_ok=True)
-    return {"removed": video_id, "trashed": trashed, "upload_deleted": uploaded}
+            r = _remove(video, req.delete_file)
+        except _Busy:
+            busy += 1
+            continue
+        except OSError as e:  # send2trash failures
+            errors.append(f"{video['file_name']}: {e}")
+            continue
+        removed += 1
+        trashed += r["trashed"]
+    return {"removed": removed, "trashed": trashed, "busy": busy, "errors": errors[:5], "failed": len(errors)}
 
 
 # ---------- captions ----------

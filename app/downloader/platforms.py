@@ -11,11 +11,12 @@ video_info(media_id, page_url) {"url", "quality", "headers", "duration_ms", "tit
 import re
 import urllib.parse
 
-from . import facebook, tiktok
+from . import facebook, instagram, tiktok
 from .common import BadExport
 
-PLATFORMS = {m.PLATFORM: m for m in (facebook, tiktok)}
-NAMES = " or ".join(m.NAME for m in PLATFORMS.values())
+# Instagram before Facebook: both extensions' files have a "reels" list
+PLATFORMS = {m.PLATFORM: m for m in (instagram, facebook, tiktok)}
+NAMES_OR = "Facebook, Instagram or TikTok"
 
 
 def get(platform: str):
@@ -33,11 +34,11 @@ def for_link(link: str):
     for m in PLATFORMS.values():
         if m.owns_host(host):
             return m
-    raise BadExport(f"not a {NAMES} link")
+    raise BadExport(f"not a {NAMES_OR} link")
 
 
 def for_export(data: object):
     for m in PLATFORMS.values():
         if m.looks_like_export(data):
             return m
-    raise BadExport(f"This isn't a file from the {NAMES} Chrome extension.")
+    raise BadExport(f"This isn't a file from the {NAMES_OR} Chrome extension.")

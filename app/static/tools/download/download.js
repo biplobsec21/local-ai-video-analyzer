@@ -53,14 +53,18 @@ const plural = (n, w) => `${num(n)} ${w}${n === 1 ? '' : 's'}`;
 const mb = (b) => (b == null ? '' : b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(1)} MB`);
 const when = (t) => (t ? new Date(t * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
 const baseName = (p) => (p || '').split('/').filter(Boolean).pop() || p;
-const SITES = { facebook: { name: 'Facebook', unit: 'reel', who: 'Page' }, tiktok: { name: 'TikTok', unit: 'video', who: '@' } };
+const SITES = {
+  facebook: { name: 'Facebook', unit: 'reel', who: 'Page' },
+  instagram: { name: 'Instagram', unit: 'reel', who: '@' },
+  tiktok: { name: 'TikTok', unit: 'video', who: '@' },
+};
 const site = (b) => SITES[b.platform] || { name: b.platform || '', unit: 'video', who: '' };
 const vids = (b, n) => plural(n, site(b).unit);
 
 /* ---------- import ---------- */
 async function importFile(file) {
   if (!file) return;
-  if (!/\.json$/i.test(file.name)) { toast('Choose the .json file from the Facebook or TikTok Chrome extension'); return; }
+  if (!/\.json$/i.test(file.name)) { toast('Choose the .json file from the Facebook, Instagram or TikTok Chrome extension'); return; }
   const fd = new FormData();
   fd.append('file', file);
   try {
@@ -90,10 +94,10 @@ function setMode(mode) {
 async function importLinks(e) {
   e.preventDefault();
   const urls = $('#links-text').value.split(/\s+/).map((u) => u.trim()).filter(Boolean);
-  if (!urls.length) { toast('Paste a Facebook or TikTok video link first'); return; }
+  if (!urls.length) { toast('Paste a Facebook, Instagram or TikTok video link first'); return; }
   const btn = $('#links-go');
   btn.disabled = true;
-  btn.textContent = urls.some((u) => !/\/(reel|videos|video|v)\/\d|[?&]v=\d/.test(u)) ? 'Opening links…' : 'Continue';
+  btn.textContent = urls.some((u) => !/\/(reel|videos|video|v)\/\d|[?&]v=\d|instagram\.com\/(?:[\w.]+\/)?(reels?|p|tv)\/[\w-]/.test(u) || /\/share\//.test(u)) ? 'Opening links…' : 'Continue';
   try {
     const b = await send('/links', 'POST', { urls });
     if (b.rejected && b.rejected.length) {

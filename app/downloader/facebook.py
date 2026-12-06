@@ -29,7 +29,10 @@ def owns_host(host: str) -> bool:
 
 
 def looks_like_export(data: object) -> bool:
-    return isinstance(data, dict) and isinstance(data.get("reels"), list)
+    if not isinstance(data, dict) or not isinstance(data.get("reels"), list) or "instagramPageInfo" in data:
+        return False
+    first = next((r for r in data["reels"] if isinstance(r, dict)), {})
+    return "instagram.com" not in str(first.get("reelUrl", ""))
 
 
 def resolve_link(link: str) -> dict:

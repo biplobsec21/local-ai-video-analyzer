@@ -327,7 +327,7 @@ home page are both built from one list.
 |---|---|
 | `/` | Home: a card for every tool |
 | `/footage-analyzer` | Footage Analyzer |
-| `/download` | Download Any Content: Facebook reels and TikTok videos into folders you choose |
+| `/download` | Download Any Content: Facebook and Instagram reels and TikTok videos into folders you choose |
 
 ```
 app/static/
@@ -358,29 +358,32 @@ Download Any Content does in `app/downloader/`.
 
 ### Download Any Content
 
-Downloads **Facebook reels** and **TikTok videos**, from the Chrome extension's JSON file or from links you paste.
+Downloads **Facebook reels**, **Instagram reels** and **TikTok videos**, from the Chrome extension's JSON file or
+from links you paste.
 The page tells which site a file or link is from by itself.
 
 1. **Drop the file** on the page (or click to choose it). It shows the page or account, how many videos it lists
    and how many are already saved. Or switch to **Paste links** and paste one link or many, one per line, from one
-   site at a time: Facebook reel, video, watch, share and fb.watch links; TikTok video links and short links
-   (vt.tiktok.com, vm.tiktok.com). Pasted links get their own remembered folder name per site.
+   site at a time: Facebook reel, video, watch, share and fb.watch links; Instagram reel, post and share links;
+   TikTok video links and short links (vt.tiktok.com, vm.tiktok.com). Pasted links get their own remembered folder name per site.
 2. **Choose where**: a saved location or **Choose folder…** (type or paste a path, or click through folders and
    drives), an optional **location name** shown instead of the path, and the **folder name** made inside it. The
    folder name defaults to the page or account id and is remembered for it, so the next file from the same page
    lands in the same folder.
 3. **Download.** Videos download one at a time, as `[video id].mp4`: Facebook in HD (SD if there's no HD), TikTok in
-   the sharpest version it has (often 1080p, HEVC with AAC sound; some videos only go up to 720p). Pause and resume
+   the sharpest version it has (often 1080p, HEVC with AAC sound; some videos only go up to 720p), Instagram as the
+   ready-made MP4 with sound (usually 720p, H.264; Instagram's 1080p comes only as separate VP9 video and audio,
+   which QuickTime and most editors don't play, so it isn't used). Pause and resume
    at the top; **Retry failed**, **Stop**, **Show in Finder** and **Remove** (forgets the list, keeps the files) on
    each list. Click a list to see every video and what happened to it.
 
 Every saved video is recorded in `downloads.db` (next to the library), so a video that is already saved anywhere is
 skipped, as is a file already in the folder. If the folder's drive isn't connected, the queue pauses until you
-resume. No login is used, so only public videos download. Facebook login cookies in the Facebook extension's file
-are ignored and never stored. TikTok hands every visitor short-lived cookies with a video's page and only serves the
+resume. No login is used, so only public videos download. The login cookies in the Facebook and Instagram
+extensions' files (Instagram's includes the session itself) are ignored and never stored or sent. TikTok hands every visitor short-lived cookies with a video's page and only serves the
 file to that visitor; those are used for that one download and never stored.
 
-Each site is one module in `app/downloader/` (`facebook.py`, `tiktok.py`) listed in `platforms.py`, which says what
+Each site is one module in `app/downloader/` (`facebook.py`, `instagram.py`, `tiktok.py`) listed in `platforms.py`, which says what
 a module provides. Adding a site is a new module plus one line there.
 
 ---

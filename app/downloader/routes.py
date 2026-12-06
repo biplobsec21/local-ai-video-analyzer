@@ -109,7 +109,7 @@ def import_links(req: LinksRequest):
             reels.append({**found, "views": None})
     if not reels:
         why = rejected[0]["why"] if rejected else "no links"
-        raise HTTPException(400, f"No {platforms.NAMES} video links to download ({why}).")
+        raise HTTPException(400, f"No {platforms.NAMES_OR} video links to download ({why}).")
     source = store.upsert_source(site.PLATFORM, "links", f"Pasted {site.NAME} links", "", "",
                                  folder_alias=f"{site.NAME} links")
     label = f"{len(reels)} pasted link{'s' if len(reels) != 1 else ''}"

@@ -186,9 +186,49 @@ function renderSpeechEngine(sp) {
   $('.engine-text', el).textContent = sp.ok ? `Whisper ${sp.model} ready` : sp.reason;
 }
 
+const HEAT_TEXT = { normal: 'normal', warm: 'warm', hot: 'hot', 'very hot': 'very hot' };
+
+function renderHeat(h) {
+  const el = $('#heat-engine');
+  if (!h || h.level === null || h.level === undefined) { el.hidden = true; return; }
+  el.hidden = false;
+  el.classList.toggle('ok', h.level === 0);
+  el.classList.toggle('warm', h.level === 1);
+  el.classList.toggle('hot', h.level >= 2);
+  const pace = [h.guard ? '' : 'heat guard off', h.rest_seconds ? `${h.rest_seconds} s rest` : ''].filter(Boolean).join(', ');
+  $('.engine-text', el).textContent = `Mac temperature: ${HEAT_TEXT[h.label] || h.label}${pace ? ` · ${pace}` : ''}`;
+  if ($('#heat-dialog').open) $('#heat-now').textContent = h.label;
+}
+
+function heatCostText(rest) {
+  if (!rest) return 'Videos run back to back.';
+  const left = state.summary ? state.summary.counts.queued + state.summary.counts.analyzing : 0;
+  const per100 = fmtEta(100 * rest * 1000);
+  return `Adds ${rest} s per video: about ${per100} per 100 videos${left > 1 ? `, ${fmtEta(left * rest * 1000)} for the ${num(left)} waiting` : ''}.`;
+}
+
+function openHeat() {
+  const h = (state.summary && state.summary.heat) || {};
+  $('#heat-now').textContent = h.label || 'unknown';
+  $('#heat-guard').checked = h.guard !== false;
+  $('#heat-rest').value = String(h.rest_seconds || 0);
+  $('#heat-cost').textContent = heatCostText(h.rest_seconds || 0);
+  $('#heat-dialog').showModal();
+}
+
+async function saveHeat(changes) {
+  try {
+    const r = await postJSON('/api/settings', changes);
+    if (state.summary) state.summary.heat = { ...state.summary.heat, guard: r.heat_guard, rest_seconds: r.rest_seconds };
+    renderHeat(state.summary && state.summary.heat);
+    $('#heat-cost').textContent = heatCostText(r.rest_seconds);
+  } catch (e) { toast(e.message); }
+}
+
 function renderSidebar(s) {
   renderEngine(s.engine);
   renderSpeechEngine(s.speech);
+  renderHeat(s.heat);
   const c = s.counts;
   const values = {
     total: c.total, pending: c.pending, active: c.queued + c.analyzing, done: c.done,
@@ -295,6 +335,7 @@ function renderActivity(s) {
     const doing = cur && (cur.stage === 'captions' || cur.stage === 'transcribe');
     $('#act-stats').innerHTML = [doing ? `Now: <b>${esc(cur.file_name)}</b>` : '',
       transLeft && capLeft ? `then captions for <b>${num(capLeft)}</b>` : ''].filter(Boolean).join(' · ');
+    renderCooling(s, paused);
     $('#q-pause').hidden = !!paused;
     $('#q-resume').hidden = !paused;
     $('#q-cancel').hidden = !cap.queued;
@@ -315,7 +356,8 @@ function renderActivity(s) {
   else if (remaining) title = `Analyzing ${plural(total, 'video')} · ${num(finished)} done`;
   else title = 'Importing videos…';
   $('#act-count').textContent = title;
-  $('#act-eta').textContent = !paused && remaining && s.avg_ms ? `about ${fmtEta(remaining * s.avg_ms)} left` : '';
+  const restMs = ((s.heat && s.heat.rest_seconds) || 0) * 1000;
+  $('#act-eta').textContent = !paused && remaining && s.avg_ms ? `about ${fmtEta(remaining * (s.avg_ms + restMs))} left` : '';
 
   const reason = $('#act-reason');
   const why = paused && (paused.reason || (!remaining ? 'New videos you add will wait until you press Resume.' : ''));
@@ -346,11 +388,32 @@ function renderActivity(s) {
   if (b.failed) stats.push(`<b>${num(b.failed)}</b> failed`);
   if (capLeft) stats.push(`then captions for <b>${num(capLeft)}</b>`);
   $('#act-stats').innerHTML = stats.join(' · ');
+  renderCooling(s, paused);
 
   $('#q-pause').hidden = !(remaining && !paused);
   $('#q-resume').hidden = !paused;
   $('#q-cancel').hidden = !(c.queued || cap.queued);
   $('#imp-cancel').hidden = !importing;
+}
+
+/* Waiting between videos: the Mac is hot (heat guard) or a rest is set. */
+function renderCooling(s, paused) {
+  const cool = !paused && s.cooling;
+  $('#activity').classList.toggle('cooling', !!cool);
+  $('#q-continue').hidden = !cool;
+  if (!cool) return;
+  const now = Date.now() / 1000;
+  if (cool.reason === 'heat') {
+    $('#act-icon').outerHTML = '<svg id="act-icon" class="ic pause-ic"><use href="#i-temp"/></svg>';
+    $('#act-count').textContent = 'Cooling down';
+    const mins = Math.floor((now - cool.since) / 60);
+    const text = `The Mac is ${cool.level >= 2 ? 'hot' : 'still warm'}. The next video starts by itself once it has cooled${mins ? ` (waiting ${mins} min)` : ''}.`;
+    if (!$('#act-progress').hidden) $('#act-file').textContent = text; else $('#act-stats').textContent = text;
+  } else {
+    const left = Math.max(0, Math.ceil((cool.until || now) - now));
+    const text = `Resting · next video in ${left} s`;
+    if (!$('#act-progress').hidden) $('#act-file').textContent = text; else $('#act-stats').textContent = text;
+  }
 }
 
 function exportHref(format) {
@@ -1421,6 +1484,12 @@ function init() {
   // Queue controls
   $('#q-pause').addEventListener('click', () => queueAction('/api/queue/pause', {}, () => 'Pausing after the current video'));
   $('#q-resume').addEventListener('click', () => queueAction('/api/queue/resume', {}, () => 'Resumed'));
+  $('#q-continue').addEventListener('click', () => queueAction('/api/queue/continue', {}, () => 'Starting the next video'));
+  $('#q-heat').addEventListener('click', openHeat);
+  $('#heat-engine').addEventListener('click', openHeat);
+  $('#heat-guard').addEventListener('change', (e) => saveHeat({ heat_guard: e.target.checked }));
+  $('#heat-rest').addEventListener('change', (e) => saveHeat({ rest_seconds: Number(e.target.value) }));
+  $('#heat-dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
   $('#q-cancel').addEventListener('click', async () => {
     const s = state.summary;
     const videos = s ? s.counts.queued : 0;

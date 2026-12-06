@@ -6,6 +6,7 @@ Built for long unattended runs (days, 100K videos):
 - copies of an already-analyzed video reuse its results instead of running the model again
 - if the drive is unplugged or Ollama stops, the queue pauses itself instead of failing every video
 - the Mac is kept from idle-sleeping while the queue runs
+- heat: waits for the Mac to cool down when macOS reports it is hot, and can rest between videos
 """
 
 import json
@@ -16,9 +17,15 @@ import threading
 import time
 from pathlib import Path
 
-from . import analyzer, config, db, media, seo, transcribe
+from . import analyzer, config, db, heat, media, seo, transcribe
 
 log = logging.getLogger("analyzer.worker")
+
+
+# Heat guard: start waiting at this macOS thermal pressure level ("heavy": the Mac is slowing itself down)…
+COOL_START = heat.HOT
+# …and carry on once it is back to normal, or after this long at "moderate" (some Macs stay there under load).
+COOL_MAX_WARM_SECONDS = 10 * 60
 
 
 class AutoPause(Exception):
@@ -32,6 +39,10 @@ class Worker:
         self._thread: threading.Thread | None = None
         self._awake_proc: subprocess.Popen | None = None
         self.current: dict | None = None
+        # Set while waiting between videos: {"reason": "heat" | "rest", "since", "until", "level"}.
+        self.cooling: dict | None = None
+        self._skip = threading.Event()  # "Continue now": end the current wait
+        self._worked = False  # a video was just processed: rest before the next one
         # The current (or last) run of the queue, for the progress bar. Reset when work starts after idling.
         self.batch: dict = self._new_batch(None)
 
@@ -62,6 +73,7 @@ class Worker:
 
     def stop(self) -> None:
         self._stop.set()
+        self._skip.set()
         self._wake.set()
         self._keep_awake(False)
 
@@ -86,6 +98,60 @@ class Worker:
         db.set_setting("pause_auto", None)
         self._wake.set()
 
+    def skip_cooling(self) -> None:
+        """Stop waiting (cool-down or rest) and start the next video now."""
+        self._skip.set()
+
+    # ---------- heat ----------
+
+    @staticmethod
+    def heat_guard() -> bool:
+        return db.get_setting("heat_guard") != "0"  # on unless turned off
+
+    @staticmethod
+    def rest_seconds() -> int:
+        try:
+            return max(0, min(int(db.get_setting("rest_seconds") or 0), 300))
+        except ValueError:
+            return 0
+
+    def _wait(self, seconds: float) -> bool:
+        """Wait, but stop early for quit, "Continue now" or Pause. True if the whole time passed."""
+        end = time.time() + seconds
+        while time.time() < end:
+            if self._stop.is_set() or self._skip.is_set() or self.paused:
+                return False
+            self._skip.wait(min(1.0, end - time.time()))
+        return True
+
+    def _cool_down(self) -> None:
+        """Before the next video: wait while the Mac is hot, then rest if a rest is set."""
+        self._skip.clear()
+        rest = self._worked
+        self._worked = False
+        try:
+            level = heat.level() if self.heat_guard() else None
+            if level is not None and level >= COOL_START:
+                since = time.time()
+                log.info("Mac is %s: waiting for it to cool down", heat.label(level))
+                while True:
+                    self.cooling = {"reason": "heat", "since": since, "until": None, "level": level}
+                    if not self._wait(5):
+                        break
+                    level = heat.level()
+                    if level is None or level == heat.NORMAL:
+                        break
+                    if level < COOL_START and time.time() - since > COOL_MAX_WARM_SECONDS:
+                        break
+                log.info("cool-down over after %.0fs (Mac is %s)", time.time() - since, heat.label(level))
+            seconds = self.rest_seconds() if rest else 0
+            if seconds and not self._skip.is_set():
+                now = time.time()
+                self.cooling = {"reason": "rest", "since": now, "until": now + seconds, "level": heat.level()}
+                self._wait(seconds)
+        finally:
+            self.cooling = None
+
     # ---------- loop ----------
 
     def _loop(self) -> None:
@@ -94,6 +160,10 @@ class Worker:
                 self._keep_awake(False)
                 self._sleep()
                 continue
+            if db.has_work():
+                self._cool_down()
+                if self.paused or self._stop.is_set():
+                    continue
             job = db.claim_next()
             if job is None:
                 # Analysis queue is empty: "Transcribe again" jobs next, then captions.
@@ -101,6 +171,7 @@ class Worker:
                 if audio_job:
                     self._keep_awake(True)
                     self._transcribe_job(audio_job)
+                    self._worked = True
                     continue
                 caption_job = db.claim_next_caption()
                 if caption_job:
@@ -118,6 +189,8 @@ class Worker:
             outcome = self._process(job)
             if outcome in self.batch:
                 self.batch[outcome] += 1
+            # Copies reuse results (no model time), so they need no rest.
+            self._worked = outcome in ("done", "retried", "failed")
 
     def _sleep(self) -> None:
         self._wake.wait(2)

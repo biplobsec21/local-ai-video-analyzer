@@ -126,6 +126,19 @@ button { cursor: pointer; }
 .engine.bad { color: var(--bad); }
 .engine.bad .dot { background: var(--bad); }
 .engine-text { overflow-wrap: anywhere; }
+.heat-btn { border: 0; background: none; font: inherit; text-align: left; cursor: pointer; border-radius: 6px; padding: 3px 6px; }
+.heat-btn:hover { background: var(--soft); color: var(--ink); }
+.engine.warm .dot { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+.engine.warm { color: var(--warn); }
+.engine.hot .dot { background: var(--bad); }
+.engine.hot { color: var(--bad); }
+.heat-now { margin: 0 0 14px; font-size: 13.5px; }
+.heat-opt { align-items: flex-start; padding-bottom: 14px; }
+.heat-opt input { margin-top: 2px; }
+.heat-opt small { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+.heat-rest { margin-bottom: 8px; }
+#heat-dialog .hint + .hint { margin-top: 8px; }
+.activity.cooling { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
 
 .main { padding: 0 28px 64px; min-width: 0; }
 

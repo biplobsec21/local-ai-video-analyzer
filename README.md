@@ -65,6 +65,8 @@ retries failures, pauses itself if the drive is unplugged, and resumes after a r
   (in the spoken language: English speech → English title, Bangla speech → Bangla title)
 - ⚡ **Fast**: ~8.6 s per video on an M4 Pro, thanks to a frame-grid trick that made it **3× faster with better accuracy**
 - ♻️ **Duplicate detection**: byte-identical copies reuse results in ~0.2 s (one test folder held the same video 557 times)
+- 🌡️ **Heat guard for long runs**: when macOS reports the Mac is hot, the queue waits and carries on by itself
+  once it has cooled; optionally rest a few seconds between videos (sidebar → *Mac temperature*)
 - ✏️ **Edit transcripts** line by line with start/end times and a play-from-here button
 - 🗂️ **Folders view, search, filters, grid/list, light & dark mode**
 - 🧪 **Benchmark tool** to compare models and settings on your own videos
@@ -314,6 +316,7 @@ flowchart LR
 | *Whisper model not found* | Run `./scripts/setup.sh`, or set `WHISPER_MODEL_DIR` in `.env` |
 | Queue *Paused automatically: drive not connected* | Plug the drive in and press **Resume**; nothing was marked as failed |
 | Bangla transcription is slow | Expected (~3× real time with large-v3); set `WHISPER_SLOW_MAX_SECONDS=60` to only do the first minute |
+| Mac gets hot or loud on long runs | Normal under sustained AI load, and the Mac protects itself. To keep it cooler: leave the heat guard on and set a **rest between videos** (sidebar → *Mac temperature*), switch on **Low Power** mode (System Settings → Energy), keep the space around the Mac free, or use the 2B model |
 | Out of memory / very slow on 8 GB | `./scripts/setup.sh --small` (2B model) |
 | Spotlight doesn't find exported keywords | Use the Finder tags instead; Spotlight ignores keywords inside video files |
 

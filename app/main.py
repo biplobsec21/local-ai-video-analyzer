@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import analyzer, config, db, media, transcribe
+from . import analyzer, config, db, heat, media, transcribe
 from .exporter import ExportBusy, Exporter, ExportError
 from .importer import Importer, ImportBusy
 from .worker import Worker
@@ -76,6 +76,9 @@ def status():
         "current": worker.current,
         "batch": worker.batch,
         "paused": worker.paused,
+        "cooling": worker.cooling,
+        "heat": {"level": heat.level(), "label": heat.label(heat.level()),
+                 "guard": worker.heat_guard(), "rest_seconds": worker.rest_seconds()},
         "import": importer.status(),
         "export": exporter.status(),
         "auto_captions": db.get_setting("auto_captions") == "1",
@@ -314,6 +317,13 @@ def resume_queue():
     return {"paused": False}
 
 
+@app.post("/api/queue/continue")
+def continue_queue():
+    """End a cool-down or rest and start the next video now."""
+    worker.skip_cooling()
+    return {"ok": True}
+
+
 @app.post("/api/queue/cancel")
 def cancel_queue():
     """Take every waiting video out of the queue; they go back to 'Not analyzed'."""
@@ -435,13 +445,20 @@ def edit_transcript(video_id: int, req: TranscriptEdit):
 
 class SettingsRequest(BaseModel):
     auto_captions: bool | None = None
+    heat_guard: bool | None = None
+    rest_seconds: int | None = None
 
 
 @app.post("/api/settings")
 def update_settings(req: SettingsRequest):
     if req.auto_captions is not None:
         db.set_setting("auto_captions", "1" if req.auto_captions else None)
-    return {"auto_captions": db.get_setting("auto_captions") == "1"}
+    if req.heat_guard is not None:
+        db.set_setting("heat_guard", None if req.heat_guard else "0")
+    if req.rest_seconds is not None:
+        db.set_setting("rest_seconds", str(max(0, min(req.rest_seconds, 300))) if req.rest_seconds > 0 else None)
+    return {"auto_captions": db.get_setting("auto_captions") == "1",
+            "heat_guard": worker.heat_guard(), "rest_seconds": worker.rest_seconds()}
 
 
 # ---------- export copies with metadata ----------

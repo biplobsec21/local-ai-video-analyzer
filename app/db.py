@@ -432,6 +432,14 @@ def summary() -> dict:
 
 # ---------- queue ----------
 
+def has_work() -> bool:
+    """Is any video waiting to be analyzed, transcribed again or captioned?"""
+    with connect() as c:
+        return c.execute(
+            "SELECT EXISTS(SELECT 1 FROM videos WHERE status='queued' OR audio_job='queued' OR seo_status='queued')"
+        ).fetchone()[0] == 1
+
+
 def claim_next() -> dict | None:
     """Take the oldest queued video and mark it as analyzing."""
     with connect() as c:

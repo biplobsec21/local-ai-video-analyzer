@@ -58,7 +58,6 @@ const STATUS = {
   discarded: { label: 'Discarded', icon: 'ban' },
 };
 const DISCARD = {
-  text: { label: 'Text on screen', icon: 'text' },
   duplicate: { label: 'Copy', icon: 'copies' },
 };
 const VIDEO_RE = /\.(mp4|mov|m4v|webm|mkv|avi)$/i;
@@ -128,7 +127,7 @@ async function confirmRun(count) {
   const avg = (state.summary && state.summary.avg_ms) || 8600;
   return confirmBox(`Analyze ${num(count)} videos?`,
     `At about ${fmtSecs(avg)} each this takes roughly ${fmtEta(count * avg)} ` +
-    '(copies and videos with text on screen are set aside in a second).\n\nThe Mac is kept awake while it runs, and you can pause at any time.',
+    '(copies of videos already in the library are set aside in a second).\n\nThe Mac is kept awake while it runs, and you can pause at any time.',
     'Start');
 }
 
@@ -230,66 +229,6 @@ async function saveHeat(changes) {
   } catch (e) { toast(e.message); }
 }
 
-const TEXT_MODES = { middle: 'captions & titles', any: 'any text', off: 'off' };
-
-function renderTextFilter(t) {
-  const el = $('#text-engine');
-  if (!t || !t.available) { el.hidden = true; return; }
-  el.hidden = false;
-  el.classList.toggle('ok', t.mode !== 'off');
-  const chk = t.check;
-  const busy = chk && chk.state === 'running';
-  $('.engine-text', el).textContent = busy
-    ? `Checking for text: ${num(chk.checked)} of ${num(chk.total)}`
-    : t.mode === 'off' ? 'Text filter: off' : `Skipping ${TEXT_MODES[t.mode]}`;
-  if (state.textCheckRunning && !busy && chk) {
-    toast(chk.state === 'error' ? `Text check failed: ${chk.error}`
-      : `Checked ${plural(chk.checked, 'video')}: ${num(chk.discarded)} with text discarded`);
-    loadVideos('refresh');
-  }
-  state.textCheckRunning = busy;
-  if ($('#text-dialog').open) renderTextDialog(t);
-}
-
-function renderTextDialog(t) {
-  $$('input[name="text-mode"]').forEach((r) => { r.checked = r.value === t.mode; });
-  const chk = t.check;
-  const busy = chk && chk.state === 'running';
-  const done = state.summary ? state.summary.counts.done : 0;
-  let msg;
-  if (busy) msg = `Checking ${num(chk.checked)} of ${num(chk.total)} · ${num(chk.discarded)} discarded so far`;
-  else if (chk && chk.state !== 'running' && chk.finished_at) msg = `Last check: ${num(chk.checked)} checked, ${num(chk.discarded)} discarded.`;
-  else msg = `Videos you analyzed earlier (${num(done)}) can be checked from their saved frames.`;
-  $('#text-check-msg').textContent = msg;
-  const btn = $('#text-check-btn');
-  btn.disabled = t.mode === 'off' || (!busy && !done);
-  btn.innerHTML = busy ? `${icon('stop')}Stop` : `${icon('search')}Check analyzed videos`;
-  btn.dataset.busy = busy ? '1' : '';
-}
-
-function openTextFilter() {
-  renderTextDialog((state.summary && state.summary.text_filter) || { mode: 'middle' });
-  $('#text-dialog').showModal();
-}
-
-async function saveTextFilter(mode) {
-  try {
-    const r = await postJSON('/api/settings', { text_filter: mode });
-    if (state.summary) state.summary.text_filter = { ...state.summary.text_filter, mode: r.text_filter };
-    renderTextFilter(state.summary && state.summary.text_filter);
-    toast(r.text_filter === 'off' ? 'Videos with text will be analyzed too' : `New videos with ${TEXT_MODES[r.text_filter]} will be discarded`);
-  } catch (e) { toast(e.message); }
-}
-
-async function textCheck() {
-  const btn = $('#text-check-btn');
-  try {
-    if (btn.dataset.busy) await postJSON('/api/text-check/cancel', {});
-    else { await postJSON('/api/text-check', {}); state.textCheckRunning = true; }
-    await pollOnce();
-  } catch (e) { toast(e.message); }
-}
-
 function renderSidebar(s) {
   renderEngine(s.engine);
   renderSpeechEngine(s.speech);
@@ -302,7 +241,6 @@ function renderSidebar(s) {
   $$('[data-count]').forEach((el) => { el.textContent = num(values[el.dataset.count]); });
   $('.nav-item[data-status="failed"]').classList.toggle('has', c.failed > 0);
   $('.nav-item[data-status="discarded"]').hidden = !c.discarded && state.status !== 'discarded';
-  renderTextFilter(s.text_filter);
 
   const cats = s.categories || [];
   if (state.category && !cats.some((x) => x.name === state.category)) state.category = '';
@@ -367,7 +305,6 @@ function renderActivity(s) {
   if (state.wasRunning && !remaining && !paused) {
     const b = s.batch || {};
     const bits = [`${plural(b.done || 0, 'video')} analyzed`];
-    if (b.text) bits.push(`${num(b.text)} with text discarded`);
     if (b.duplicates) bits.push(`${num(b.duplicates)} ${b.duplicates === 1 ? 'copy' : 'copies'} discarded`);
     if (b.failed) bits.push(`${num(b.failed)} failed`);
     toast(`Finished: ${bits.join(', ')}`);
@@ -411,7 +348,7 @@ function renderActivity(s) {
   }
 
   const b = s.batch || {};
-  const finished = (b.done || 0) + (b.duplicates || 0) + (b.text || 0) + (b.failed || 0);
+  const finished = (b.done || 0) + (b.duplicates || 0) + (b.failed || 0);
   const total = finished + remaining;
 
   $('#act-icon').outerHTML = paused
@@ -441,7 +378,7 @@ function renderActivity(s) {
     } else {
       $('#act-file').textContent = paused ? 'Nothing running. Press Resume to continue.' : 'Starting the next video…';
     }
-    const active = cur ? ({ frames: 0, text: 0, audio: 1, vision: 2 }[cur.stage] ?? 0) : -1;
+    const active = cur ? ({ frames: 0, audio: 1, vision: 2 }[cur.stage] ?? 0) : -1;
     $$('#stepper li').forEach((li, i) => {
       li.classList.toggle('active', i === active);
       li.classList.toggle('done', i < active);
@@ -450,7 +387,6 @@ function renderActivity(s) {
 
   const stats = [];
   if (importing) stats.push(`Importing from “${esc(baseName(imp.folder))}”: <b>${num(imp.found)}</b> found, <b>${num(imp.added)}</b> new`);
-  if (b.text) stats.push(`<b>${num(b.text)}</b> with text discarded`);
   if (b.duplicates) stats.push(`<b>${num(b.duplicates)}</b> ${b.duplicates === 1 ? 'copy' : 'copies'} discarded`);
   if (b.retried) stats.push(`<b>${num(b.retried)}</b> retried`);
   if (b.failed) stats.push(`<b>${num(b.failed)}</b> failed`);
@@ -571,7 +507,7 @@ async function loadFolderStats() {
 function statusPill(v) {
   const st = STATUS[v.status];
   if (!st) return '';
-  const stageLabel = { vision: 'Analyzing…', audio: 'Listening…', text: 'Checking for text…' }[v.stage] || 'Reading video…';
+  const stageLabel = { vision: 'Analyzing…', audio: 'Listening…' }[v.stage] || 'Reading video…';
   if (v.status === 'discarded') {
     const d = DISCARD[v.discard_reason] || st;
     return `<span class="pill discarded" title="Discarded">${icon(d.icon)}${d.label}</span>`;
@@ -581,9 +517,7 @@ function statusPill(v) {
 }
 
 function discardLine(v) {
-  if (v.discard_reason === 'duplicate') return `Copy of video #${v.duplicate_of}`;
-  const first = (v.screen_text || '').split('\n')[0];
-  return first ? `Text: “${first}”` : 'Text on screen';
+  return v.duplicate_of ? `Copy of video #${v.duplicate_of}` : 'Discarded';
 }
 
 function cardInfo(v) {
@@ -1043,13 +977,9 @@ function detailHTML(v) {
       <p>${esc(a.description)}</p>
       <div class="badges">${badges}</div>
     </div>`;
-  } else if (v.status === 'discarded' && v.discard_reason === 'duplicate') {
+  } else if (v.status === 'discarded') {
     summary = `<div class="notice info"><b>Discarded: copy of another video</b>This file has exactly the same contents as
       <a href="#" data-act="open-original">video #${v.duplicate_of}</a>, so it was not analyzed again.</div>`;
-  } else if (v.status === 'discarded') {
-    const found = v.screen_text ? `<div class="screen-text">${esc(v.screen_text)}</div>` : '';
-    summary = `<div class="notice warn"><b>Discarded: text on screen</b>The video has captions, titles or labels over the
-      picture, so it was not analyzed. Text found:${found}</div>`;
   } else if (v.status === 'failed') {
     const tries = v.attempts > 1 ? ` (tried ${v.attempts} times)` : '';
     summary = `<div class="notice bad"><b>Analysis failed${tries}</b>${esc(v.error)}</div>`;
@@ -1096,7 +1026,7 @@ function detailHTML(v) {
   }
 
   const frames = (v.frames || []).length
-    ? `<section class="section"><h4>${v.status === 'discarded' ? 'Frames checked for text' : 'Frames the model looked at'}</h4>
+    ? `<section class="section"><h4>Frames the model looked at</h4>
         <div class="frames">${v.frames.map((src, i) => `<img src="${src}?v=${v.updated_at}" alt="Frame ${i + 1}" loading="lazy">`).join('')}</div>
       </section>`
     : '';
@@ -1132,7 +1062,7 @@ function detailHTML(v) {
       ${sections}${frames}${json}
       <div class="d-actions">
         ${busy ? '' : v.status === 'discarded'
-    ? `<button class="btn primary" data-act="analyze-anyway" title="Analyze it after all, without the text and copy checks">${icon('spark')}Analyze anyway</button>`
+    ? `<button class="btn primary" data-act="analyze-anyway" title="Analyze this copy after all">${icon('spark')}Analyze anyway</button>`
     : `<button class="btn primary" data-act="analyze">${icon(v.status === 'pending' ? 'spark' : 'redo')}${v.status === 'pending' ? 'Analyze' : 'Analyze again'}</button>`}
         ${v.file_available ? `<button class="btn" data-act="reveal">${icon('finder')}Show in Finder</button>` : ''}
         <button class="btn danger" data-act="remove" ${v.status === 'analyzing' ? 'disabled' : ''}>${icon('trash')}Delete…</button>
@@ -1583,10 +1513,6 @@ function init() {
   $('#q-continue').addEventListener('click', () => queueAction('/api/queue/continue', {}, () => 'Starting the next video'));
   $('#q-heat').addEventListener('click', openHeat);
   $('#heat-engine').addEventListener('click', openHeat);
-  $('#text-engine').addEventListener('click', openTextFilter);
-  $$('input[name="text-mode"]').forEach((r) => r.addEventListener('change', (e) => saveTextFilter(e.target.value)));
-  $('#text-check-btn').addEventListener('click', textCheck);
-  $('#text-dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
   $('#heat-guard').addEventListener('change', (e) => saveHeat({ heat_guard: e.target.checked }));
   $('#heat-rest').addEventListener('change', (e) => saveHeat({ rest_seconds: Number(e.target.value) }));
   $('#heat-dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });

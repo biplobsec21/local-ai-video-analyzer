@@ -76,10 +76,9 @@ MIGRATIONS = {
     # "Transcribe again" jobs (speech only, no new analysis): NULL | queued | running
     "audio_job": "ALTER TABLE videos ADD COLUMN audio_job TEXT",
     "audio_queued_at": "ALTER TABLE videos ADD COLUMN audio_queued_at REAL",
-    # Discarded videos (not analyzed): 'text' (text on screen) | 'duplicate' (copy of another video)
+    # Discarded videos (not analyzed): 'duplicate' (copy of another video)
     "discard_reason": "ALTER TABLE videos ADD COLUMN discard_reason TEXT",
-    "screen_text": "ALTER TABLE videos ADD COLUMN screen_text TEXT",  # text found on screen, one line each
-    # "Analyze anyway": skip the text and copy checks for this video
+    # "Analyze anyway": skip the copy check for this video
     "keep_anyway": "ALTER TABLE videos ADD COLUMN keep_anyway INTEGER NOT NULL DEFAULT 0",
 }
 
@@ -96,7 +95,7 @@ CREATE INDEX IF NOT EXISTS idx_videos_seo      ON videos(seo_status, seo_queued_
 
 LIST_COLUMNS = (
     "id, file_path, file_name, folder, source, size_bytes, duration_sec, width, height, status, stage, "
-    "attempts, error, duplicate_of, discard_reason, screen_text, category, subcategory, scene, model, analysis_ms, "
+    "attempts, error, duplicate_of, discard_reason, category, subcategory, scene, model, analysis_ms, "
     "analyzed_at, updated_at, "
     "seo_status, exported_path, audio_status, audio_lang, audio_job, "
     "CASE WHEN seo_status='done' THEN json_extract(seo_json, '$.title') END AS caption_title, "
@@ -149,6 +148,12 @@ def init_db() -> None:
             "seo_status=CASE WHEN seo_status IN ('queued','writing') THEN NULL ELSE seo_status END "
             "WHERE status='done' AND duplicate_of IS NOT NULL AND keep_anyway=0"
         )
+        # A text-on-screen filter existed briefly: put back what it set aside.
+        if "screen_text" in have:
+            c.execute(
+                "UPDATE videos SET status=CASE WHEN analysis_json IS NOT NULL THEN 'done' ELSE 'pending' END, "
+                "discard_reason=NULL, screen_text=NULL WHERE status='discarded' AND discard_reason='text'"
+            )
 
 
 def requeue_interrupted() -> None:
@@ -268,9 +273,6 @@ def _filters(status: str, category: str, folder: str, q: str) -> tuple[str, list
     where, args = [], []
     if status == "active":
         where.append("status IN ('queued','analyzing')")
-    elif status in ("discarded_text", "discarded_duplicate"):
-        where.append("status='discarded' AND discard_reason=?")
-        args.append(status.split("_", 1)[1])
     elif status and status != "all":
         where.append("status = ?")
         args.append(status)
@@ -498,11 +500,10 @@ def find_by_fingerprint(fingerprint: str) -> dict | None:
 
 
 def find_original(fingerprint: str, exclude_id: int) -> dict | None:
-    """An already-checked video with the same fingerprint (analyzed, or discarded for text), if there is one."""
+    """An already-analyzed video with the same fingerprint, if there is one."""
     with connect() as c:
         row = c.execute(
-            "SELECT * FROM videos WHERE fingerprint=? AND id<>? AND duplicate_of IS NULL "
-            "AND (status='done' OR (status='discarded' AND discard_reason='text')) "
+            "SELECT * FROM videos WHERE fingerprint=? AND id<>? AND status='done' AND duplicate_of IS NULL "
             "ORDER BY id LIMIT 1",
             (fingerprint, exclude_id),
         ).fetchone()
@@ -533,25 +534,21 @@ def save_analysis(video_id: int, result: dict, model: str, frame_count: int, ms:
         _write_tags(c, video_id, result)
 
 
-def discard(video_id: int, reason: str, duplicate_of: int | None = None,
-            screen_text: list[str] | None = None, only_if: str | None = None) -> bool:
-    """Set a video aside without analyzing it: text on screen, or a copy of another video.
-
-    only_if: change it only while it still has this status (for the background library check).
-    """
+def discard(video_id: int, reason: str, duplicate_of: int | None = None) -> None:
+    """Set a video aside without analyzing it (a copy of another video)."""
     now = time.time()
     with connect() as c:
-        return c.execute(
+        c.execute(
             """UPDATE videos SET status='discarded', stage=NULL, error=NULL, attempts=0, discard_reason=?,
-                   duplicate_of=?, screen_text=?, analyzed_at=?, updated_at=?,
+                   duplicate_of=?, analyzed_at=?, updated_at=?,
                    seo_status=CASE WHEN seo_status IN ('queued','writing') THEN NULL ELSE seo_status END
-               WHERE id=? AND status=COALESCE(?, status)""",
-            (reason, duplicate_of, "\n".join(screen_text) if screen_text else None, now, now, video_id, only_if),
-        ).rowcount > 0
+               WHERE id=?""",
+            (reason, duplicate_of, now, now, video_id),
+        )
 
 
 def analyze_anyway(ids: list[int]) -> int:
-    """Queue discarded videos for a full analysis, skipping the text and copy checks."""
+    """Queue discarded copies for a full analysis after all."""
     now = time.time()
     total = 0
     with connect() as c:
@@ -564,13 +561,6 @@ def analyze_anyway(ids: list[int]) -> int:
                 [now, now, *part],
             ).rowcount
     return total
-
-
-def text_check_candidates() -> list[tuple[int, str]]:
-    """Analyzed videos to check for text on screen (from their saved frames)."""
-    with connect() as c:
-        return [(r["id"], r["file_name"]) for r in c.execute(
-            "SELECT id, file_name FROM videos WHERE status='done' AND keep_anyway=0 ORDER BY id")]
 
 
 def record_failure(video_id: int, error: str, max_attempts: int) -> bool:

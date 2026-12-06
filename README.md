@@ -64,9 +64,6 @@ retries failures, pauses itself if the drive is unplugged, and resumes after a r
 - 🧠 **Sees *and* hears**: the transcript is used for the description, and the title is written from what is said
   (in the spoken language: English speech → English title, Bangla speech → Bangla title)
 - ⚡ **Fast**: ~8.6 s per video on an M4 Pro, thanks to a frame-grid trick that made it **3× faster with better accuracy**
-- 🚫 **Only clean footage**: videos with captions, titles or labels over the picture are set aside under
-  **Discarded** before the model runs (macOS's built-in text recognition, under a second per video).
-  Corner logos, @handles and camera info are fine; you can make it stricter or turn it off
 - ♻️ **Duplicate detection**: byte-identical copies are discarded in ~0.2 s instead of analyzed again, and an upload
   that is already in the library is not added (one test folder held the same video 557 times)
 - 🌡️ **Heat guard for long runs**: when macOS reports the Mac is hot, the queue waits and carries on by itself
@@ -235,11 +232,8 @@ Use the [benchmark tool](bench/README.md) to compare them on your own videos.
      title, description and keywords inside the file, Finder tags, and a ready-to-paste caption `.txt`. Originals are never changed.
    - **Download spreadsheet (CSV)** / **JSON**: everything, including captions and transcripts.
 8. **Delete**: *Remove from library* (file stays) or *Move file to Trash* (recoverable).
-9. **Discarded**: videos with text over the picture and copies of other videos land here, not analyzed. Open one
-   to see the text that was found; **Analyze anyway** if it should be kept (e.g. a shop sign filmed in the scene).
-   Sidebar → *Skipping captions & titles* sets how strict it is: **Captions, titles and labels** (default),
-   **Any text, corners too**, or **Off**. **Check analyzed videos** applies it to videos analyzed earlier, from
-   their saved frames.
+9. **Discarded**: copies of a video already in the library land here, not analyzed. Open one to jump to the
+   original, or **Analyze anyway**.
 
 ---
 
@@ -269,7 +263,6 @@ Measured on a Mac with an **M4 Pro (24 GB)**:
 |---|---|
 | Analyze one video (Qwen3-VL 4B, 6-frame grid) | **~8.6 s** (≈ 420 videos/hour) |
 | Copy of a video already in the library | **~0.2 s** (discarded) |
-| Video with text on screen | **~1 s** (discarded before the model runs) |
 | Speech: music or silence | < 1 s |
 | Speech: English (turbo) | ~5 s per minute of video |
 | Speech: Bangla (large-v3) | ~3× the video length |
@@ -304,8 +297,6 @@ flowchart LR
 ```
 
 - **Frames**: ffmpeg grabs 6 frames spread across the video and tiles them into one image.
-- **Text check**: Apple's Vision text recognition reads the 6 frames. Text that stays on screen (2+ frames) or
-  several labels at once, over the middle of the picture or wide across it, means the video is discarded.
 - **Speech**: a fast Whisper pass with voice detection; if there is speech, the language is confirmed with large-v3,
   then the whole video is transcribed (Bangla with large-v3 in 10-second pieces so long sentences aren't cut off).
 - **Vision**: Qwen3-VL gets the grid (and the English transcript) and must answer in a fixed JSON shape, so every
@@ -329,8 +320,6 @@ flowchart LR
 | Queue *Paused automatically: drive not connected* | Plug the drive in and press **Resume**; nothing was marked as failed |
 | Bangla transcription is slow | Expected (~3× real time with large-v3); set `WHISPER_SLOW_MAX_SECONDS=60` to only do the first minute |
 | Mac gets hot or loud on long runs | Normal under sustained AI load, and the Mac protects itself. To keep it cooler: leave the heat guard on and set a **rest between videos** (sidebar → *Mac temperature*), switch on **Low Power** mode (System Settings → Energy), keep the space around the Mac free, or use the 2B model |
-| A clean video was discarded for text | Signs or writing filmed in the scene can count as text. Open it under **Discarded** → **Analyze anyway** |
-| Videos with a watermark or camera info (REC, 4K) are kept | By design: small corner text is allowed. For stricter, sidebar → *Skipping captions & titles* → **Any text, corners too**, then **Check analyzed videos** |
 | Out of memory / very slow on 8 GB | `./scripts/setup.sh --small` (2B model) |
 | Spotlight doesn't find exported keywords | Use the Finder tags instead; Spotlight ignores keywords inside video files |
 

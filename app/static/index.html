@@ -38,7 +38,6 @@
     <symbol id="i-temp" viewBox="0 0 24 24"><path d="M14 14.8V5a2 2 0 10-4 0v9.8a4 4 0 104 0z"/><path d="M12 9v7"/></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></symbol>
     <symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M6.4 6.4l11.2 11.2"/></symbol>
-    <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 7V5h14v2M12 5v14M9 19h6"/></symbol>
     <symbol id="i-copies" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/><path d="M11.5 14l1.8 1.8 3.2-3.6"/></symbol>
   </svg>
 
@@ -59,7 +58,7 @@
         <button class="nav-item" data-status="active"><svg class="ic"><use href="#i-spark"/></svg><span>In progress</span><em data-count="active">0</em></button>
         <button class="nav-item" data-status="done"><svg class="ic"><use href="#i-check"/></svg><span>Analyzed</span><em data-count="done">0</em></button>
         <button class="nav-item" data-status="failed"><svg class="ic"><use href="#i-alert"/></svg><span>Needs attention</span><em data-count="failed">0</em></button>
-        <button class="nav-item" data-status="discarded" hidden title="Text on screen, or a copy of another video"><svg class="ic"><use href="#i-ban"/></svg><span>Discarded</span><em data-count="discarded">0</em></button>
+        <button class="nav-item" data-status="discarded" hidden title="Copies of another video, not analyzed"><svg class="ic"><use href="#i-ban"/></svg><span>Discarded</span><em data-count="discarded">0</em></button>
         <button class="nav-item" data-page="folders"><svg class="ic"><use href="#i-folder"/></svg><span>Folders</span><em data-count="folders">0</em></button>
 
         <p class="nav-label" id="cat-label" hidden>Categories</p>
@@ -70,7 +69,6 @@
         <div id="engine" class="engine" role="status"><span class="dot"></span><span class="engine-text">Checking model…</span></div>
         <div id="speech-engine" class="engine" role="status" hidden><span class="dot"></span><span class="engine-text"></span></div>
         <button id="heat-engine" class="engine heat-btn" hidden title="Heat &amp; pace settings"><span class="dot"></span><span class="engine-text"></span></button>
-        <button id="text-engine" class="engine heat-btn" hidden title="Skip videos with text on screen"><span class="dot"></span><span class="engine-text"></span></button>
       </div>
     </aside>
 
@@ -281,37 +279,6 @@
       <p class="hint" id="heat-cost"></p>
       <p class="hint">For long runs, also use <b>Low Power</b> mode (System Settings → Energy) and keep the space
         around the Mac free so air can flow.</p>
-    </div>
-    <form method="dialog" class="dlg-foot"><button class="btn primary">Done</button></form>
-  </dialog>
-
-  <!-- ===== Text on screen ===== -->
-  <dialog id="text-dialog" class="dialog ask" aria-labelledby="text-title">
-    <div class="ask-body">
-      <h2 id="text-title">Skip videos with text</h2>
-      <p class="hint">Footage with captions, titles or labels over the picture is set aside under <b>Discarded</b>
-        before the vision model runs. The check takes under a second per video.</p>
-      <div class="text-modes">
-        <label class="check heat-opt"><input type="radio" name="text-mode" value="middle">
-          <span>Captions, titles and labels
-            <small>Recommended. Text over the picture or across it. Small corner logos, @handles and camera
-              info (REC, 4K) are fine.</small></span></label>
-        <label class="check heat-opt"><input type="radio" name="text-mode" value="any">
-          <span>Any text, corners too
-            <small>Also discards videos with a watermark, @handle or camera info.</small></span></label>
-        <label class="check heat-opt"><input type="radio" name="text-mode" value="off">
-          <span>Off
-            <small>Analyze every video, with or without text.</small></span></label>
-      </div>
-      <p class="hint">A video counts as having text when the text stays on screen (in 2 or more of its frames) or
-        several labels show at once. Signs filmed in the scene can count too: open the video under Discarded
-        and choose <b>Analyze anyway</b>.</p>
-      <div class="text-check">
-        <p class="hint" id="text-check-msg"></p>
-        <button id="text-check-btn" class="btn small"><svg class="ic"><use href="#i-search"/></svg>Check analyzed videos</button>
-      </div>
-      <p class="hint">Copies of a video that is already in the library are always discarded, and an upload that is
-        already in the library is not added again.</p>
     </div>
     <form method="dialog" class="dlg-foot"><button class="btn primary">Done</button></form>
   </dialog>

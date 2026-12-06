@@ -637,6 +637,16 @@ def cancel_queue() -> int:
         ).rowcount
 
 
+def files_by_folder() -> dict[str, list[dict]]:
+    """Every video's file, grouped by the folder it is in."""
+    with connect() as c:
+        rows = c.execute("SELECT id, file_path, source, status, audio_job FROM videos").fetchall()
+    out: dict[str, list[dict]] = {}
+    for r in rows:
+        out.setdefault(os.path.dirname(r["file_path"]), []).append(dict(r))
+    return out
+
+
 def delete_video(video_id: int) -> dict | None:
     with connect() as c:
         row = c.execute("SELECT * FROM videos WHERE id=?", (video_id,)).fetchone()

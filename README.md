@@ -235,6 +235,8 @@ Use the [benchmark tool](bench/README.md) to compare them on your own videos.
 8. **Delete**: *Remove from library* (file stays) or *Move file to Trash* (recoverable). To delete many at once,
    tick videos (top-left of a card; <kbd>Shift</kbd>-click for a range), or **Select this page** / **Select all**,
    then **Delete…** in the bar at the bottom. <kbd>Esc</kbd> clears the selection.
+   Trashed a video in Finder instead? It leaves the library by itself within about 30 seconds. (Only when its
+   folder is still there: if a whole folder or drive disappears, its videos stay, in case it was renamed or unplugged.)
 9. **Discarded**: copies of a video already in the library land here, not analyzed. Open one to jump to the
    original, or **Analyze anyway**.
 

@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -24,6 +25,7 @@ from .importer import Importer, ImportBusy
 from .worker import Worker
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger(__name__)
 
 worker = Worker()
 importer = Importer(on_added=worker.wake)
@@ -35,7 +37,10 @@ async def lifespan(_app: FastAPI):
     db.init_db()
     db.requeue_interrupted()
     worker.start()
+    watcher = threading.Thread(target=_watch_gone_files, name="gone-files", daemon=True)
+    watcher.start()
     yield
+    _stop_watch.set()
     worker.stop()
 
 
@@ -386,6 +391,46 @@ def remove_video(video_id: int, delete_file: bool = False):
     except Exception as e:
         raise HTTPException(500, f"Could not move the file to the Trash: {e}") from e
     return {"removed": video_id, **r}
+
+
+GONE_CHECK_SECS = 30
+_stop_watch = threading.Event()
+
+
+def remove_gone_files() -> int:
+    """Remove library entries whose video file was moved to the Trash or deleted (in Finder, say).
+
+    Only a file missing from a folder that is still there counts. If the whole folder is gone
+    (drive unplugged, folder renamed or moved), its videos stay in the library.
+    """
+    removed = 0
+    for folder, videos in db.files_by_folder().items():
+        try:
+            names = set(os.listdir(folder))
+        except OSError:
+            continue  # folder gone or drive not connected: keep its videos
+        for v in videos:
+            path = v["file_path"]
+            if os.path.basename(path) in names or os.path.exists(path):
+                continue
+            try:
+                _remove(v, delete_file=False)
+            except _Busy:
+                continue  # being analyzed right now: try again next time
+            removed += 1
+    return removed
+
+
+def _watch_gone_files() -> None:
+    while True:
+        try:
+            n = remove_gone_files()
+            if n:
+                log.info("Removed %d video(s) whose file was moved to the Trash or deleted", n)
+        except Exception:
+            log.exception("Checking for deleted video files failed")
+        if _stop_watch.wait(GONE_CHECK_SECS):
+            return
 
 
 class DeleteRequest(BaseModel):

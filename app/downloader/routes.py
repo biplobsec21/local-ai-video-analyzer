@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .. import folders
@@ -124,6 +125,14 @@ class StartRequest(BaseModel):
     location: str
     folder_name: str = Field(max_length=200)
     location_label: str | None = Field(default=None, max_length=80)
+    want_video: bool = True
+    want_audio: bool = False
+    want_thumbnail: bool = True
+
+
+class FillRequest(BaseModel):
+    want_audio: bool = False
+    want_thumbnail: bool = True
 
 
 @router.get("/batches")
@@ -148,11 +157,41 @@ def start_batch(batch_id: int, req: StartRequest):
     folder = location / name
     if folder.exists() and not folder.is_dir():
         raise HTTPException(400, f"There's already a file called “{name}” there.")
-    counts = store.start_batch(batch_id, str(location), str(folder), name)
+    counts = store.start_batch(batch_id, str(location), str(folder), name,
+                               {"video": req.want_video, "audio": req.want_audio, "thumbnail": req.want_thumbnail})
     if req.location_label is not None:
         store.touch_location(str(location), req.location_label.strip() or None)
     worker.wake()
     return {**counts, "folder": str(folder)}
+
+
+@router.post("/batches/{batch_id}/fill")
+def fill_in(batch_id: int, req: FillRequest):
+    """Go over a started list again: read every post's details and save the sound or thumbnails now asked for."""
+    b = _batch_or_404(batch_id)
+    if not b["started_at"]:
+        raise HTTPException(400, "Start this list first.")
+    n = store.fill_in(batch_id, {"audio": req.want_audio, "thumbnail": req.want_thumbnail})
+    worker.wake()
+    return {"queued": n}
+
+
+@router.get("/media/{media_ref}")
+def media_detail(media_ref: int):
+    """Everything stored about one post: details, author, tags, counts over time and saved files."""
+    m = store.media_detail(media_ref)
+    if not m:
+        raise HTTPException(404, "That post isn't in the database.")
+    return m
+
+
+@router.get("/files/{file_id}")
+def get_file(file_id: int):
+    """A saved thumbnail or image, for showing in the list."""
+    f = store.file_by_id(file_id)
+    if not f or f["kind"] not in ("thumbnail", "image") or not Path(f["path"]).is_file():
+        raise HTTPException(404, "That picture isn't there.")
+    return FileResponse(f["path"], headers={"Cache-Control": "max-age=3600"})
 
 
 @router.post("/batches/{batch_id}/retry")

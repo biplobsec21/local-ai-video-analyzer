@@ -175,6 +175,55 @@ dialog::backdrop { background: rgb(10 14 12 / 35%); }
 .ask h2 { font-size: 17px; margin-bottom: 6px; }
 .ask .actions { margin-top: 18px; }
 
+/* what to save */
+.want { display: flex; gap: 10px; flex-wrap: wrap; border: 0; padding: 0; margin: 0; }
+.want legend { font-weight: 600; font-size: 13px; margin-bottom: 6px; padding: 0; }
+.check {
+  display: flex; align-items: flex-start; gap: 9px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px;
+  cursor: pointer; flex: 1 1 180px; font-size: 13px;
+}
+.check:has(input:checked) { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: var(--accent-soft); }
+.check input { margin-top: 2px; accent-color: var(--accent); }
+.check b, .check small { display: block; }
+.check small { font: 11.5px ui-monospace, "SF Mono", Menlo, monospace; margin-top: 2px; }
+.setup .hint { margin-top: -6px; }
+.fill-dlg .want, #fill .want { margin-top: 14px; }
+
+/* posts in a list */
+.items td.thumb { width: 44px; padding-right: 0; }
+.items td.thumb img, .items td.thumb span {
+  display: block; width: 36px; height: 48px; object-fit: cover; border-radius: 6px; background: var(--soft);
+}
+.items td.post { white-space: normal; min-width: 220px; max-width: 380px; }
+.items td.post b { display: block; font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.items td.post small { display: block; color: var(--muted); font-size: 12px; }
+.items td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.items th.num { text-align: right; }
+.fchips { display: flex; gap: 4px; flex-wrap: wrap; }
+.fchip { font-size: 11px; font-weight: 650; padding: 1px 7px; border-radius: 99px; background: var(--soft); color: var(--muted); }
+.fchip.video, .fchip.image { background: var(--accent-soft); color: var(--accent); }
+.fchip.audio { background: var(--info-soft); color: var(--info); }
+.batch-saves { font-size: 12px; }
+
+/* one post's details */
+.post { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 48px); }
+.post-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.post-head h2 { font-size: 16px; }
+.post-body { padding: 16px 20px 20px; overflow-y: auto; max-height: calc(100vh - 120px); display: grid; gap: 16px; }
+.post-top { display: flex; gap: 16px; align-items: flex-start; }
+.post-top img { width: 120px; border-radius: 10px; flex: none; background: var(--soft); }
+.post-top p { white-space: pre-wrap; font-size: 13px; color: var(--ink-2); max-height: 180px; overflow-y: auto; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; word-break: break-word; }
+.kv code { font: 12px ui-monospace, "SF Mono", Menlo, monospace; }
+.post h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: 6px; }
+.tags { display: flex; gap: 5px; flex-wrap: wrap; }
+.post table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.post td, .post th { text-align: left; padding: 4px 6px; border-top: 1px solid var(--line); }
+.post th { color: var(--muted); font-weight: 600; border-top: 0; }
+
 /* toast */
 .toast {
   position: fixed; left: calc(50% + var(--rail-w, 0px) / 2); bottom: 24px; transform: translate(-50%, 20px); opacity: 0; pointer-events: none;

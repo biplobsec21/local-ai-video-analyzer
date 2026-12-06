@@ -109,6 +109,18 @@
           </label>
         </div>
 
+        <fieldset class="want">
+          <legend>Save</legend>
+          <label class="check"><input type="checkbox" id="want-video" checked>
+            <span><b>Video</b><small class="muted">[id].mp4 (an image pin is saved as its image)</small></span></label>
+          <label class="check"><input type="checkbox" id="want-audio">
+            <span><b>Sound</b><small class="muted">audio/[id].m4a</small></span></label>
+          <label class="check"><input type="checkbox" id="want-thumbnail" checked>
+            <span><b>Thumbnail</b><small class="muted">thumbnails/[id].jpg</small></span></label>
+        </fieldset>
+        <p class="hint">Each post's details go into the database too: who posted it, caption, date, views, likes, comments,
+          shares, saves, sound, hashtags and every saved file's size, length and fingerprint.</p>
+
         <p class="dest">Saves into <code id="dest-path">—</code></p>
         <p id="setup-msg" class="msg" hidden></p>
 
@@ -160,6 +172,30 @@
       <button id="ask-no" class="btn" type="button">Cancel</button>
       <button id="ask-yes" class="btn danger-solid" type="button"></button>
     </div>
+  </dialog>
+
+  <!-- Fill in a list that was saved before -->
+  <dialog id="fill" class="ask" aria-labelledby="fill-title">
+    <h2 id="fill-title">Fill in this list</h2>
+    <p class="muted">Reads every post's details again (counts change, so a new snapshot is kept) and saves what's
+      missing. Videos already saved aren't downloaded again.</p>
+    <div class="want">
+      <label class="check"><input type="checkbox" id="fill-audio"><span><b>Sound</b><small class="muted">audio/[id].m4a</small></span></label>
+      <label class="check"><input type="checkbox" id="fill-thumbnail" checked><span><b>Thumbnail</b><small class="muted">thumbnails/[id].jpg</small></span></label>
+    </div>
+    <div class="actions">
+      <button id="fill-no" class="btn" type="button">Cancel</button>
+      <button id="fill-yes" class="btn primary" type="button">Fill in</button>
+    </div>
+  </dialog>
+
+  <!-- One post's details -->
+  <dialog id="post" class="post" aria-labelledby="post-title">
+    <div class="post-head">
+      <h2 id="post-title">Post details</h2>
+      <button id="post-close" class="btn small" type="button">Close</button>
+    </div>
+    <div id="post-body" class="post-body"></div>
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

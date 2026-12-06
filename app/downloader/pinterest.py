@@ -7,6 +7,8 @@ an MP4) or an image (the original upload, else the large preview).
 This module saves the file itself (save()), because the file type is only known once the pin is opened.
 """
 
+import base64
+import email.utils
 import json
 import re
 import subprocess
@@ -16,7 +18,20 @@ import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
-from .common import PAGE_HEADERS, TIMEOUT, USER_AGENT, BadExport, FetchError, download
+from .common import (
+    PAGE_HEADERS,
+    TIMEOUT,
+    USER_AGENT,
+    BadExport,
+    FetchError,
+    download,
+    find_object,
+    first_line,
+    merge_tags,
+    text_tags,
+    to_int,
+    trim_raw,
+)
 
 PLATFORM = "pinterest"
 NAME = "Pinterest"
@@ -154,6 +169,150 @@ def find_media(html: str) -> dict:
     return {"kind": "image", "url": str(image), "hls": None, "title": title, "duration_ms": None}
 
 
+def _snake(obj: object, depth: int = 0) -> object:
+    """Pinterest pages hold a pin in snake_case or camelCase; this makes them all snake_case."""
+    if depth > 10:
+        return obj
+    if isinstance(obj, dict):
+        return {re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", k).lower(): _snake(v, depth + 1) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_snake(v, depth + 1) for v in obj]
+    return obj
+
+
+def pin_object(html: str, pid: str) -> dict | None:
+    """The pin's own data in its page (snake_case; id is the pin's number)."""
+    raw = find_object(html, "id", pid, need="title") or find_object(html, "entityId", pid, need="title")
+    if not raw:
+        return None
+    pin = _snake(raw)
+    if pin.get("entity_id"):
+        pin["id"] = pin["entity_id"]
+    for who in ("pinner", "native_creator", "origin_pinner", "board"):
+        if isinstance(pin.get(who), dict) and pin[who].get("entity_id"):
+            pin[who]["id"] = pin[who]["entity_id"]
+    if not isinstance(pin.get("images"), dict):  # camelCase pages: images_orig, images_736x …
+        pin["images"] = {k[7:]: v for k, v in pin.items() if k.startswith("images_") and isinstance(v, dict)}
+    return pin
+
+
+def _videos(obj: object, depth: int = 0) -> list[dict]:
+    """Every video version listed anywhere in the pin: {"url", "width", "height", "duration", "thumbnail"}."""
+    if depth > 12:
+        return []
+    out = []
+    if isinstance(obj, dict):
+        url = obj.get("url")
+        if isinstance(url, str) and "pinimg.com/videos/" in url:
+            out.append(obj)
+        for v in obj.values():
+            out.extend(_videos(v, depth + 1))
+    elif isinstance(obj, list):
+        for v in obj:
+            out.extend(_videos(v, depth + 1))
+    return out
+
+
+def _num_id(value: object) -> str | None:
+    """A user's number: "123", or Pinterest's node id (base64 of "User:123")."""
+    v = str(value or "")
+    if v.isdigit():
+        return v
+    try:
+        kind, _, num = base64.b64decode(v + "=" * (-len(v) % 4)).decode("ascii").partition(":")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return num if kind == "User" and num.isdigit() else None
+
+
+def _time(text: object) -> int | None:
+    try:
+        return int(email.utils.parsedate_to_datetime(str(text)).timestamp()) if text else None
+    except (TypeError, ValueError):
+        return None
+
+
+def details(html: str, pid: str, kind: str | None = None) -> dict:
+    """Everything a pin's page says about it, in the shape store.save_details takes."""
+    pin = pin_object(html, pid)
+    ld = _ld(html)
+    post = next((j for j in ld if j.get("@type") == "SocialMediaPosting"), {})
+    if not pin:  # only the page's summary for search engines
+        author = post.get("author") if isinstance(post.get("author"), dict) else {}
+        text = str(post.get("articleBody") or "").strip() or None
+        return {"platform": PLATFORM, "kind": kind, "product": "pin", "canonical_url": pin_url(pid),
+                "title": str(post.get("headline") or "").strip() or first_line(text), "description": text,
+                "published_at": _time(post.get("datePublished")),
+                "author": {"username": author.get("alternateName"), "name": author.get("name"),
+                           "url": author.get("url")} if author else {},
+                "tags": merge_tags(text_tags(text)), "raw": post or None}
+    images = pin.get("images") or {}
+    orig = images.get("orig") or {}
+    vids = sorted(_videos({k: v for k, v in pin.items() if k in ("videos", "story_pin_data")}),
+                  key=lambda v: to_int(v.get("width")) or 0, reverse=True)
+    video = vids[0] if vids else {}
+    pinner = pin.get("pinner") or {}
+    if not pinner.get("username") and (pin.get("native_creator") or {}).get("username"):
+        pinner = pin["native_creator"]  # some pages only fill in the creator
+    board = pin.get("board") or {}
+    agg = pin.get("aggregated_pin_data") or {}
+    reactions = pin.get("reaction_counts") or {}
+    text = " ".join(str(pin.get("description") or "").split()) or " ".join(
+        str(pin.get("closeup_unified_description") or "").split()) or None
+    title = str(pin.get("title") or pin.get("grid_title") or "").strip() or None
+    join = pin.get("pin_join") or {}
+    username = pinner.get("username")
+    music = (pin.get("music_attributions") or [{}])[0] or {}
+    is_video = bool(video) or kind == "video"
+    return {
+        "platform": PLATFORM,
+        "kind": "video" if is_video else "image",
+        "product": "idea pin" if pin.get("story_pin_data_id") else "pin",
+        "canonical_url": pin_url(pid),
+        "title": title or first_line(text) or (str(pin.get("seo_title") or "").split(" | ")[0].strip() or None),
+        "description": text,
+        "published_at": _time(pin.get("created_at")),
+        "duration_ms": to_int(video.get("duration")),
+        "width": to_int(video.get("width") or orig.get("width")),
+        "height": to_int(video.get("height") or orig.get("height")),
+        "like_count": sum(to_int(v) or 0 for v in reactions.values()) if isinstance(reactions, dict) and reactions
+        else to_int(pin.get("total_reaction_count")),
+        "comment_count": to_int(agg.get("comment_count") or pin.get("comment_count")),
+        "share_count": to_int(pin.get("share_count")),
+        "save_count": to_int((agg.get("aggregated_stats") or {}).get("saves")),
+        "repin_count": to_int(pin.get("repin_count")),
+        "music_title": music.get("title") or None,
+        "music_artist": music.get("artist_name") or None,
+        "category": str(pin.get("category") or "") or None,
+        "link_url": pin.get("link") or None,
+        # the pin's cover picture (a video's own first frame is often black)
+        "thumbnail_url": (images.get("736x") or {}).get("url") or orig.get("url") or video.get("thumbnail"),
+        "image_url": orig.get("url"),
+        "seo_title": pin.get("seo_title"),
+        "alt_text": pin.get("alt_text") or pin.get("auto_alt_text") or pin.get("seo_alt_text"),
+        "dominant_color": pin.get("dominant_color"),
+        "domain": pin.get("domain"),
+        "board": {k: board.get(k) for k in ("id", "name", "url", "privacy") if board.get(k)} or None,
+        "author": {
+            "id": _num_id(pinner.get("id")) or _num_id((pin.get("pinner") or {}).get("id")),
+            "username": username,
+            "name": pinner.get("full_name") or pinner.get("first_name"),
+            "url": f"https://www.pinterest.com/{username}/" if username else None,
+            "avatar_url": pinner.get("image_large_url") or pinner.get("image_medium_url"),
+            "verified": int(bool(pinner.get("verified_identity") or pinner.get("is_verified_merchant")))
+            if ("verified_identity" in pinner or "is_verified_merchant" in pinner) else None,
+            "followers": to_int(pinner.get("follower_count")),
+            "raw": trim_raw(pinner),
+        },
+        "tags": merge_tags(
+            {"hashtag": [str(h).lstrip("#").lower() for h in pin.get("hashtags") or []]},
+            text_tags(text),
+            {"keyword": [str(k) for k in join.get("visual_annotation") or []]},
+        ),
+        "raw": trim_raw({k: v for k, v in pin.items() if not k.startswith("images_")}),
+    }
+
+
 def _mp4_from_stream(hls: str) -> str | None:
     """Pinterest keeps a 720p MP4 next to most streams: .../videos/iht/hls/<path>.m3u8 → .../videos/mc/720p/<path>.mp4"""
     m = re.search(r"/videos/[^/]+/hls/(.+)\.m3u8$", hls)
@@ -185,8 +344,10 @@ def _ffmpeg_stream(hls: str, dest: Path) -> int:
 def save(pid: str, page_url: str | None, dest: Path, progress: Callable[[int, int | None], None] | None = None,
          stage: Callable[[str], None] | None = None) -> dict:
     """Save the pin next to dest: [id].mp4 for a video, [id].jpg (or .png …) for an image.
-    Returns {"file_path", "file_size", "quality", "duration_ms", "title"}."""
-    media = find_media(_page(pid))
+    Returns {"file_path", "file_size", "quality", "duration_ms", "title", "details"}."""
+    html = _page(pid)
+    media = find_media(html)
+    info_ = details(html, pid, media["kind"])
     if media["kind"] is None:
         raise FetchError("No video or image found on this pin (it may be private or removed)")
     if media["kind"] == "image":
@@ -196,7 +357,7 @@ def save(pid: str, page_url: str | None, dest: Path, progress: Callable[[int, in
             stage("Downloading the image")
         size = download(media["url"], out, progress, {"Referer": "https://www.pinterest.com/"})
         return {"file_path": str(out), "file_size": size, "quality": "Image", "duration_ms": None,
-                "title": media["title"]}
+                "title": media["title"] or info_.get("title"), "details": info_}
     out = dest.with_suffix(".mp4")
     url = media["url"] or (_mp4_from_stream(media["hls"]) if media["hls"] else None)
     if url:
@@ -210,5 +371,15 @@ def save(pid: str, page_url: str | None, dest: Path, progress: Callable[[int, in
         size, quality = _ffmpeg_stream(media["hls"], out), "Stream"
     else:
         raise FetchError("This video pin has no file to download")
-    return {"file_path": str(out), "file_size": size, "quality": quality, "duration_ms": media["duration_ms"],
-            "title": media["title"]}
+    return {"file_path": str(out), "file_size": size, "quality": quality,
+            "duration_ms": media["duration_ms"] or info_.get("duration_ms"), "title": media["title"] or info_.get("title"),
+            "details": info_}
+
+
+def info(pid: str, page_url: str | None = None) -> dict:
+    """The pin's details without downloading it: {"kind": "video"|"image", "details"}."""
+    html = _page(pid)
+    media = find_media(html)
+    if media["kind"] is None:
+        raise FetchError("No video or image found on this pin (it may be private or removed)")
+    return {"kind": media["kind"], "details": details(html, pid, media["kind"])}

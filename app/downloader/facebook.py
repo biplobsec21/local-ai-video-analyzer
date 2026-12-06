@@ -8,7 +8,18 @@ import re
 import urllib.error
 import urllib.request
 
-from .common import PAGE_HEADERS, TIMEOUT, BadExport, FetchError
+from .common import (
+    PAGE_HEADERS,
+    TIMEOUT,
+    BadExport,
+    FetchError,
+    first_line,
+    merge_tags,
+    parse_count,
+    text_tags,
+    to_int,
+    value_after,
+)
 
 PLATFORM = "facebook"
 NAME = "Facebook"
@@ -102,8 +113,60 @@ def _first(html: str, patterns: tuple[str, ...]) -> str | None:
     return None
 
 
+def _meta(html: str, prop: str) -> str | None:
+    m = re.search(rf'<meta\s+(?:property|name)="{re.escape(prop)}"\s+content="([^"]*)"', html)
+    return m.group(1) if m else None
+
+
+def details(html: str, mid: str) -> dict:
+    """Everything a logged-out visitor's reel page says about it, in the shape store.save_details takes.
+    (Facebook doesn't show view counts to logged-out visitors; those come from the extension's file.)"""
+    owner = value_after(html, "video_owner")
+    owner = owner if isinstance(owner, dict) else {}
+    thumb = value_after(html, "preferred_thumbnail")
+    thumb = ((thumb or {}).get("image") or {}).get("uri") if isinstance(thumb, dict) else None
+    message = value_after(html, "message")
+    text = message.get("text") if isinstance(message, dict) else None
+    text = text or _meta(html, "og:description") or None
+    reactors = value_after(html, "unified_reactors")
+    sound = value_after(html, "soundtrack_info")
+    sound = sound if isinstance(sound, dict) else {}
+    track = value_after(html, "track_title")
+    post_id = value_after(html, "post_id")
+    avatar = owner.get("displayPicture") or owner.get("profile_picture") or {}
+    return {
+        "platform": PLATFORM,
+        "kind": "video",
+        "product": "reel",
+        "canonical_url": reel_url(mid),
+        "title": first_line(text),
+        "description": text,
+        "published_at": to_int(value_after(html, "creation_time")),
+        "duration_ms": to_int(value_after(html, "playable_duration_in_ms")),
+        "like_count": to_int(reactors.get("count")) if isinstance(reactors, dict) else None,
+        "comment_count": to_int(value_after(html, "total_comment_count")),
+        "share_count": parse_count(value_after(html, "share_count_reduced")),
+        "music_id": str(sound["id"]) if sound.get("id") else None,
+        "music_title": track if isinstance(track, str) else None,
+        "music_original": (1 if "original audio" in track.lower() else 0) if isinstance(track, str) else None,
+        "thumbnail_url": thumb or _meta(html, "og:image"),
+        "post_id": post_id if isinstance(post_id, str) else None,
+        "sound_type": sound.get("type"),
+        "author": {
+            "id": owner.get("id"),
+            "name": owner.get("name"),
+            "url": owner.get("url"),
+            "avatar_url": avatar.get("uri") if isinstance(avatar, dict) else None,
+            "verified": int(bool(owner.get("is_verified"))) if "is_verified" in owner else None,
+            "raw": {k: v for k, v in owner.items() if k in ("__typename", "id", "name", "url", "is_verified")},
+        },
+        "tags": merge_tags(text_tags(text)),
+    }
+
+
 def video_info(mid: str, page_url: str | None = None) -> dict:
-    """Where to download a public reel from: {"url", "quality", "duration_ms", "title", "headers"}. HD when there is."""
+    """Where to download a public reel from: {"url", "quality", "duration_ms", "title", "headers", "details"}.
+    HD when there is."""
     req = urllib.request.Request(reel_url(mid), headers=PAGE_HEADERS)
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
@@ -127,5 +190,6 @@ def video_info(mid: str, page_url: str | None = None) -> dict:
         "headers": None,
         "duration_ms": int(dur.group(1)) if dur else None,
         "title": title.group(1)[:500] if title else None,
+        "details": details(html, mid),
     }
 

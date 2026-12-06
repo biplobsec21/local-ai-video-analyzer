@@ -12,7 +12,17 @@ import time
 import urllib.error
 import urllib.request
 
-from .common import PAGE_HEADERS, TIMEOUT, BadExport, FetchError
+from .common import (
+    PAGE_HEADERS,
+    TIMEOUT,
+    BadExport,
+    FetchError,
+    first_line,
+    merge_tags,
+    text_tags,
+    to_int,
+    trim_raw,
+)
 
 PLATFORM = "tiktok"
 NAME = "TikTok"
@@ -155,8 +165,70 @@ def _video_page(url: str) -> tuple[dict, http.cookiejar.CookieJar]:
     raise FetchError("TikTok didn't show the video page (it may be asking for a check). Try again later")
 
 
+def details(item: dict) -> dict:
+    """Everything the video's page says about it, in the shape store.save_details takes."""
+    video, author = item.get("video") or {}, item.get("author") or {}
+    stats = {**(item.get("stats") or {}), **(item.get("statsV2") or {})}
+    astats = {**(item.get("authorStats") or {}), **(item.get("authorStatsV2") or {})}
+    music = item.get("music") or {}
+    desc = item.get("desc") or ""
+    extra = item.get("textExtra") or []
+    user = author.get("uniqueId")
+    return {
+        "platform": PLATFORM,
+        "kind": "video",
+        "product": "video",
+        "canonical_url": video_url(str(item.get("id")), user) if item.get("id") else None,
+        "title": first_line(desc),
+        "description": desc or None,
+        "language": item.get("textLanguage") or None,
+        "published_at": to_int(item.get("createTime")),
+        "duration_ms": int(video["duration"] * 1000) if isinstance(video.get("duration"), int | float) else None,
+        "width": to_int(video.get("width")),
+        "height": to_int(video.get("height")),
+        "view_count": to_int(stats.get("playCount")),
+        "like_count": to_int(stats.get("diggCount")),
+        "comment_count": to_int(stats.get("commentCount")),
+        "share_count": to_int(stats.get("shareCount")),
+        "save_count": to_int(stats.get("collectCount")),
+        "repost_count": to_int(stats.get("repostCount")),
+        "music_id": str(music["id"]) if music.get("id") else None,
+        "music_title": music.get("title") or None,
+        "music_artist": music.get("authorName") or None,
+        "music_original": int(bool(music.get("original"))) if "original" in music else None,
+        "location": item.get("locationCreated") or None,
+        "category": str(item["CategoryType"]) if item.get("CategoryType") is not None else None,
+        "thumbnail_url": video.get("originCover") or video.get("cover") or None,
+        "video_codec": video.get("codecType"),
+        "is_ad": item.get("isAd"),
+        "ai_generated": item.get("IsAigc"),
+        "author": {
+            "id": author.get("id"),
+            "username": user,
+            "name": author.get("nickname"),
+            "url": f"https://www.tiktok.com/@{user}" if user else None,
+            "avatar_url": author.get("avatarLarger") or author.get("avatarMedium"),
+            "verified": int(bool(author.get("verified"))) if "verified" in author else None,
+            "followers": to_int(astats.get("followerCount")),
+            "following": to_int(astats.get("followingCount")),
+            "likes_total": to_int(astats.get("heartCount") or astats.get("heart")),
+            "posts_count": to_int(astats.get("videoCount")),
+            "bio": author.get("signature") or None,
+            "raw": {**trim_raw(author), "stats": astats},
+        },
+        "tags": merge_tags(
+            {"hashtag": [str(c.get("title", "")).lower() for c in item.get("challenges") or []]},
+            {"hashtag": [str(t.get("hashtagName", "")).lower() for t in extra if t.get("hashtagName")],
+             "mention": [t.get("userUniqueId") for t in extra if t.get("userUniqueId")]},
+            {"hashtag": text_tags(desc)["hashtag"]},  # @names in the caption are display names, not accounts
+            {"keyword": [str(w.get("word") if isinstance(w, dict) else w) for w in item.get("suggestedWords") or []]},
+        ),
+        "raw": trim_raw(item),
+    }
+
+
 def video_info(mid: str, page_url: str | None = None) -> dict:
-    """Where to download a public video from: {"url", "quality", "duration_ms", "title", "headers"}."""
+    """Where to download a public video from: {"url", "quality", "duration_ms", "title", "headers", "details"}."""
     url = page_url if page_url and media_id(page_url) == mid else video_url(mid)
     detail, jar = _video_page(url)
     if detail.get("statusCode"):
@@ -176,4 +248,5 @@ def video_info(mid: str, page_url: str | None = None) -> dict:
         "headers": {"Referer": "https://www.tiktok.com/", **({"Cookie": cookies} if cookies else {})},
         "duration_ms": int(duration) * 1000 if isinstance(duration, int | float) and duration else None,
         "title": (item.get("desc") or "")[:500] or None,
+        "details": details(item),
     }

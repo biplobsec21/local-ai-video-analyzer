@@ -381,9 +381,23 @@ The page tells which site a file or link is from by itself.
    where Pinterest has it, or its stream turned into an MP4 by ffmpeg), an image pin as the full-size original,
    `[pin id].jpg` (or .png, .gif, .webp). Pause and resume
    at the top; **Retry failed**, **Stop**, **Show in Finder** and **Remove** (forgets the list, keeps the files) on
-   each list. Click a list to see every video and what happened to it.
+   each list. Click a list to see every post with its thumbnail, title, author, views and likes, and **Details** for
+   everything stored about one post.
 
-Every saved video is recorded in `downloads.db` (next to the library), so a video that is already saved anywhere is
+**What to save.** Before starting, tick any of **Video**, **Sound** and **Thumbnail** (remembered for next time):
+
+```
+<folder>/[id].mp4               the video (an image pin: [id].jpg …)
+<folder>/audio/[id].m4a         the sound (AAC, taken out of the video without re-encoding; YouTube's own sound track)
+<folder>/thumbnails/[id].jpg    the site's thumbnail or cover (a frame of the video if the site has none)
+```
+
+Sound only is fine: the video is downloaded to a hidden file, its sound taken out, and the video deleted. Footage
+Analyzer's scan only picks up video files and skips the `audio` and `thumbnails` folders' files, so they don't show up
+in the library as videos. **Fill in** on a finished list reads every post's details again (a new snapshot of the
+counts is kept) and saves the sound or thumbnails you tick now, without downloading saved videos again.
+
+Every saved file is recorded in `downloads.db` (next to the library), so a video that is already saved anywhere is
 skipped, as is a file already in the folder. If the folder's drive isn't connected, the queue pauses until you
 resume. No login is used, so only public videos download. The login cookies in the Facebook and Instagram
 extensions' files (Instagram's includes the session itself) are ignored and never stored or sent. TikTok hands every visitor short-lived cookies with a video's page and only serves the
@@ -393,6 +407,39 @@ YouTube is downloaded with [yt-dlp](https://github.com/yt-dlp/yt-dlp), which nee
 YouTube's video addresses: **Node 22 or newer** or **Deno** (`brew install node` or `brew install deno`). The app finds
 it in the usual places (Homebrew, nvm, Herd). Without one, some YouTube videos fail or come in lower quality. Keep
 yt-dlp current (`uv lock --upgrade-package yt-dlp`), since YouTube changes often.
+
+#### The downloads database
+
+`downloads.db` keeps everything the sites say about each post, so it can be joined with Footage Analyzer's
+`library.db` later. Facebook doesn't show view counts to logged-out visitors (they come from the extension's file);
+the rest of what each site shows publicly is stored.
+
+| Table | One row per | Main columns |
+| --- | --- | --- |
+| `sources` | page, account or pasted-links group | platform, slug, name, url, followers, folder_alias, location |
+| `batches` | imported file or paste | source_id, folder, want_video, want_audio, want_thumbnail, started_at, finished_at |
+| `items` | post in a batch | batch_id, media_ref → media, status, views (as the extension saw them), file_path, note, error |
+| `authors` | account that posted | platform, author_key (the site's id), username, name, url, avatar_url, verified, followers, following, likes_total, posts_count, bio, raw_json |
+| `media` | post on a site (shared by every batch it's in) | platform, media_id, author_id → authors, kind (video/image), product (reel, short, pin …), title, description, language, published_at, duration_ms, width, height, view/like/comment/share/save counts, music_id/title/artist/original, location, category, link_url, thumbnail_url, meta_json (all of the above and the rest, e.g. TikTok repost count, Pinterest board), raw_json (the site's own data, without file addresses), details_at |
+| `media_tags` | hashtag, keyword, mention, tagged person or category | media_ref, kind, tag |
+| `media_stats` | time the counts were seen | media_ref, captured_at, origin (page or export), view/like/comment/share/save counts, views_text |
+| `files` | saved file | media_ref, item_id, kind (video, audio, thumbnail, image), path, file_name, folder, ext, size_bytes, **fingerprint**, width, height, duration_ms, fps, video_codec, audio_codec, bitrate, sample_rate, channels, quality |
+| `v_downloads` (view) | saved video or image | the file with its post, author, source and batch in one row |
+
+`files.fingerprint` is worked out the same way as Footage Analyzer's `videos.fingerprint` (size plus the start,
+middle and end of the file), so a downloaded video is found in the library even after it is moved or renamed:
+
+```sql
+ATTACH 'data/downloads.db' AS dl;
+SELECT v.id, v.file_path, m.platform, m.media_id, m.title, a.username, m.view_count, m.published_at
+FROM videos v
+JOIN dl.files f ON f.fingerprint = v.fingerprint AND f.kind = 'video'
+JOIN dl.media m ON m.id = f.media_ref
+LEFT JOIN dl.authors a ON a.id = m.author_id;
+```
+
+(`files.path = videos.file_path` works too while files stay where they were saved.) Lists saved before this
+version get their posts and files added on the next start; **Fill in** adds the details and fingerprints.
 
 Each site is one module in `app/downloader/` (`facebook.py`, `instagram.py`, `tiktok.py`, `youtube.py`, `pinterest.py`)
 listed in `platforms.py`, which says what

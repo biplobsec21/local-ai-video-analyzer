@@ -26,6 +26,7 @@ uv run --with pyinstaller pyinstaller \
   --collect-submodules uvicorn \
   --collect-submodules app \
   --hidden-import python_multipart --hidden-import multipart \
+  --collect-submodules yt_dlp --collect-all yt_dlp_ejs \
   "$HERE/run_engine.py"
 
 cp "$HERE/dist/footage-engine" "$OUT/footage-engine-$TRIPLE"

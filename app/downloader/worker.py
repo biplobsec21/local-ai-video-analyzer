@@ -79,16 +79,26 @@ class DownloadWorker:
 
         self.current = {"item_id": item["id"], "batch_id": item["batch_id"], "media_id": item["media_id"],
                         "stage": "Finding the video", "bytes": 0, "total": None, "started": time.time()}
+        site = platforms.get(item["platform"])
+
+        def progress(done: int, total: int | None) -> None:
+            if self.current:
+                self.current["bytes"], self.current["total"] = done, total
+
+        def stage(text: str) -> None:
+            if self.current:
+                self.current.update(stage=text, bytes=0, total=None)
+
         try:
-            info = platforms.get(item["platform"]).video_info(item["media_id"], item["page_url"])
-            quality = info["quality"]
-            self.current["stage"] = f"Downloading ({quality})"
-
-            def progress(done: int, total: int | None) -> None:
-                if self.current:
-                    self.current["bytes"], self.current["total"] = done, total
-
-            size = download(info["url"], dest, progress, info["headers"])
+            if hasattr(site, "save"):  # the site downloads the file itself (YouTube: video and sound joined)
+                self.current["stage"] = "Downloading the video"
+                info = site.save(item["media_id"], item["page_url"], dest, progress, stage)
+                size, quality = info["file_size"], info["quality"]
+            else:
+                info = site.video_info(item["media_id"], item["page_url"])
+                quality = info["quality"]
+                stage(f"Downloading ({quality})")
+                size = download(info["url"], dest, progress, info["headers"])
         except FetchError as e:
             store.finish_item(item["id"], "failed", error=str(e))
             return

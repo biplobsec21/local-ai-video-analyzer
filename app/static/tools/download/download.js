@@ -57,6 +57,7 @@ const SITES = {
   facebook: { name: 'Facebook', unit: 'reel', who: 'Page' },
   instagram: { name: 'Instagram', unit: 'reel', who: '@' },
   tiktok: { name: 'TikTok', unit: 'video', who: '@' },
+  youtube: { name: 'YouTube', unit: 'video', who: '' },
 };
 const site = (b) => SITES[b.platform] || { name: b.platform || '', unit: 'video', who: '' };
 const vids = (b, n) => plural(n, site(b).unit);
@@ -94,10 +95,10 @@ function setMode(mode) {
 async function importLinks(e) {
   e.preventDefault();
   const urls = $('#links-text').value.split(/\s+/).map((u) => u.trim()).filter(Boolean);
-  if (!urls.length) { toast('Paste a Facebook, Instagram or TikTok video link first'); return; }
+  if (!urls.length) { toast('Paste a Facebook, Instagram, TikTok or YouTube video link first'); return; }
   const btn = $('#links-go');
   btn.disabled = true;
-  btn.textContent = urls.some((u) => !/\/(reel|videos|video|v)\/\d|[?&]v=\d|instagram\.com\/(?:[\w.]+\/)?(reels?|p|tv)\/[\w-]/.test(u) || /\/share\//.test(u)) ? 'Opening links…' : 'Continue';
+  btn.textContent = urls.some((u) => !/\/(reel|videos|video|v)\/\d|[?&]v=\d|instagram\.com\/(?:[\w.]+\/)?(reels?|p|tv)\/[\w-]|youtube\.com\/(watch|shorts)|youtu\.be\//.test(u) || /\/share\//.test(u)) ? 'Opening links…' : 'Continue';
   try {
     const b = await send('/links', 'POST', { urls });
     if (b.rejected && b.rejected.length) {

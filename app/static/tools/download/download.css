@@ -21,6 +21,7 @@
 .source.fb { color: #1877f2; }
 .source.ig { color: #d62976; }
 .source.tt { color: var(--ink); }
+.source.yt { color: #e62117; }
 .source .ic { width: 16px; height: 16px; }
 .more-sources { font-size: 12.5px; }
 
@@ -52,6 +53,7 @@
 .src-line b { display: block; font-size: 15px; }
 .avatar[data-site="facebook"] { background: color-mix(in srgb, #1877f2 14%, transparent); color: #1877f2; }
 .avatar[data-site="instagram"] { background: linear-gradient(45deg, #feda75, #d62976 55%, #4f5bd5); color: #fff; }
+.avatar[data-site="youtube"] { background: #e62117; color: #fff; }
 .avatar[data-site="tiktok"] { background: var(--ink); color: var(--panel); }
 .avatar {
   display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: var(--accent-soft); color: var(--accent);

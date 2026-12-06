@@ -73,7 +73,7 @@ def _name(info: dict, first: dict, slug: str) -> str:
     return name[: -len(suffix)] if slug and name.endswith(suffix) else name
 
 
-def parse_export(data: object) -> dict:
+def parse_export(data: object, file_name: str = "") -> dict:
     """The account and its videos from the extension's JSON. Photo posts are left out."""
     if not looks_like_export(data):
         raise BadExport("This isn't a TikTok file from the Chrome extension (no \"videos\" list in it).")

@@ -10,6 +10,7 @@ from .common import FetchError, download
 
 log = logging.getLogger(__name__)
 GAP_SECONDS = 1.5  # between videos, to go easy on the site
+SAVED_EXTS = (".mp4", ".jpg", ".jpeg", ".png", ".gif", ".webp")  # a saved video or image pin
 
 
 class DownloadWorker:
@@ -68,8 +69,9 @@ class DownloadWorker:
             return
         folder.mkdir(parents=True, exist_ok=True)
         dest = folder / f"[{item['media_id']}].mp4"
-        if dest.is_file():
-            store.finish_item(item["id"], "skipped", file_path=str(dest), file_size=dest.stat().st_size,
+        there = next((f for f in (dest.with_suffix(e) for e in SAVED_EXTS) if f.is_file()), None)
+        if there:
+            store.finish_item(item["id"], "skipped", file_path=str(there), file_size=there.stat().st_size,
                               note="Already in the folder")
             return
         existing = store.saved_elsewhere(item["platform"], item["media_id"])
@@ -94,6 +96,7 @@ class DownloadWorker:
                 self.current["stage"] = "Downloading the video"
                 info = site.save(item["media_id"], item["page_url"], dest, progress, stage)
                 size, quality = info["file_size"], info["quality"]
+                dest = Path(info.get("file_path") or dest)  # e.g. [id].jpg for an image pin
             else:
                 info = site.video_info(item["media_id"], item["page_url"])
                 quality = info["quality"]

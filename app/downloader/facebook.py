@@ -58,7 +58,7 @@ def reel_url(mid: str) -> str:
     return f"https://www.facebook.com/reel/{mid}/"
 
 
-def parse_export(data: object) -> dict:
+def parse_export(data: object, file_name: str = "") -> dict:
     """The page and its reels from the extension's JSON. Cookies in the file are left out on purpose."""
     if not isinstance(data, dict) or not isinstance(data.get("reels"), list):
         raise BadExport("This isn't a reels file from the Chrome extension (no \"reels\" list in it).")

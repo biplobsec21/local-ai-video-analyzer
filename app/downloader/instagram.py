@@ -60,7 +60,7 @@ def resolve_link(link: str) -> dict:
     return {"media_id": code, "page_url": reel_url(code)}
 
 
-def parse_export(data: object) -> dict:
+def parse_export(data: object, file_name: str = "") -> dict:
     """The account and its reels from the extension's JSON. Cookies in the file are left out on purpose."""
     if not looks_like_export(data):
         raise BadExport("This isn't an Instagram file from the Chrome extension.")

@@ -24,7 +24,7 @@ export const TOOLS = [
   {
     id: 'download',
     name: 'Download Any Content',
-    description: 'Download Facebook and Instagram reels, TikTok and YouTube videos into folders you choose, and keep track of what is saved.',
+    description: 'Download Facebook and Instagram reels, TikTok and YouTube videos and Pinterest pins into folders you choose, and keep track of what is saved.',
     icon: 'download',
   },
 ];

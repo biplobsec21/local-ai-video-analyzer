@@ -58,6 +58,7 @@ const SITES = {
   instagram: { name: 'Instagram', unit: 'reel', who: '@' },
   tiktok: { name: 'TikTok', unit: 'video', who: '@' },
   youtube: { name: 'YouTube', unit: 'video', who: '' },
+  pinterest: { name: 'Pinterest', unit: 'pin', who: '' },
 };
 const site = (b) => SITES[b.platform] || { name: b.platform || '', unit: 'video', who: '' };
 const vids = (b, n) => plural(n, site(b).unit);
@@ -65,7 +66,7 @@ const vids = (b, n) => plural(n, site(b).unit);
 /* ---------- import ---------- */
 async function importFile(file) {
   if (!file) return;
-  if (!/\.json$/i.test(file.name)) { toast('Choose the .json file from the Facebook, Instagram or TikTok Chrome extension'); return; }
+  if (!/\.json$/i.test(file.name)) { toast('Choose the .json file from the Facebook, Instagram, TikTok or Pinterest Chrome extension'); return; }
   const fd = new FormData();
   fd.append('file', file);
   try {
@@ -95,10 +96,10 @@ function setMode(mode) {
 async function importLinks(e) {
   e.preventDefault();
   const urls = $('#links-text').value.split(/\s+/).map((u) => u.trim()).filter(Boolean);
-  if (!urls.length) { toast('Paste a Facebook, Instagram, TikTok or YouTube video link first'); return; }
+  if (!urls.length) { toast('Paste a Facebook, Instagram, TikTok, YouTube or Pinterest link first'); return; }
   const btn = $('#links-go');
   btn.disabled = true;
-  btn.textContent = urls.some((u) => !/\/(reel|videos|video|v)\/\d|[?&]v=\d|instagram\.com\/(?:[\w.]+\/)?(reels?|p|tv)\/[\w-]|youtube\.com\/(watch|shorts)|youtu\.be\//.test(u) || /\/share\//.test(u)) ? 'Opening links…' : 'Continue';
+  btn.textContent = urls.some((u) => !/\/(reel|videos|video|v)\/\d|[?&]v=\d|instagram\.com\/(?:[\w.]+\/)?(reels?|p|tv)\/[\w-]|youtube\.com\/(watch|shorts)|youtu\.be\/|\/pin\/[^/]*\d/.test(u) || /\/share\//.test(u)) ? 'Opening links…' : 'Continue';
   try {
     const b = await send('/links', 'POST', { urls });
     if (b.rejected && b.rejected.length) {
@@ -253,7 +254,7 @@ async function poll() {
     $('#now-title').textContent = 'Paused';
     $('#now-sub').textContent = s.pause_reason || `${plural(s.queued, 'video')} waiting`;
   } else if (cur) {
-    $('#now-title').textContent = `${cur.stage}: [${cur.media_id}].mp4`;
+    $('#now-title').textContent = `${cur.stage}: [${cur.media_id}]`;
     const size = cur.total ? `${mb(cur.bytes)} of ${mb(cur.total)}` : cur.bytes ? mb(cur.bytes) : '';
     $('#now-sub').textContent = [size, s.queued ? `${num(s.queued)} more waiting` : 'Last one'].filter(Boolean).join(' · ');
   } else {
@@ -306,7 +307,7 @@ function batchHTML(b) {
   ].filter(Boolean).join('');
   return `<article class="batch${open ? ' open' : ''}" data-id="${b.id}">
     <div class="batch-main">
-      <button class="batch-toggle" data-act="toggle" aria-expanded="${open}" aria-label="Show the videos">▸</button>
+      <button class="batch-toggle" data-act="toggle" aria-expanded="${open}" aria-label="Show what's in this list">▸</button>
       <div class="batch-info">
         <div class="batch-title"><b>${esc(title)}</b><span class="state ${st.cls}">${esc(st.text)}</span></div>
         <small class="muted">${esc([site(b).name, b.source_name].filter(Boolean).join(' · '))} · ${vids(b, c.total)} · ${esc(when(b.created_at))}</small>

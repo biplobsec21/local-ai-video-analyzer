@@ -35,7 +35,7 @@ def looks_like_export(data: object) -> bool:
     return False  # no bulk file for YouTube yet
 
 
-def parse_export(data: object) -> dict:
+def parse_export(data: object, file_name: str = "") -> dict:
     raise BadExport("YouTube files aren't supported yet; paste the links instead.")
 
 

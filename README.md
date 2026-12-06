@@ -327,7 +327,7 @@ home page are both built from one list.
 |---|---|
 | `/` | Home: a card for every tool |
 | `/footage-analyzer` | Footage Analyzer |
-| `/download` | Download Any Content: Facebook and Instagram reels, TikTok and YouTube videos into folders you choose |
+| `/download` | Download Any Content: Facebook and Instagram reels, TikTok and YouTube videos and Pinterest pins into folders you choose |
 
 ```
 app/static/
@@ -358,15 +358,17 @@ Download Any Content does in `app/downloader/`.
 
 ### Download Any Content
 
-Downloads **Facebook reels**, **Instagram reels**, **TikTok videos** and **YouTube videos and Shorts**, from the
-Chrome extension's JSON file or from links you paste (YouTube: links only for now).
+Downloads **Facebook reels**, **Instagram reels**, **TikTok videos**, **YouTube videos and Shorts** and **Pinterest
+pins** (videos and images), from the Chrome extension's JSON file or from links you paste (YouTube: links only for
+now).
 The page tells which site a file or link is from by itself.
 
 1. **Drop the file** on the page (or click to choose it). It shows the page or account, how many videos it lists
    and how many are already saved. Or switch to **Paste links** and paste one link or many, one per line, from one
    site at a time: Facebook reel, video, watch, share and fb.watch links; Instagram reel, post and share links;
    TikTok video links and short links (vt.tiktok.com, vm.tiktok.com); YouTube video, Shorts and youtu.be links
-   (playlist links are left out). Pasted links get their own remembered folder name per site.
+   (playlist links are left out); Pinterest pin links (pinterest.com and its country sites, pin.it). A Pinterest file
+   from the extension has no board in it, so its list and default folder are named after the file. Pasted links get their own remembered folder name per site.
 2. **Choose where**: a saved location or **Choose folder…** (type or paste a path, or click through folders and
    drives), an optional **location name** shown instead of the path, and the **folder name** made inside it. The
    folder name defaults to the page or account id and is remembered for it, so the next file from the same page
@@ -375,7 +377,9 @@ The page tells which site a file or link is from by itself.
    the sharpest version it has (often 1080p, HEVC with AAC sound; some videos only go up to 720p), Instagram as the
    ready-made MP4 with sound (usually 720p, H.264; Instagram's 1080p comes only as separate VP9 video and audio,
    which QuickTime and most editors don't play, so it isn't used), YouTube in the best H.264 quality (up to 1080p)
-   with the sound joined in by ffmpeg. Pause and resume
+   with the sound joined in by ffmpeg. A Pinterest pin is saved as what it is: a video pin as `[pin id].mp4` (720p
+   where Pinterest has it, or its stream turned into an MP4 by ffmpeg), an image pin as the full-size original,
+   `[pin id].jpg` (or .png, .gif, .webp). Pause and resume
    at the top; **Retry failed**, **Stop**, **Show in Finder** and **Remove** (forgets the list, keeps the files) on
    each list. Click a list to see every video and what happened to it.
 
@@ -390,8 +394,8 @@ YouTube's video addresses: **Node 22 or newer** or **Deno** (`brew install node`
 it in the usual places (Homebrew, nvm, Herd). Without one, some YouTube videos fail or come in lower quality. Keep
 yt-dlp current (`uv lock --upgrade-package yt-dlp`), since YouTube changes often.
 
-Each site is one module in `app/downloader/` (`facebook.py`, `instagram.py`, `tiktok.py`, `youtube.py`) listed in
-`platforms.py`, which says what
+Each site is one module in `app/downloader/` (`facebook.py`, `instagram.py`, `tiktok.py`, `youtube.py`, `pinterest.py`)
+listed in `platforms.py`, which says what
 a module provides. Adding a site is a new module plus one line there.
 
 ---

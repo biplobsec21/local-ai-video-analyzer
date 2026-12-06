@@ -22,6 +22,19 @@
 .source .ic { width: 16px; height: 16px; }
 .more-sources { font-size: 12.5px; }
 
+/* reels file / pasted links */
+.modes { display: inline-flex; gap: 2px; padding: 3px; margin-bottom: 12px; border-radius: 10px; background: var(--soft); }
+.mode { border: 0; background: none; padding: 6px 14px; border-radius: 8px; font-weight: 600; font-size: 13px; color: var(--muted); }
+.mode:hover { color: var(--ink); }
+.mode.on { background: var(--panel); color: var(--ink); box-shadow: var(--shadow-sm); }
+.links { display: grid; gap: 10px; }
+.links textarea {
+  width: 100%; min-height: 96px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; resize: vertical;
+  background: var(--panel); color: var(--ink); font: 13px/1.5 ui-monospace, "SF Mono", Menlo, monospace;
+}
+.links textarea:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
+.links-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+
 /* drop zone */
 .drop {
   display: grid; justify-items: center; gap: 6px; padding: 34px 20px; border: 1.5px dashed var(--line); border-radius: 14px;

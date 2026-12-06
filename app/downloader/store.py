@@ -104,14 +104,16 @@ def init() -> None:
 
 # ---------- sources and batches ----------
 
-def upsert_source(platform: str, slug: str, name: str, url: str, followers: str) -> dict:
+def upsert_source(platform: str, slug: str, name: str, url: str, followers: str, folder_alias: str | None = None) -> dict:
+    """folder_alias: the folder name a new source starts with (an existing source keeps its own)."""
     now = time.time()
     with connect() as c:
         c.execute(
-            "INSERT INTO sources (platform, slug, name, url, followers, created_at, updated_at) VALUES (?,?,?,?,?,?,?) "
+            "INSERT INTO sources (platform, slug, name, url, followers, folder_alias, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?) "
             "ON CONFLICT (platform, slug) DO UPDATE SET name=COALESCE(excluded.name, name), "
             "url=COALESCE(excluded.url, url), followers=COALESCE(excluded.followers, followers), updated_at=excluded.updated_at",
-            (platform, slug, name or None, url or None, followers or None, now, now),
+            (platform, slug, name or None, url or None, followers or None, folder_alias, now, now),
         )
         return dict(c.execute("SELECT * FROM sources WHERE platform=? AND slug=?", (platform, slug)).fetchone())
 

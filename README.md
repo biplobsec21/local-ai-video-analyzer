@@ -358,10 +358,11 @@ Download Any Content does in `app/downloader/`.
 
 ### Download Any Content
 
-Downloads Facebook reels listed in the JSON file from the reels Chrome extension.
+Downloads Facebook reels from the reels Chrome extension's JSON file, or from links you paste.
 
 1. **Drop the file** on the page (or click to choose it). It shows the page, how many reels it lists and how many
-   are already saved.
+   are already saved. Or switch to **Paste links** and paste one reel link or many, one per line (reel, video,
+   watch, share and fb.watch links work). Pasted links get their own remembered folder name.
 2. **Choose where**: a saved location or **Choose folder…** (type or paste a path, or click through folders and
    drives), an optional **location name** shown instead of the path, and the **folder name** made inside it. The
    folder name defaults to the page's id and is remembered per page, so the next file from the same page lands in

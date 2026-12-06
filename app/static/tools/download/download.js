@@ -5,6 +5,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const API = '/api/download';
 
 const state = {
+  mode: localStorage.getItem('dlMode') === 'links' ? 'links' : 'file', // reels file or pasted links
   batch: null, // the imported batch being set up
   locations: [],
   pickedPath: '', // a folder chosen with "Choose folder…" that isn't saved yet
@@ -68,6 +69,44 @@ async function importFile(file) {
   }
 }
 
+function setMode(mode) {
+  state.mode = mode;
+  localStorage.setItem('dlMode', mode);
+  document.querySelectorAll('#modes .mode').forEach((b) => {
+    const on = b.dataset.mode === mode;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  if (state.batch) return; // the setup form stays until it's done or cancelled
+  $('#drop').hidden = mode !== 'file';
+  $('#cookie-hint').hidden = mode !== 'file';
+  $('#links').hidden = mode !== 'links';
+  if (mode === 'links') $('#links-text').focus();
+}
+
+async function importLinks(e) {
+  e.preventDefault();
+  const urls = $('#links-text').value.split(/\s+/).map((u) => u.trim()).filter(Boolean);
+  if (!urls.length) { toast('Paste a Facebook reel link first'); return; }
+  const btn = $('#links-go');
+  btn.disabled = true;
+  btn.textContent = urls.some((u) => !/\/(reel|videos)\/\d|[?&]v=\d/.test(u)) ? 'Opening links…' : 'Continue';
+  try {
+    const b = await send('/facebook/links', 'POST', { urls });
+    if (b.rejected && b.rejected.length) {
+      toast(`${plural(b.rejected.length, 'link')} left out: ${b.rejected[0].why}`);
+    }
+    $('#links-text').value = '';
+    await openSetup(b);
+    loadHistory();
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Continue';
+  }
+}
+
 async function openSetup(b) {
   state.batch = b;
   state.pickedPath = '';
@@ -75,7 +114,9 @@ async function openSetup(b) {
   const name = b.source_name || b.slug;
   $('#src-avatar').textContent = (name || '?').trim().charAt(0).toUpperCase();
   $('#src-name').textContent = name;
-  $('#src-meta').textContent = [b.followers, `Page ${b.slug}`, b.file_name].filter(Boolean).join(' · ');
+  $('#src-meta').textContent = b.slug === 'links'
+    ? b.file_name
+    : [b.followers, `Page ${b.slug}`, b.file_name].filter(Boolean).join(' · ');
   const c = b.counts;
   const saved = b.already_saved || 0;
   const fresh = c.total - saved;
@@ -83,13 +124,16 @@ async function openSetup(b) {
     + (saved ? `<span class="count ok">${num(saved)} already saved</span>` : '')
     + `<span class="count new">${num(fresh)} to download</span>`;
   $('#folder-name').value = b.folder_alias || b.slug;
-  // last location used for this page, else the most recent one
-  const remembered = b.source_location || (state.locations[0] && state.locations[0].path) || '';
+  // last location used for this page, else the most recent one that is connected
+  const recent = state.locations.find((l) => l.available) || state.locations[0];
+  const remembered = b.source_location || (recent && recent.path) || '';
   fillLocations(remembered);
   $('#setup-start').textContent = fresh ? `Download ${plural(fresh, 'reel')}` : 'Mark as saved';
   setMsg('');
   $('#setup').hidden = false;
   $('#drop').hidden = true;
+  $('#links').hidden = true;
+  $('#modes').hidden = true;
   $('#cookie-hint').hidden = true;
   updateDest();
   $('#folder-name').focus();
@@ -98,8 +142,8 @@ async function openSetup(b) {
 function closeSetup() {
   state.batch = null;
   $('#setup').hidden = true;
-  $('#drop').hidden = false;
-  $('#cookie-hint').hidden = false;
+  $('#modes').hidden = false;
+  setMode(state.mode);
 }
 
 function setMsg(text) {
@@ -360,6 +404,11 @@ function init() {
   window.addEventListener('dragover', (e) => e.preventDefault());
   window.addEventListener('drop', (e) => e.preventDefault()); // don't open a dropped file outside the box
 
+  $('#modes').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b) setMode(b.dataset.mode); });
+  $('#links').addEventListener('submit', importLinks);
+  $('#links-text').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('#links').requestSubmit(); }
+  });
   $('#setup').addEventListener('submit', startBatch);
   $('#setup-cancel').addEventListener('click', closeSetup);
   $('#loc-select').addEventListener('change', () => { syncLabel(); updateDest(); });
@@ -404,6 +453,7 @@ function init() {
     } catch (err) { toast(err.message); }
   });
 
+  setMode(state.mode);
   loadLocations();
   tick();
 }

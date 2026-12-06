@@ -47,6 +47,20 @@
         </div>
       </div>
 
+      <div id="modes" class="modes" role="tablist" aria-label="How to add reels">
+        <button class="mode on" role="tab" aria-selected="true" data-mode="file" type="button">Reels file</button>
+        <button class="mode" role="tab" aria-selected="false" data-mode="links" type="button">Paste links</button>
+      </div>
+
+      <form id="links" class="links" hidden>
+        <textarea id="links-text" rows="3" spellcheck="false" aria-label="Facebook reel links, one per line"
+          placeholder="https://www.facebook.com/reel/1865226777822947&#10;One link per line: reel, video, watch, share and fb.watch links work"></textarea>
+        <div class="links-foot">
+          <small class="muted">Paste one link or many. Next you choose where they're saved.</small>
+          <button id="links-go" class="btn primary" type="submit">Continue</button>
+        </div>
+      </form>
+
       <label id="drop" class="drop" tabindex="0">
         <input id="file" type="file" accept=".json,application/json" hidden>
         <svg class="ic big" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0l-4 4m4-4l4 4M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>

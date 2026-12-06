@@ -3,6 +3,7 @@
 import json
 import re
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
@@ -77,6 +78,34 @@ def import_facebook(file: UploadFile = File(...)):  # noqa: B008 (FastAPI's way 
     batch_id = store.create_batch(source["id"], Path(file.filename or "").name, parsed["collected_at"],
                                   parsed["reels"], facebook.PLATFORM)
     return store.batch(batch_id)
+
+
+class LinksRequest(BaseModel):
+    urls: list[str] = Field(min_length=1, max_length=500)
+
+
+@router.post("/facebook/links")
+def import_links(req: LinksRequest):
+    """Reels from pasted links (one or more). They go under "Pasted links", with their own remembered folder."""
+    reels, rejected, seen = [], [], set()
+    for link in (u.strip() for u in req.urls):
+        if not link:
+            continue
+        try:
+            mid = facebook.resolve_link(link)
+        except facebook.BadExport as e:
+            rejected.append({"link": link[:300], "why": str(e)})
+            continue
+        if mid not in seen:
+            seen.add(mid)
+            reels.append({"media_id": mid, "page_url": facebook.reel_url(mid), "views": None})
+    if not reels:
+        why = rejected[0]["why"] if rejected else "no links"
+        raise HTTPException(400, f"No Facebook video links to download ({why}).")
+    source = store.upsert_source(facebook.PLATFORM, "links", "Pasted links", "", "", folder_alias="Facebook links")
+    label = f"{len(reels)} pasted link{'s' if len(reels) != 1 else ''}"
+    batch_id = store.create_batch(source["id"], label, datetime.now(UTC).isoformat(), reels, facebook.PLATFORM)
+    return {**store.batch(batch_id), "rejected": rejected}
 
 
 # ---------- batches ----------

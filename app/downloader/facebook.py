@@ -6,6 +6,7 @@ No login is used. The export file may contain the browser's Facebook cookies: th
 import json
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -23,6 +24,8 @@ PAGE_HEADERS = {
     "Sec-Fetch-Dest": "document",
 }
 MEDIA_ID = re.compile(r"/(?:reel|videos)/(\d+)|[?&]v=(\d+)")
+FB_HOSTS = re.compile(r"^(?:[a-z0-9-]+\.)*(?:facebook\.com|fb\.com|fb\.watch)$", re.IGNORECASE)
+OG_URL = re.compile(r'<meta\s+property="og:url"\s+content="([^"]+)"')
 HD = (r'"browser_native_hd_url":"(.*?)"', r'"playable_url_quality_hd":"(.*?)"')
 SD = (r'"browser_native_sd_url":"(.*?)"', r'"playable_url":"(.*?)"')
 TIMEOUT = 45
@@ -39,6 +42,31 @@ class FetchError(RuntimeError):
 def media_id(href: str) -> str | None:
     m = MEDIA_ID.search(href or "")
     return (m.group(1) or m.group(2)) if m else None
+
+
+def resolve_link(link: str) -> str:
+    """The video id in a pasted Facebook link. Reel, video and watch links are read directly; share and fb.watch
+    links are opened to see where they lead. Raises BadExport if it isn't a Facebook video link."""
+    link = link.strip()
+    if not re.match(r"^https?://", link, re.IGNORECASE):
+        link = "https://" + link
+    host = urllib.parse.urlsplit(link).hostname or ""
+    if not FB_HOSTS.match(host):
+        raise BadExport("not a Facebook link")
+    mid = media_id(link)
+    if mid:
+        return mid
+    try:
+        with urllib.request.urlopen(urllib.request.Request(link, headers=PAGE_HEADERS), timeout=TIMEOUT) as r:
+            final = r.geturl()
+            html = r.read(2_000_000).decode("utf-8", "replace")
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise BadExport(f"couldn't open the link ({getattr(e, 'reason', e)})") from e
+    og = OG_URL.search(html)
+    mid = media_id(final) or (og and media_id(og.group(1).replace("&amp;", "&")))
+    if not mid:
+        raise BadExport("no video found at this link")
+    return mid
 
 
 def reel_url(mid: str) -> str:

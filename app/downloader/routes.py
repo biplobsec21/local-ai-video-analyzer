@@ -10,7 +10,8 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from .. import folders
-from . import facebook, store
+from . import platforms, store
+from .common import BadExport
 from .worker import DownloadWorker
 
 router = APIRouter(prefix="/api/download", tags=["download"])
@@ -60,23 +61,24 @@ def resume():
 
 # ---------- importing ----------
 
-@router.post("/facebook/import")
-def import_facebook(file: UploadFile = File(...)):  # noqa: B008 (FastAPI's way to declare an upload)
-    """Read a reels file from the Chrome extension. Nothing downloads until the batch is started."""
+@router.post("/import")
+def import_file(file: UploadFile = File(...)):  # noqa: B008 (FastAPI's way to declare an upload)
+    """Read a file from a Chrome extension (Facebook reels or TikTok videos). Nothing downloads until it's started."""
     raw = file.file.read(MAX_IMPORT_BYTES + 1)
     if len(raw) > MAX_IMPORT_BYTES:
-        raise HTTPException(413, "That file is too big for a reels list.")
+        raise HTTPException(413, "That file is too big for a video list.")
     try:
         data = json.loads(raw.decode("utf-8-sig"))
-        parsed = facebook.parse_export(data)
+        site = platforms.for_export(data)
+        parsed = site.parse_export(data)
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         raise HTTPException(400, "That file isn't valid JSON.") from e
-    except facebook.BadExport as e:
+    except BadExport as e:
         raise HTTPException(400, str(e)) from e
     src = parsed["source"]
     source = store.upsert_source(src["platform"], src["slug"], src["name"], src["url"], src["followers"])
     batch_id = store.create_batch(source["id"], Path(file.filename or "").name, parsed["collected_at"],
-                                  parsed["reels"], facebook.PLATFORM)
+                                  parsed["reels"], site.PLATFORM)
     return store.batch(batch_id)
 
 
@@ -84,27 +86,34 @@ class LinksRequest(BaseModel):
     urls: list[str] = Field(min_length=1, max_length=500)
 
 
-@router.post("/facebook/links")
+@router.post("/links")
 def import_links(req: LinksRequest):
-    """Reels from pasted links (one or more). They go under "Pasted links", with their own remembered folder."""
-    reels, rejected, seen = [], [], set()
-    for link in (u.strip() for u in req.urls):
-        if not link:
+    """Videos from pasted links (one or more, all from one site). They go under "Pasted <site> links", with their
+    own remembered folder."""
+    site, reels, rejected, seen = None, [], [], set()
+    for raw in (u.strip() for u in req.urls):
+        if not raw:
             continue
+        link = platforms.normalize(raw)
         try:
-            mid = facebook.resolve_link(link)
-        except facebook.BadExport as e:
-            rejected.append({"link": link[:300], "why": str(e)})
+            owner = platforms.for_link(link)
+            if site and owner is not site:
+                raise BadExport(f"a {owner.NAME} link: paste those on their own")
+            found = owner.resolve_link(link)
+        except BadExport as e:
+            rejected.append({"link": raw[:300], "why": str(e)})
             continue
-        if mid not in seen:
-            seen.add(mid)
-            reels.append({"media_id": mid, "page_url": facebook.reel_url(mid), "views": None})
+        site = owner
+        if found["media_id"] not in seen:
+            seen.add(found["media_id"])
+            reels.append({**found, "views": None})
     if not reels:
         why = rejected[0]["why"] if rejected else "no links"
-        raise HTTPException(400, f"No Facebook video links to download ({why}).")
-    source = store.upsert_source(facebook.PLATFORM, "links", "Pasted links", "", "", folder_alias="Facebook links")
+        raise HTTPException(400, f"No {platforms.NAMES} video links to download ({why}).")
+    source = store.upsert_source(site.PLATFORM, "links", f"Pasted {site.NAME} links", "", "",
+                                 folder_alias=f"{site.NAME} links")
     label = f"{len(reels)} pasted link{'s' if len(reels) != 1 else ''}"
-    batch_id = store.create_batch(source["id"], label, datetime.now(UTC).isoformat(), reels, facebook.PLATFORM)
+    batch_id = store.create_batch(source["id"], label, datetime.now(UTC).isoformat(), reels, site.PLATFORM)
     return {**store.batch(batch_id), "rejected": rejected}
 
 

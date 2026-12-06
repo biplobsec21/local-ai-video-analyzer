@@ -6,37 +6,17 @@ No login is used. The export file may contain the browser's Facebook cookies: th
 import json
 import re
 import urllib.error
-import urllib.parse
 import urllib.request
-from collections.abc import Callable
-from pathlib import Path
+
+from .common import PAGE_HEADERS, TIMEOUT, BadExport, FetchError
 
 PLATFORM = "facebook"
-USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
-)
-PAGE_HEADERS = {
-    "User-Agent": USER_AGENT,
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.9",
-    "Sec-Fetch-Mode": "navigate",
-    "Sec-Fetch-Site": "none",
-    "Sec-Fetch-Dest": "document",
-}
+NAME = "Facebook"
 MEDIA_ID = re.compile(r"/(?:reel|videos)/(\d+)|[?&]v=(\d+)")
 FB_HOSTS = re.compile(r"^(?:[a-z0-9-]+\.)*(?:facebook\.com|fb\.com|fb\.watch)$", re.IGNORECASE)
 OG_URL = re.compile(r'<meta\s+property="og:url"\s+content="([^"]+)"')
 HD = (r'"browser_native_hd_url":"(.*?)"', r'"playable_url_quality_hd":"(.*?)"')
 SD = (r'"browser_native_sd_url":"(.*?)"', r'"playable_url":"(.*?)"')
-TIMEOUT = 45
-
-
-class BadExport(ValueError):
-    """The file isn't an export we can read."""
-
-
-class FetchError(RuntimeError):
-    """The video couldn't be fetched; the message is shown to the user."""
 
 
 def media_id(href: str) -> str | None:
@@ -44,18 +24,20 @@ def media_id(href: str) -> str | None:
     return (m.group(1) or m.group(2)) if m else None
 
 
-def resolve_link(link: str) -> str:
-    """The video id in a pasted Facebook link. Reel, video and watch links are read directly; share and fb.watch
-    links are opened to see where they lead. Raises BadExport if it isn't a Facebook video link."""
-    link = link.strip()
-    if not re.match(r"^https?://", link, re.IGNORECASE):
-        link = "https://" + link
-    host = urllib.parse.urlsplit(link).hostname or ""
-    if not FB_HOSTS.match(host):
-        raise BadExport("not a Facebook link")
+def owns_host(host: str) -> bool:
+    return bool(FB_HOSTS.match(host))
+
+
+def looks_like_export(data: object) -> bool:
+    return isinstance(data, dict) and isinstance(data.get("reels"), list)
+
+
+def resolve_link(link: str) -> dict:
+    """{"media_id", "page_url"} for a pasted Facebook link (with https://). Reel, video and watch links are read
+    directly; share and fb.watch links are opened to see where they lead. Raises BadExport if there's no video."""
     mid = media_id(link)
     if mid:
-        return mid
+        return {"media_id": mid, "page_url": reel_url(mid)}
     try:
         with urllib.request.urlopen(urllib.request.Request(link, headers=PAGE_HEADERS), timeout=TIMEOUT) as r:
             final = r.geturl()
@@ -66,7 +48,7 @@ def resolve_link(link: str) -> str:
     mid = media_id(final) or (og and media_id(og.group(1).replace("&amp;", "&")))
     if not mid:
         raise BadExport("no video found at this link")
-    return mid
+    return {"media_id": mid, "page_url": reel_url(mid)}
 
 
 def reel_url(mid: str) -> str:
@@ -117,8 +99,8 @@ def _first(html: str, patterns: tuple[str, ...]) -> str | None:
     return None
 
 
-def video_info(mid: str) -> dict:
-    """The video file addresses for a public reel: {"hd", "sd", "duration_ms", "title"}."""
+def video_info(mid: str, page_url: str | None = None) -> dict:
+    """Where to download a public reel from: {"url", "quality", "duration_ms", "title", "headers"}. HD when there is."""
     req = urllib.request.Request(reel_url(mid), headers=PAGE_HEADERS)
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
@@ -137,33 +119,10 @@ def video_info(mid: str) -> dict:
     dur = re.search(r'"playable_duration_in_ms":(\d+)', html)
     title = re.search(r'<meta\s+name="description"\s+content="(.*?)"', html)
     return {
-        "hd": hd,
-        "sd": sd,
+        "url": hd or sd,
+        "quality": "HD" if hd else "SD",
+        "headers": None,
         "duration_ms": int(dur.group(1)) if dur else None,
         "title": title.group(1)[:500] if title else None,
     }
 
-
-def download(url: str, dest: Path, progress: Callable[[int, int | None], None] | None = None) -> int:
-    """Save the file at url to dest (via dest.part, so a cut-off download never looks finished). Returns its size."""
-    part = dest.with_name(dest.name + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    size = 0
-    try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r, open(part, "wb") as f:
-            total = int(r.headers.get("Content-Length") or 0) or None
-            while chunk := r.read(1 << 16):
-                f.write(chunk)
-                size += len(chunk)
-                if progress:
-                    progress(size, total)
-        if total and size < total:
-            raise FetchError(f"The download stopped early ({size} of {total} bytes)")
-        part.replace(dest)
-        return size
-    except urllib.error.HTTPError as e:
-        raise FetchError(f"The video server answered {e.code}") from e
-    except (urllib.error.URLError, TimeoutError) as e:
-        raise FetchError(f"The download failed: {getattr(e, 'reason', e)}") from e
-    finally:
-        part.unlink(missing_ok=True)

@@ -13,12 +13,13 @@
 .btn.danger-solid:hover { filter: brightness(1.08); background: var(--bad); }
 
 /* sources */
-.sources { display: flex; align-items: center; gap: 10px; }
+.sources { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .source {
   display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 99px; border: 1px solid var(--line);
   background: var(--panel); font-weight: 600; font-size: 13px; cursor: default;
 }
-.source.on { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
+.source.fb { color: #1877f2; }
+.source.tt { color: var(--ink); }
 .source .ic { width: 16px; height: 16px; }
 .more-sources { font-size: 12.5px; }
 
@@ -48,6 +49,8 @@
 .setup { display: grid; gap: 16px; }
 .src-line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .src-line b { display: block; font-size: 15px; }
+.avatar[data-site="facebook"] { background: color-mix(in srgb, #1877f2 14%, transparent); color: #1877f2; }
+.avatar[data-site="tiktok"] { background: var(--ink); color: var(--panel); }
 .avatar {
   display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: var(--accent-soft); color: var(--accent);
   font-weight: 700; font-size: 17px; flex: none;

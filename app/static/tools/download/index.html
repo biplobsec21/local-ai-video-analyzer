@@ -39,24 +39,27 @@
     <section class="dl-card">
       <div class="card-head">
         <h2>New download</h2>
-        <div class="sources" role="tablist" aria-label="Where from">
-          <button class="source on" role="tab" aria-selected="true">
+        <div class="sources" aria-label="Works with">
+          <span class="muted more-sources">Works with</span>
+          <span class="source fb">
             <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M10 9l5 3-5 3z"/></svg>Facebook reels
-          </button>
-          <span class="muted more-sources">More sources later</span>
+          </span>
+          <span class="source tt">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4v10.5a3.5 3.5 0 11-3.5-3.5M14 4c.5 2.5 2.2 4 5 4.2"/></svg>TikTok videos
+          </span>
         </div>
       </div>
 
-      <div id="modes" class="modes" role="tablist" aria-label="How to add reels">
-        <button class="mode on" role="tab" aria-selected="true" data-mode="file" type="button">Reels file</button>
+      <div id="modes" class="modes" role="tablist" aria-label="How to add videos">
+        <button class="mode on" role="tab" aria-selected="true" data-mode="file" type="button">Extension file</button>
         <button class="mode" role="tab" aria-selected="false" data-mode="links" type="button">Paste links</button>
       </div>
 
       <form id="links" class="links" hidden>
-        <textarea id="links-text" rows="3" spellcheck="false" aria-label="Facebook reel links, one per line"
-          placeholder="https://www.facebook.com/reel/1865226777822947&#10;One link per line: reel, video, watch, share and fb.watch links work"></textarea>
+        <textarea id="links-text" rows="3" spellcheck="false" aria-label="Facebook or TikTok video links, one per line"
+          placeholder="https://www.facebook.com/reel/1865226777822947&#10;https://www.tiktok.com/@account/video/7702114167951527190&#10;One link per line. Facebook reel, video, share and fb.watch links, and TikTok video and short (vt / vm) links work"></textarea>
         <div class="links-foot">
-          <small class="muted">Paste one link or many. Next you choose where they're saved.</small>
+          <small class="muted">Paste one link or many, from one site at a time. Next you choose where they're saved.</small>
           <button id="links-go" class="btn primary" type="submit">Continue</button>
         </div>
       </form>
@@ -64,11 +67,11 @@
       <label id="drop" class="drop" tabindex="0">
         <input id="file" type="file" accept=".json,application/json" hidden>
         <svg class="ic big" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0l-4 4m4-4l4 4M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>
-        <strong>Drop the reels file from the Chrome extension</strong>
+        <strong>Drop the file from the Facebook or TikTok Chrome extension</strong>
         <span class="muted">or click to choose it (.json)</span>
       </label>
-      <p id="cookie-hint" class="hint">The extension's file also holds your Facebook login cookies. They're ignored here and never saved.
-        Keep those files private.</p>
+      <p id="cookie-hint" class="hint">The Facebook extension's file also holds your Facebook login cookies. They're ignored here and
+        never saved. Keep those files private.</p>
 
       <!-- After a file is read: where to save -->
       <form id="setup" class="setup" hidden>
@@ -93,7 +96,7 @@
           </label>
           <label class="field">Folder name
             <input id="folder-name" type="text" maxlength="120" required>
-            <small class="muted">A folder with this name is made inside the location. It's remembered for this page.</small>
+            <small class="muted">A folder with this name is made inside the location. It's remembered for this page or account.</small>
           </label>
         </div>
 

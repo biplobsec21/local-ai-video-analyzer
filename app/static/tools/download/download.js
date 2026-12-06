@@ -1,4 +1,4 @@
-/* Download Any Content: import a reels file, pick where it goes, watch it download. */
+/* Download Any Content: import an extension file or paste links, pick where it goes, watch it download. */
 import { esc } from '../../shared/html.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -53,15 +53,18 @@ const plural = (n, w) => `${num(n)} ${w}${n === 1 ? '' : 's'}`;
 const mb = (b) => (b == null ? '' : b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(1)} MB`);
 const when = (t) => (t ? new Date(t * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
 const baseName = (p) => (p || '').split('/').filter(Boolean).pop() || p;
+const SITES = { facebook: { name: 'Facebook', unit: 'reel', who: 'Page' }, tiktok: { name: 'TikTok', unit: 'video', who: '@' } };
+const site = (b) => SITES[b.platform] || { name: b.platform || '', unit: 'video', who: '' };
+const vids = (b, n) => plural(n, site(b).unit);
 
 /* ---------- import ---------- */
 async function importFile(file) {
   if (!file) return;
-  if (!/\.json$/i.test(file.name)) { toast('Choose the .json file from the Chrome extension'); return; }
+  if (!/\.json$/i.test(file.name)) { toast('Choose the .json file from the Facebook or TikTok Chrome extension'); return; }
   const fd = new FormData();
   fd.append('file', file);
   try {
-    const b = await api('/facebook/import', { method: 'POST', body: fd });
+    const b = await api('/import', { method: 'POST', body: fd });
     await openSetup(b);
     loadHistory();
   } catch (err) {
@@ -87,12 +90,12 @@ function setMode(mode) {
 async function importLinks(e) {
   e.preventDefault();
   const urls = $('#links-text').value.split(/\s+/).map((u) => u.trim()).filter(Boolean);
-  if (!urls.length) { toast('Paste a Facebook reel link first'); return; }
+  if (!urls.length) { toast('Paste a Facebook or TikTok video link first'); return; }
   const btn = $('#links-go');
   btn.disabled = true;
-  btn.textContent = urls.some((u) => !/\/(reel|videos)\/\d|[?&]v=\d/.test(u)) ? 'Opening links…' : 'Continue';
+  btn.textContent = urls.some((u) => !/\/(reel|videos|video|v)\/\d|[?&]v=\d/.test(u)) ? 'Opening links…' : 'Continue';
   try {
-    const b = await send('/facebook/links', 'POST', { urls });
+    const b = await send('/links', 'POST', { urls });
     if (b.rejected && b.rejected.length) {
       toast(`${plural(b.rejected.length, 'link')} left out: ${b.rejected[0].why}`);
     }
@@ -112,15 +115,17 @@ async function openSetup(b) {
   state.pickedPath = '';
   await loadLocations();
   const name = b.source_name || b.slug;
+  const s = site(b);
   $('#src-avatar').textContent = (name || '?').trim().charAt(0).toUpperCase();
+  $('#src-avatar').dataset.site = b.platform || '';
   $('#src-name').textContent = name;
   $('#src-meta').textContent = b.slug === 'links'
-    ? b.file_name
-    : [b.followers, `Page ${b.slug}`, b.file_name].filter(Boolean).join(' · ');
+    ? [s.name, b.file_name].join(' · ')
+    : [s.name, b.followers, s.who === '@' ? `@${b.slug}` : `${s.who} ${b.slug}`, b.file_name].filter(Boolean).join(' · ');
   const c = b.counts;
   const saved = b.already_saved || 0;
   const fresh = c.total - saved;
-  $('#src-counts').innerHTML = `<span class="count">${plural(c.total, 'reel')}</span>`
+  $('#src-counts').innerHTML = `<span class="count">${vids(b, c.total)}</span>`
     + (saved ? `<span class="count ok">${num(saved)} already saved</span>` : '')
     + `<span class="count new">${num(fresh)} to download</span>`;
   $('#folder-name').value = b.folder_alias || b.slug;
@@ -128,7 +133,7 @@ async function openSetup(b) {
   const recent = state.locations.find((l) => l.available) || state.locations[0];
   const remembered = b.source_location || (recent && recent.path) || '';
   fillLocations(remembered);
-  $('#setup-start').textContent = fresh ? `Download ${plural(fresh, 'reel')}` : 'Mark as saved';
+  $('#setup-start').textContent = fresh ? `Download ${vids(b, fresh)}` : 'Mark as saved';
   setMsg('');
   $('#setup').hidden = false;
   $('#drop').hidden = true;
@@ -187,7 +192,7 @@ async function startBatch(e) {
     const r = await send(`/batches/${state.batch.id}/start`, 'POST', {
       location, folder_name: folderName, location_label: $('#loc-label').value.trim(),
     });
-    toast(r.queued ? `${plural(r.queued, 'reel')} added to the queue${r.skipped ? ` · ${num(r.skipped)} already saved` : ''}`
+    toast(r.queued ? `${vids(state.batch, r.queued)} added to the queue${r.skipped ? ` · ${num(r.skipped)} already saved` : ''}`
       : `Nothing new to download · ${num(r.skipped)} already saved`);
     state.open.add(state.batch.id);
     closeSetup();
@@ -299,7 +304,7 @@ function batchHTML(b) {
       <button class="batch-toggle" data-act="toggle" aria-expanded="${open}" aria-label="Show the videos">▸</button>
       <div class="batch-info">
         <div class="batch-title"><b>${esc(title)}</b><span class="state ${st.cls}">${esc(st.text)}</span></div>
-        <small class="muted">${esc(b.source_name || '')}${b.source_name ? ' · ' : ''}${plural(c.total, 'reel')} · ${esc(when(b.created_at))}</small>
+        <small class="muted">${esc([site(b).name, b.source_name].filter(Boolean).join(' · '))} · ${vids(b, c.total)} · ${esc(when(b.created_at))}</small>
         ${b.folder ? `<code class="batch-path" title="${esc(b.folder)}">${esc(b.folder)}</code>` : ''}
       </div>
       <div class="batch-acts">${acts}</div>
@@ -313,7 +318,9 @@ function batchHTML(b) {
 function itemsHTML(batchId) {
   const items = state.items[batchId];
   if (!items) return '<p class="muted">Loading…</p>';
-  return `<table><thead><tr><th>Reel</th><th>Views</th><th>Status</th><th>Size</th><th></th></tr></thead><tbody>
+  const b = state.batches.find((x) => x.id === batchId) || {};
+  const unit = site(b).unit;
+  return `<table><thead><tr><th>${unit[0].toUpperCase()}${unit.slice(1)}</th><th>Views</th><th>Status</th><th>Size</th><th></th></tr></thead><tbody>
     ${items.map((it) => `<tr class="${it.status}">
       <td><a href="${esc(it.page_url)}" target="_blank" rel="noopener noreferrer">${esc(it.media_id)}</a></td>
       <td>${esc(it.views || '')}</td>
@@ -339,7 +346,7 @@ async function loadHistory() {
   $('#hist-sub').textContent = state.batches.length ? plural(state.batches.length, 'list') : '';
   box.innerHTML = state.batches.length
     ? state.batches.map(batchHTML).join('')
-    : '<p class="muted empty">Nothing downloaded yet. Drop a reels file above to start.</p>';
+    : '<p class="muted empty">Nothing downloaded yet. Drop an extension file or paste links above to start.</p>';
 }
 
 async function onBatchAction(btn) {

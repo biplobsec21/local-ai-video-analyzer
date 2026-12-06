@@ -5,7 +5,8 @@ import threading
 import time
 from pathlib import Path
 
-from . import facebook, store
+from . import platforms, store
+from .common import FetchError, download
 
 log = logging.getLogger(__name__)
 GAP_SECONDS = 1.5  # between videos, to go easy on the site
@@ -71,20 +72,24 @@ class DownloadWorker:
             store.finish_item(item["id"], "skipped", file_path=str(dest), file_size=dest.stat().st_size,
                               note="Already in the folder")
             return
+        existing = store.saved_elsewhere(item["platform"], item["media_id"])
+        if existing:
+            store.finish_item(item["id"], "skipped", file_path=existing, note="Saved before")
+            return
 
         self.current = {"item_id": item["id"], "batch_id": item["batch_id"], "media_id": item["media_id"],
                         "stage": "Finding the video", "bytes": 0, "total": None, "started": time.time()}
         try:
-            info = facebook.video_info(item["media_id"])
-            url, quality = (info["hd"], "HD") if info["hd"] else (info["sd"], "SD")
+            info = platforms.get(item["platform"]).video_info(item["media_id"], item["page_url"])
+            quality = info["quality"]
             self.current["stage"] = f"Downloading ({quality})"
 
             def progress(done: int, total: int | None) -> None:
                 if self.current:
                     self.current["bytes"], self.current["total"] = done, total
 
-            size = facebook.download(url, dest, progress)
-        except facebook.FetchError as e:
+            size = download(info["url"], dest, progress, info["headers"])
+        except FetchError as e:
             store.finish_item(item["id"], "failed", error=str(e))
             return
         except OSError as e:

@@ -254,6 +254,12 @@ def claim_next() -> dict | None:
         return dict(row)
 
 
+def saved_elsewhere(platform: str, media_id: str) -> str | None:
+    """A saved copy of this video that still exists (for a video queued in two lists at once)."""
+    with connect() as c:
+        return saved_copy(c, platform, media_id)
+
+
 def requeue(item_id: int) -> None:
     with connect() as c:
         c.execute("UPDATE items SET status='queued' WHERE id=? AND status='downloading'", (item_id,))

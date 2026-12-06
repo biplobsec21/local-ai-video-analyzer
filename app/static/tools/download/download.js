@@ -1,20 +1,63 @@
-/* Download Any Content: import an extension file or paste links, pick where it goes, watch it download. */
+/* Download Any Content: paste links or drop an extension file, pick where and what to save, watch it download,
+   and look through every list and post. */
 import { esc } from '../../shared/html.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const API = '/api/download';
 
 const state = {
-  mode: localStorage.getItem('dlMode') === 'links' ? 'links' : 'file', // reels file or pasted links
-  batch: null, // the imported batch being set up
+  batch: null, // the imported list being set up
   locations: [],
-  pickedPath: '', // a folder chosen with "Choose folder…" that isn't saved yet
+  pickedPath: '', // a folder chosen with "Choose…" that isn't saved yet
   batches: [],
-  open: new Set(), // batch ids whose videos are shown
-  items: {}, // batch id -> videos
+  summary: null,
+  open: new Set(), // list ids shown open
+  items: {}, // list id -> posts
+  show: {}, // list id -> status filter ('all', 'done', 'failed', 'waiting')
+  view: localStorage.getItem('dlView') === 'list' ? 'list' : 'grid',
+  q: '',
+  site: 'all',
   status: null,
+  rendered: '', // what the lists were last drawn from, to skip drawing the same thing again
 };
 
+/* ---------- icons ---------- */
+const svg = (d, cls = 'ic') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+const GLYPH = {
+  facebook: '<path d="M14.5 21v-7.5h2.6l.4-3.2h-3V8.4c0-.9.3-1.5 1.6-1.5h1.6V4.1A21 21 0 0015.4 4c-2.3 0-3.9 1.4-3.9 4v2.3H9v3.2h2.5V21"/>',
+  instagram: '<rect x="4" y="4" width="16" height="16" rx="5"/><circle cx="12" cy="12" r="3.6"/><circle cx="16.6" cy="7.4" r=".6"/>',
+  tiktok: '<path d="M14 4v10.5a3.5 3.5 0 11-3.5-3.5M14 4c.5 2.5 2.2 4 5 4.2"/>',
+  youtube: '<rect x="3" y="6" width="18" height="12" rx="4"/><path d="M10.5 9.5l4 2.5-4 2.5z"/>',
+  pinterest: '<circle cx="12" cy="12" r="8.5"/><path d="M11 20l1.6-7.2M10.4 13.6c.6 1 1.4 1.4 2.4 1.4 2 0 3.2-1.9 3.2-4.1 0-2.3-1.8-3.9-4-3.9-2.6 0-4.1 1.8-4.1 3.8 0 .9.4 1.8 1 2.1"/>',
+};
+const I = {
+  video: '<rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 10l5-3v10l-5-3"/>',
+  audio: '<path d="M9 18V6l11-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
+  thumbnail: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
+  heart: '<path d="M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0112 7.4 4.3 4.3 0 0119.5 10c0 5.4-7.5 10-7.5 10z"/>',
+  folder: '<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/>',
+  refresh: '<path d="M20 11a8 8 0 00-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0014.6 4.5L20 16m0 4v-4h-4"/>',
+  fill: '<path d="M12 5v14M5 12h14"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  trash: '<path d="M4 7h16M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2M6 7l1 12a2 2 0 002 2h6a2 2 0 002-2l1-12"/>',
+  more: '<circle cx="5.5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18.5" cy="12" r="1.2"/>',
+  chev: '<path d="M9 6l6 6-6 6"/>',
+  grid: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+  list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+  play: '<path d="M8 5.5v13l10-6.5z"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  link: '<path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/>',
+  download: '<path d="M12 4v12m0 0l-4-4m4 4l4-4M4 18v1a1 1 0 001 1h14a1 1 0 001-1v-1"/>',
+  verified: '<path d="M12 3l2.2 1.6 2.7-.1.8 2.6 2.2 1.6-.9 2.6.9 2.6-2.2 1.6-.8 2.6-2.7-.1L12 21l-2.2-1.6-2.7.1-.8-2.6-2.2-1.6.9-2.6-.9-2.6 2.2-1.6.8-2.6 2.7.1z"/><path d="M8.8 12.2l2.2 2.2 4.2-4.4"/>',
+};
+const icon = (name) => svg(I[name] || '');
+const glyph = (site) => svg(GLYPH[site] || I.download);
+
+/* ---------- small helpers ---------- */
 async function api(path, opts = {}) {
   const res = await fetch(API + path, opts);
   let data = null;
@@ -26,12 +69,13 @@ const send = (path, method, body) => api(path, {
   method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
 });
 
-function toast(text) {
+function toast(text, bad = false) {
   const t = $('#toast');
   t.textContent = text;
+  t.classList.toggle('bad', bad);
   t.classList.add('show');
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => t.classList.remove('show'), 3500);
+  toast.timer = setTimeout(() => t.classList.remove('show'), bad ? 6000 : 3500);
 }
 
 function confirmBox(title, text, yes) {
@@ -50,106 +94,135 @@ function confirmBox(title, text, yes) {
 
 const num = (n) => Number(n || 0).toLocaleString();
 const plural = (n, w) => `${num(n)} ${w}${n === 1 ? '' : 's'}`;
-const mb = (b) => (b == null ? '' : b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(1)} MB`);
+const compact = (n) => (n == null ? '' : Intl.NumberFormat([], { notation: 'compact', maximumFractionDigits: 1 }).format(n));
+const bytes = (b) => {
+  if (!b) return '';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.min(u.length - 1, Math.floor(Math.log10(b) / 3));
+  return `${(b / 1000 ** i).toFixed(i >= 3 ? 2 : i ? 1 : 0)} ${u[i]}`;
+};
 const when = (t) => (t ? new Date(t * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
-const baseName = (p) => (p || '').split('/').filter(Boolean).pop() || p;
+const day = (t) => (t ? new Date(t * 1000).toLocaleDateString([], { dateStyle: 'medium' }) : '');
+const ago = (t) => {
+  if (!t) return '';
+  const s = Date.now() / 1000 - t;
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  if (s < 86400 * 7) return `${Math.floor(s / 86400)} d ago`;
+  return day(t);
+};
+const secs = (ms) => (ms ? `${Math.floor(ms / 60000)}:${String(Math.round((ms % 60000) / 1000) % 60).padStart(2, '0')}` : '');
 const SITES = {
-  facebook: { name: 'Facebook', unit: 'reel', who: 'Page' },
-  instagram: { name: 'Instagram', unit: 'reel', who: '@' },
-  tiktok: { name: 'TikTok', unit: 'video', who: '@' },
-  youtube: { name: 'YouTube', unit: 'video', who: '' },
-  pinterest: { name: 'Pinterest', unit: 'pin', who: '' },
+  facebook: { name: 'Facebook', unit: 'reel', who: 'Page', host: /(^|\.)(facebook\.com|fb\.com|fb\.watch)$/i },
+  instagram: { name: 'Instagram', unit: 'reel', who: '@', host: /(^|\.)(instagram\.com|instagr\.am)$/i },
+  tiktok: { name: 'TikTok', unit: 'video', who: '@', host: /(^|\.)tiktok\.com$/i },
+  youtube: { name: 'YouTube', unit: 'video', who: '', host: /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be)$/i },
+  pinterest: { name: 'Pinterest', unit: 'pin', who: '', host: /(^|\.)(pinterest\.[a-z]{2,3}(\.[a-z]{2})?|pin\.it)$/i },
 };
 const site = (b) => SITES[b.platform] || { name: b.platform || '', unit: 'video', who: '' };
-const compact = (n) => (n == null ? '' : Intl.NumberFormat([], { notation: 'compact', maximumFractionDigits: 1 }).format(n));
-const day = (t) => (t ? new Date(t * 1000).toLocaleDateString([], { dateStyle: 'medium' }) : '');
-const secs = (ms) => (ms ? `${Math.floor(ms / 60000)}:${String(Math.round((ms % 60000) / 1000)).padStart(2, '0')}` : '');
+const vids = (b, n) => plural(n, site(b).unit);
+const avatar = (platform, cls = 'avatar') => `<span class="${cls}" data-site="${esc(platform || '')}" aria-hidden="true">${glyph(platform)}</span>`;
 const FILE_LABEL = { video: 'Video', image: 'Image', audio: 'Sound', thumbnail: 'Thumbnail' };
+const STATUS_LABEL = {
+  new: 'Not started', queued: 'Waiting', downloading: 'Downloading', done: 'Saved', skipped: 'Already saved',
+  failed: 'Failed', cancelled: 'Stopped',
+};
+const fileUrl = (id) => `${API}/files/${id}`;
+const copy = async (text, what) => {
+  try { await navigator.clipboard.writeText(text); toast(`${what} copied`); } catch { toast('Couldn’t copy', true); }
+};
 
-// what to save, remembered between lists
+/* ---------- what to save, remembered between lists ---------- */
 function wantPrefs() {
   try { return { video: true, audio: false, thumbnail: true, ...JSON.parse(localStorage.getItem('dlWant') || '{}') }; } catch { return { video: true, audio: false, thumbnail: true }; }
 }
-function readWant() {
-  return { video: $('#want-video').checked, audio: $('#want-audio').checked, thumbnail: $('#want-thumbnail').checked };
-}
+const readWant = () => ({ video: $('#want-video').checked, audio: $('#want-audio').checked, thumbnail: $('#want-thumbnail').checked });
 function savesText(b) {
   const parts = [b.want_video !== 0 && 'video', b.want_audio && 'sound', b.want_thumbnail !== 0 && 'thumbnail'].filter(Boolean);
   return parts.length ? `Saves ${parts.join(', ')}` : 'Details only';
 }
-const vids = (b, n) => plural(n, site(b).unit);
 
-/* ---------- import ---------- */
+/* ---------- paste links: tell the site as you type ---------- */
+function readLinks() {
+  const words = $('#links-text').value.split(/\s+/).map((u) => u.trim()).filter(Boolean);
+  const found = {};
+  let unknown = 0;
+  for (const w of words) {
+    let host = '';
+    try { host = new URL(/^https?:\/\//i.test(w) ? w : `https://${w}`).hostname; } catch { /* not a link */ }
+    const key = Object.keys(SITES).find((k) => SITES[k].host.test(host));
+    if (key) found[key] = (found[key] || 0) + 1; else unknown += 1;
+  }
+  return { words, found, unknown };
+}
+
+function showDetected() {
+  const ta = $('#links-text');
+  if (!CSS.supports('field-sizing', 'content')) { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 260)}px`; }
+  const { found, unknown } = readLinks();
+  const keys = Object.keys(found);
+  $$('.sites .site-dot').forEach((d) => d.classList.toggle('hit', keys.includes(d.dataset.site)));
+  const chips = keys.map((k) => `<span class="chip" data-site="${k}"><span class="dot"></span>${esc(plural(found[k], `${SITES[k].name} link`))}</span>`);
+  if (keys.length > 1) chips.push(`<span class="chip warn">One site at a time: only the ${esc(SITES[keys[0]].name)} links go in this list</span>`);
+  if (unknown) chips.push(`<span class="chip warn">${esc(plural(unknown, 'line'))} not recognised</span>`);
+  $('#detected').innerHTML = chips.join('');
+  $('#links-go').disabled = !keys.length;
+}
+
+async function importLinks(e) {
+  e.preventDefault();
+  const { words, found } = readLinks();
+  if (!Object.keys(found).length) { toast('Paste a Facebook, Instagram, TikTok, YouTube or Pinterest link first'); return; }
+  const btn = $('#links-go');
+  btn.disabled = true;
+  btn.textContent = 'Reading links…';
+  try {
+    const b = await send('/links', 'POST', { urls: words });
+    if (b.rejected && b.rejected.length) toast(`${plural(b.rejected.length, 'link')} left out: ${b.rejected[0].why}`);
+    $('#links-text').value = '';
+    showDetected();
+    await openSetup(b);
+    refresh();
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.textContent = 'Continue';
+    showDetected();
+  }
+}
+
+/* ---------- extension file ---------- */
 async function importFile(file) {
   if (!file) return;
-  if (!/\.json$/i.test(file.name)) { toast('Choose the .json file from the Facebook, Instagram, TikTok or Pinterest Chrome extension'); return; }
+  if (!/\.json$/i.test(file.name)) { toast('Choose the .json file from the Facebook, Instagram, TikTok or Pinterest Chrome extension', true); return; }
   const fd = new FormData();
   fd.append('file', file);
   try {
     const b = await api('/import', { method: 'POST', body: fd });
     await openSetup(b);
-    loadHistory();
+    refresh();
   } catch (err) {
-    toast(err.message);
+    toast(err.message, true);
   }
 }
 
-function setMode(mode) {
-  state.mode = mode;
-  localStorage.setItem('dlMode', mode);
-  document.querySelectorAll('#modes .mode').forEach((b) => {
-    const on = b.dataset.mode === mode;
-    b.classList.toggle('on', on);
-    b.setAttribute('aria-selected', String(on));
-  });
-  if (state.batch) return; // the setup form stays until it's done or cancelled
-  $('#drop').hidden = mode !== 'file';
-  $('#cookie-hint').hidden = mode !== 'file';
-  $('#links').hidden = mode !== 'links';
-  if (mode === 'links') $('#links-text').focus();
-}
-
-async function importLinks(e) {
-  e.preventDefault();
-  const urls = $('#links-text').value.split(/\s+/).map((u) => u.trim()).filter(Boolean);
-  if (!urls.length) { toast('Paste a Facebook, Instagram, TikTok, YouTube or Pinterest link first'); return; }
-  const btn = $('#links-go');
-  btn.disabled = true;
-  btn.textContent = urls.some((u) => !/\/(reel|videos|video|v)\/\d|[?&]v=\d|instagram\.com\/(?:[\w.]+\/)?(reels?|p|tv)\/[\w-]|youtube\.com\/(watch|shorts)|youtu\.be\/|\/pin\/[^/]*\d/.test(u) || /\/share\//.test(u)) ? 'Opening links…' : 'Continue';
-  try {
-    const b = await send('/links', 'POST', { urls });
-    if (b.rejected && b.rejected.length) {
-      toast(`${plural(b.rejected.length, 'link')} left out: ${b.rejected[0].why}`);
-    }
-    $('#links-text').value = '';
-    await openSetup(b);
-    loadHistory();
-  } catch (err) {
-    toast(err.message);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = 'Continue';
-  }
-}
-
+/* ---------- setup: where and what ---------- */
 async function openSetup(b) {
   state.batch = b;
   state.pickedPath = '';
   await loadLocations();
   const name = b.source_name || b.slug;
   const s = site(b);
-  $('#src-avatar').textContent = (name || '?').trim().charAt(0).toUpperCase();
-  $('#src-avatar').dataset.site = b.platform || '';
+  $('#src-avatar').outerHTML = avatar(b.platform).replace('<span class="avatar"', '<span id="src-avatar" class="avatar"');
   $('#src-name').textContent = name;
   $('#src-meta').textContent = b.slug === 'links'
     ? [s.name, b.file_name].join(' · ')
-    : [s.name, b.followers, s.who === '@' ? `@${b.slug}` : `${s.who} ${b.slug}`, b.file_name].filter(Boolean).join(' · ');
+    : [s.name, b.followers, s.who === '@' ? `@${b.slug}` : s.who ? `${s.who} ${b.slug}` : '', b.file_name].filter(Boolean).join(' · ');
   const c = b.counts;
   const saved = b.already_saved || 0;
-  const fresh = c.total - saved;
-  $('#src-counts').innerHTML = `<span class="count">${vids(b, c.total)}</span>`
-    + (saved ? `<span class="count ok">${num(saved)} already saved</span>` : '')
-    + `<span class="count new">${num(fresh)} to download</span>`;
+  $('#src-counts').innerHTML = `<span class="count">${esc(vids(b, c.total))}</span>`
+    + (saved ? `<span class="count ok">${num(saved)} saved before</span>` : '');
   $('#folder-name').value = b.folder_alias || b.slug;
   const want = wantPrefs();
   $('#want-video').checked = want.video;
@@ -157,33 +230,19 @@ async function openSetup(b) {
   $('#want-thumbnail').checked = want.thumbnail;
   // last location used for this page, else the most recent one that is connected
   const recent = state.locations.find((l) => l.available) || state.locations[0];
-  const remembered = b.source_location || (recent && recent.path) || '';
-  fillLocations(remembered);
-  setStartLabel();
+  fillLocations(b.source_location || (recent && recent.path) || '');
   setMsg('');
+  $('#add').hidden = true;
   $('#setup').hidden = false;
-  $('#drop').hidden = true;
-  $('#links').hidden = true;
-  $('#modes').hidden = true;
-  $('#cookie-hint').hidden = true;
-  updateDest();
-  $('#folder-name').focus();
-}
-
-function setStartLabel() {
-  const b = state.batch;
-  if (!b) return;
-  const want = readWant();
-  const fresh = b.counts.total - (b.already_saved || 0);
-  $('#setup-start').textContent = want.audio || want.thumbnail || !want.video ? `Save ${vids(b, b.counts.total)}`
-    : fresh ? `Download ${vids(b, fresh)}` : 'Mark as saved';
+  updateSetup();
+  $('#composer').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  $('#folder-name').focus({ preventScroll: true });
 }
 
 function closeSetup() {
   state.batch = null;
   $('#setup').hidden = true;
-  $('#modes').hidden = false;
-  setMode(state.mode);
+  $('#add').hidden = false;
 }
 
 function setMsg(text) {
@@ -209,12 +268,22 @@ function syncLabel() {
   $('#loc-label').value = loc ? loc.label || '' : '';
 }
 
-function updateDest() {
-  const loc = $('#loc-select').value;
+function updateSetup() {
+  const b = state.batch;
+  if (!b) return;
+  const loc = $('#loc-select').value.replace(/\/$/, '');
   const name = $('#folder-name').value.trim();
   const want = readWant();
   const sub = [want.audio && 'audio/', want.thumbnail && 'thumbnails/'].filter(Boolean);
-  $('#dest-path').textContent = loc && name ? `${loc.replace(/\/$/, '')}/${name}${sub.length ? `  (+ ${sub.join(', ')})` : ''}` : '—';
+  $('#dest-path').innerHTML = loc && name
+    ? `${esc(loc)}/<b>${esc(name)}</b>${sub.length ? `<br><span class="muted">+ ${esc(sub.join('  '))}</span>` : ''}`
+    : '—';
+  const fresh = b.counts.total - (b.already_saved || 0);
+  const parts = [want.video && 'video', want.audio && 'sound', want.thumbnail && 'thumbnail'].filter(Boolean);
+  $('#setup-start').textContent = want.audio || want.thumbnail || !want.video ? `Save ${vids(b, b.counts.total)}`
+    : fresh ? `Download ${vids(b, fresh)}` : 'Mark as saved';
+  $('#setup-start').disabled = !parts.length;
+  $('#setup-sum').textContent = parts.length ? `${parts.join(', ').replace(/^./, (c) => c.toUpperCase())}${name ? ` → ${name}` : ''}` : 'Choose at least one: video, sound or thumbnail';
 }
 
 async function startBatch(e) {
@@ -236,7 +305,7 @@ async function startBatch(e) {
     toast(r.queued ? `${vids(state.batch, r.queued)} added to the queue` : 'Nothing new to save');
     state.open.add(state.batch.id);
     closeSetup();
-    await Promise.all([loadHistory(), loadLocations(), poll()]);
+    await Promise.all([refresh(), loadLocations(), poll()]);
   } catch (err) {
     setMsg(err.message);
   } finally {
@@ -260,14 +329,13 @@ async function browse(path) {
           <span class="pk-ic" aria-hidden="true">${x.kind === 'drive' ? '⛁' : x.kind === 'home' ? '⌂' : '▸'}</span>${esc(x.name)}</button>`).join('')
       : '<p class="muted pk-empty">No folders in here. Choose this folder, and the download folder will be made inside it.</p>';
   } catch (err) {
-    toast(err.message);
+    toast(err.message, true);
   }
 }
 
 function openPicker() {
-  const start = $('#loc-select').value;
   $('#picker').showModal();
-  browse(start || '');
+  browse($('#loc-select').value || '');
 }
 
 /* ---------- now downloading ---------- */
@@ -279,36 +347,45 @@ async function poll() {
   }
   const s = state.status;
   const box = $('#now');
-  const busy = s.queued + s.downloading > 0;
-  box.hidden = !busy && !s.paused;
+  box.hidden = !(s.queued + s.downloading > 0) && !s.paused;
   if (box.hidden) return;
   const cur = s.current;
+  box.classList.toggle('paused', s.paused);
   $('#now-spin').hidden = s.paused || !cur;
   if (s.paused) {
     $('#now-title').textContent = 'Paused';
-    $('#now-sub').textContent = s.pause_reason || `${plural(s.queued, 'video')} waiting`;
+    $('#now-sub').textContent = s.pause_reason || `${plural(s.queued, 'post')} waiting`;
   } else if (cur) {
-    $('#now-title').textContent = `${cur.stage}: [${cur.media_id}]`;
-    const size = cur.total ? `${mb(cur.bytes)} of ${mb(cur.total)}` : cur.bytes ? mb(cur.bytes) : '';
+    $('#now-title').textContent = `${cur.stage} · ${cur.media_id}`;
+    const size = cur.total ? `${bytes(cur.bytes)} of ${bytes(cur.total)}` : cur.bytes ? bytes(cur.bytes) : '';
     $('#now-sub').textContent = [size, s.queued ? `${num(s.queued)} more waiting` : 'Last one'].filter(Boolean).join(' · ');
   } else {
-    $('#now-title').textContent = 'Starting the next video…';
-    $('#now-sub').textContent = `${plural(s.queued, 'video')} waiting`;
+    $('#now-title').textContent = 'Starting the next one…';
+    $('#now-sub').textContent = `${plural(s.queued, 'post')} waiting`;
   }
-  const pct = cur && cur.total ? Math.round((cur.bytes / cur.total) * 100) : 0;
-  $('#now-bar').style.width = `${pct}%`;
-  $('#now-bar').parentElement.hidden = s.paused || !cur;
+  const bar = $('#now-bar').parentElement;
+  bar.classList.toggle('unknown', !!cur && !cur.total && !s.paused);
+  $('#now-bar').style.width = cur && cur.total ? `${Math.round((cur.bytes / cur.total) * 100)}%` : '0%';
   const t = $('#now-toggle');
   t.textContent = s.paused ? 'Resume' : 'Pause';
   t.dataset.act = s.paused ? 'resume' : 'pause';
 }
 
-/* ---------- history ---------- */
-const STATUS_LABEL = {
-  new: 'Not started', queued: 'Waiting', downloading: 'Downloading', done: 'Saved', skipped: 'Already saved',
-  failed: 'Failed', cancelled: 'Stopped',
-};
+/* ---------- totals ---------- */
+function renderStats() {
+  const s = state.summary;
+  if (!s || !s.posts) { $('#stats').innerHTML = ''; return; }
+  const f = s.files || {};
+  const tiles = [
+    ['Posts saved', num(s.posts)],
+    ['Videos', num((f.video || {}).count || 0)],
+    ['Sounds', num((f.audio || {}).count || 0)],
+    ['On disk', bytes(s.bytes)],
+  ];
+  $('#stats').innerHTML = tiles.map(([k, v]) => `<div class="stat"><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('');
+}
 
+/* ---------- lists ---------- */
 function batchState(b) {
   const c = b.counts;
   if (!b.started_at) return { text: 'Not started', cls: 'idle' };
@@ -318,119 +395,213 @@ function batchState(b) {
   return { text: 'Finished', cls: 'ok' };
 }
 
+function segbar(c) {
+  const parts = [['s-done', c.done], ['s-skip', c.skipped], ['s-fail', c.failed], ['s-wait', c.queued + c.downloading]]
+    .filter(([, n]) => n > 0).map(([cls, n]) => `<i class="${cls}" style="flex-grow:${n}"></i>`);
+  const rest = c.total - c.done - c.skipped - c.failed - c.queued - c.downloading;
+  if (rest > 0) parts.push(`<i style="flex-grow:${rest}"></i>`);
+  return `<div class="segbar">${parts.join('')}</div>`;
+}
+
 function batchHTML(b) {
   const c = b.counts;
   const st = batchState(b);
-  const finished = c.done + c.skipped;
-  const pct = c.total ? Math.round((finished / c.total) * 100) : 0;
-  const title = b.folder_alias || b.source_name || b.slug;
   const open = state.open.has(b.id);
-  const chips = [
-    c.done && `<span class="count ok">${num(c.done)} saved</span>`,
-    c.skipped && `<span class="count">${num(c.skipped)} already saved</span>`,
-    (c.queued + c.downloading) && `<span class="count new">${num(c.queued + c.downloading)} waiting</span>`,
-    c.failed && `<span class="count bad">${num(c.failed)} failed</span>`,
-    c.cancelled && `<span class="count">${num(c.cancelled)} stopped</span>`,
-  ].filter(Boolean).join('');
-  const acts = [
-    !b.started_at && `<button class="btn small primary" data-act="setup">Choose folder & start</button>`,
-    b.folder && `<button class="btn small" data-act="reveal">Show in Finder</button>`,
-    c.failed && `<button class="btn small" data-act="retry">Retry failed</button>`,
-    b.started_at && !(c.queued + c.downloading) && `<button class="btn small" data-act="fill" title="Read the details again and save sound or thumbnails">Fill in</button>`,
-    c.queued && `<button class="btn small" data-act="cancel">Stop</button>`,
-    `<button class="btn small ghost" data-act="delete" title="Remove from this list (files stay)">Remove</button>`,
-  ].filter(Boolean).join('');
+  const title = b.folder_alias || b.source_name || b.slug;
+  const finished = c.done + c.skipped;
+  const progress = b.started_at
+    ? `${num(finished)} of ${num(c.total)} saved${b.bytes ? ` · ${bytes(b.bytes)}` : ''}`
+    : `${vids(b, c.total)} ready`;
+  const meta = [site(b).name, b.source_name !== title && b.source_name, b.started_at ? savesText(b) : vids(b, c.total), ago(b.created_at)].filter(Boolean).join(' · ');
+  const extra = Math.max(0, c.total - (b.previews || []).length);
+  const strip = (b.previews || []).slice(0, 4).map((id) => `<img src="${fileUrl(id)}" alt="" loading="lazy">`).join('')
+    + ((b.previews || []).length >= 4 && extra ? `<span class="more">+${compact(extra)}</span>` : '');
+  let main = '';
+  if (!b.started_at) main = '<button class="btn small primary" data-act="setup">Choose folder & start</button>';
+  else if (c.queued) main = '<button class="btn small" data-act="cancel">Stop</button>';
+  else if (c.failed) main = `<button class="btn small" data-act="retry">${svg(I.refresh)}Retry failed</button>`;
   return `<article class="batch${open ? ' open' : ''}" data-id="${b.id}">
-    <div class="batch-main">
-      <button class="batch-toggle" data-act="toggle" aria-expanded="${open}" aria-label="Show what's in this list">▸</button>
+    <div class="batch-main" data-act="toggle" role="button" tabindex="0" aria-expanded="${open}">
+      ${avatar(b.platform)}
       <div class="batch-info">
         <div class="batch-title"><b>${esc(title)}</b><span class="state ${st.cls}">${esc(st.text)}</span></div>
-        <small class="muted">${esc([site(b).name, b.source_name].filter(Boolean).join(' · '))} · ${vids(b, c.total)} · ${esc(when(b.created_at))}${b.started_at ? ` · ${esc(savesText(b))}` : ''}</small>
-        ${b.folder ? `<code class="batch-path" title="${esc(b.folder)}">${esc(b.folder)}</code>` : ''}
+        <div class="batch-meta">${esc(meta)}</div>
+        <div class="progress">${segbar(c)}<small>${esc(progress)}</small></div>
       </div>
-      <div class="batch-acts">${acts}</div>
+      <div class="strip" aria-hidden="true">${strip}</div>
+      <div class="batch-acts">${main}
+        <button class="icon-btn" data-act="menu" aria-label="More for ${esc(title)}" aria-haspopup="menu">${icon('more')}</button>
+        ${svg(I.chev, 'ic chev')}
+      </div>
     </div>
-    ${b.started_at ? `<div class="bar small"><span style="width:${pct}%"></span></div>` : ''}
-    <div class="chips">${chips}</div>
-    ${open ? `<div class="items">${itemsHTML(b.id)}</div>` : ''}
+    ${open ? `<div class="batch-body">${bodyHTML(b)}</div>` : ''}
   </article>`;
 }
 
-function itemsHTML(batchId) {
-  const items = state.items[batchId];
-  if (!items) return '<p class="muted">Loading…</p>';
-  const b = state.batches.find((x) => x.id === batchId) || {};
+const SHOW = [['all', 'All'], ['done', 'Saved'], ['failed', 'Failed'], ['waiting', 'Waiting']];
+const matches = (it, show) => show === 'all'
+  || (show === 'done' && (it.status === 'done' || it.status === 'skipped'))
+  || (show === 'failed' && it.status === 'failed')
+  || (show === 'waiting' && ['queued', 'downloading', 'new', 'cancelled'].includes(it.status));
+
+function bodyHTML(b) {
+  const items = state.items[b.id];
+  const show = state.show[b.id] || 'all';
+  const c = b.counts;
+  const n = { all: c.total, done: c.done + c.skipped, failed: c.failed, waiting: c.queued + c.downloading + c.new + c.cancelled };
+  const filters = SHOW.filter(([k]) => k === 'all' || n[k]).map(([k, label]) => `<button type="button" class="${show === k ? 'on' : ''}" data-act="show" data-show="${k}" aria-pressed="${show === k}">${esc(label)} <span class="muted">${num(n[k])}</span></button>`).join('');
+  const bar = `<div class="body-bar">
+    ${b.folder ? `<span class="path-chip" title="${esc(b.folder)}"><span><bdi>${esc(b.folder)}</bdi></span>
+      <button class="icon-btn" data-act="copy" aria-label="Copy folder path">${icon('copy')}</button>
+      <button class="icon-btn" data-act="reveal" aria-label="Show in Finder">${icon('folder')}</button></span>` : '<span class="muted">Not started yet: choose where it goes.</span>'}
+    <span class="spacer"></span>
+    ${c.total > 1 ? `<div class="seg" role="group" aria-label="Show">${filters}</div>` : ''}
+    <div class="seg" role="group" aria-label="View">
+      <button type="button" class="${state.view === 'grid' ? 'on' : ''}" data-act="view" data-view="grid" aria-label="Grid" aria-pressed="${state.view === 'grid'}">${icon('grid')}</button>
+      <button type="button" class="${state.view === 'list' ? 'on' : ''}" data-act="view" data-view="list" aria-label="List" aria-pressed="${state.view === 'list'}">${icon('list')}</button>
+    </div>
+  </div>`;
+  if (!items) return `${bar}<div class="posts">${'<div class="skel" style="aspect-ratio:4/6"></div>'.repeat(Math.min(c.total, 5))}</div>`;
+  const shown = items.filter((it) => matches(it, show));
+  if (!shown.length) return `${bar}<p class="empty-mini">Nothing here.</p>`;
+  return bar + (state.view === 'grid' ? gridHTML(shown) : listHTML(b, shown));
+}
+
+const picOf = (it) => (it.files.find((f) => f.kind === 'thumbnail') || it.files.find((f) => f.kind === 'image') || {}).id;
+const kindsOf = (it) => [...new Set(it.files.map((f) => f.kind))].filter((k) => k !== 'thumbnail' || !it.files.some((f) => f.kind === 'image'));
+const whoOf = (it) => (it.author_username ? `@${it.author_username.replace(/^@/, '')}` : it.author_name || '');
+
+function gridHTML(items) {
+  return `<div class="posts">${items.map((it) => {
+    const pic = picOf(it);
+    const kinds = kindsOf(it);
+    const views = it.view_count != null ? compact(it.view_count) : it.views || '';
+    const sub = [whoOf(it), day(it.published_at)].filter(Boolean).join(' · ');
+    return `<button type="button" class="pcard" data-act="post" data-ref="${it.media_ref || ''}" ${it.media_ref ? '' : 'disabled'}>
+      <div class="pthumb">
+        ${pic ? `<img src="${fileUrl(pic)}" alt="" loading="lazy">` : ''}
+        <span class="pst ${it.status}">${esc(STATUS_LABEL[it.status] || it.status)}</span>
+        ${kinds.length ? `<span class="badge kinds" title="${esc(kinds.map((k) => FILE_LABEL[k]).join(', '))}">${kinds.map((k) => icon(k)).join('')}</span>` : ''}
+        ${it.duration_ms ? `<span class="badge dur">${esc(secs(it.duration_ms))}</span>` : ''}
+      </div>
+      <div class="pbody">
+        <b>${esc(it.m_title || it.title || it.media_id)}</b>
+        ${sub ? `<small>${esc(sub)}</small>` : ''}
+        ${it.status === 'failed' ? `<span class="err">${esc(it.error || 'Failed')}</span>`
+          : (views || it.like_count != null) ? `<span class="nums">${views ? `<span>${icon('eye')}${esc(views)}</span>` : ''}${it.like_count != null ? `<span>${icon('heart')}${esc(compact(it.like_count))}</span>` : ''}</span>` : ''}
+      </div>
+    </button>`;
+  }).join('')}</div>`;
+}
+
+function listHTML(b, items) {
   const unit = site(b).unit;
-  return `<table><thead><tr><th></th><th>${unit[0].toUpperCase()}${unit.slice(1)}</th><th class="num">Views</th><th class="num">Likes</th>
-    <th>Status</th><th>Files</th><th></th></tr></thead><tbody>
+  return `<div style="overflow-x:auto"><table class="rows"><thead><tr><th></th><th>${esc(unit[0].toUpperCase() + unit.slice(1))}</th><th class="num">Views</th><th class="num">Likes</th>
+    <th>Status</th><th>Files</th><th>Note</th></tr></thead><tbody>
     ${items.map((it) => {
-    const pic = it.files.find((f) => f.kind === 'thumbnail') || it.files.find((f) => f.kind === 'image');
-    const kinds = [...new Set(it.files.map((f) => f.kind))];
+    const pic = picOf(it);
     const size = it.files.filter((f) => f.kind === 'video' || f.kind === 'image').reduce((n, f) => n + (f.size_bytes || 0), 0);
-    const who = it.author_username ? `@${it.author_username.replace(/^@/, '')}` : it.author_name || '';
-    const sub = [who, day(it.published_at), secs(it.duration_ms)].filter(Boolean).join(' · ');
-    return `<tr class="${it.status}">
-      <td class="thumb">${pic ? `<img src="${API}/files/${pic.id}" alt="" loading="lazy">` : '<span></span>'}</td>
-      <td class="post"><b title="${esc(it.description || it.m_title || '')}">${esc(it.m_title || it.title || '')}</b>
-        <small><a href="${esc(it.page_url)}" target="_blank" rel="noopener noreferrer">${esc(it.media_id)}</a>${sub ? ` · ${esc(sub)}` : ''}</small></td>
+    const sub = [whoOf(it), day(it.published_at), secs(it.duration_ms)].filter(Boolean).join(' · ');
+    return `<tr class="${it.status}" ${it.media_ref ? `data-act="post" data-ref="${it.media_ref}" tabindex="0"` : ''}>
+      <td class="th-img">${pic ? `<img src="${fileUrl(pic)}" alt="" loading="lazy">` : '<span></span>'}</td>
+      <td class="ttl"><b>${esc(it.m_title || it.title || it.media_id)}</b><small>${esc(it.media_id)}${sub ? ` · ${esc(sub)}` : ''}</small></td>
       <td class="num">${esc(it.view_count != null ? compact(it.view_count) : it.views || '')}</td>
       <td class="num">${esc(compact(it.like_count))}</td>
       <td><span class="st ${it.status}">${esc(STATUS_LABEL[it.status] || it.status)}</span>${it.quality ? ` <small class="muted">${esc(it.quality)}</small>` : ''}</td>
-      <td><div class="fchips">${kinds.map((k) => `<span class="fchip ${k}">${esc(FILE_LABEL[k] || k)}</span>`).join('')}</div>
-        ${size ? `<small class="muted">${esc(mb(size))}</small>` : ''}</td>
-      <td class="why">${esc(it.error || it.note || '')}
-        ${it.media_ref ? ` <button class="btn small ghost" data-act="post" data-ref="${it.media_ref}">Details</button>` : ''}</td>
+      <td><span class="fk" title="${esc(kindsOf(it).map((k) => FILE_LABEL[k]).join(', '))}">${kindsOf(it).map((k) => icon(k)).join('')}</span>${size ? `<small class="muted">${esc(bytes(size))}</small>` : ''}</td>
+      <td class="why">${esc(it.error || it.note || '')}</td>
     </tr>`;
-  }).join('')}</tbody></table>`;
+  }).join('')}</tbody></table></div>`;
 }
 
-/* ---------- one post's details ---------- */
-async function showPost(ref) {
-  let m;
-  try { m = await api(`/media/${ref}`); } catch (err) { toast(err.message); return; }
-  const a = m.author || {};
-  const pic = m.files.find((f) => f.kind === 'thumbnail' && f.size_bytes) || m.files.find((f) => f.kind === 'image');
-  const row = (k, v) => (v === null || v === undefined || v === '' ? '' : `<dt>${esc(k)}</dt><dd>${v}</dd>`);
-  const link = (u) => (u ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u)}</a>` : '');
-  const counts = [['Views', m.view_count], ['Likes', m.like_count], ['Comments', m.comment_count], ['Shares', m.share_count],
-    ['Saves', m.save_count]].filter(([, v]) => v != null).map(([k, v]) => `${k} ${num(v)}`).join(' · ');
-  const tags = m.tags.map((t) => `<span class="count" title="${esc(t.kind)}">${t.kind === 'hashtag' ? '#' : t.kind === 'mention' || t.kind === 'tagged' ? '@' : ''}${esc(t.tag)}</span>`).join('');
-  $('#post-title').textContent = `${SITES[m.platform]?.name || m.platform} · ${m.media_id}`;
-  $('#post-body').innerHTML = `
-    <div class="post-top">
-      ${pic ? `<img src="${API}/files/${pic.id}" alt="">` : ''}
-      <div><b>${esc(m.title || '')}</b>${m.description && m.description !== m.title ? `<p>${esc(m.description)}</p>` : ''}</div>
-    </div>
-    <dl class="kv">
-      ${row('Posted', esc(when(m.published_at)))}
-      ${row('Kind', esc([m.kind, m.product !== m.kind && m.product].filter(Boolean).join(' · ')))}
-      ${row('Length', esc(secs(m.duration_ms)))}
-      ${row('Size', m.width ? esc(`${m.width} × ${m.height}`) : '')}
-      ${row('Counts', esc(counts))}
-      ${row('Sound', esc([m.music_title, m.music_artist].filter(Boolean).join(' · ')))}
-      ${row('Place', esc(m.location || ''))}
-      ${row('Category', esc(m.category || ''))}
-      ${row('Links to', link(m.link_url))}
-      ${row('Page', link(m.canonical_url || m.page_url))}
-      ${row('Details read', esc(when(m.details_at)))}
-    </dl>
-    ${a.id ? `<div><h3>Posted by</h3><dl class="kv">
-      ${row('Name', esc(a.name || ''))}${row('Username', esc(a.username || ''))}${row('Account', link(a.url))}
-      ${row('Followers', a.followers != null ? esc(num(a.followers)) : '')}${row('Following', a.following != null ? esc(num(a.following)) : '')}
-      ${row('Likes', a.likes_total != null ? esc(num(a.likes_total)) : '')}${row('Posts', a.posts_count != null ? esc(num(a.posts_count)) : '')}
-      ${row('Verified', a.verified == null ? '' : a.verified ? 'Yes' : 'No')}${row('Bio', esc(a.bio || ''))}
-    </dl></div>` : ''}
-    ${tags ? `<div><h3>Tags</h3><div class="tags">${tags}</div></div>` : ''}
-    ${m.files.length ? `<div><h3>Files</h3><table><thead><tr><th>Kind</th><th>File</th><th>Size</th><th>Frame</th><th>Length</th><th>Codecs</th></tr></thead><tbody>
-      ${m.files.map((f) => `<tr><td>${esc(FILE_LABEL[f.kind] || f.kind)}</td><td><code title="${esc(f.path)}\nfingerprint ${esc(f.fingerprint || '')}">${esc(f.file_name)}</code></td>
-        <td>${esc(mb(f.size_bytes))}</td><td>${f.width ? esc(`${f.width}×${f.height}`) : ''}</td><td>${esc(secs(f.duration_ms))}</td>
-        <td>${esc([f.video_codec, f.audio_codec].filter(Boolean).join(' + '))}</td></tr>`).join('')}</tbody></table></div>` : ''}
-    ${m.stats.length ? `<div><h3>Counts over time</h3><table><thead><tr><th>When</th><th>From</th><th>Views</th><th>Likes</th><th>Comments</th><th>Shares</th><th>Saves</th></tr></thead><tbody>
-      ${m.stats.map((s) => `<tr><td>${esc(when(s.captured_at))}</td><td>${s.origin === 'export' ? 'Extension file' : 'Page'}</td>
-        <td>${esc(s.views_text || (s.view_count != null ? num(s.view_count) : ''))}</td><td>${s.like_count != null ? esc(num(s.like_count)) : ''}</td>
-        <td>${s.comment_count != null ? esc(num(s.comment_count)) : ''}</td><td>${s.share_count != null ? esc(num(s.share_count)) : ''}</td>
-        <td>${s.save_count != null ? esc(num(s.save_count)) : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
-  $('#post').showModal();
+function renderSites() {
+  const have = [...new Set(state.batches.map((b) => b.platform))].filter((p) => SITES[p]);
+  if (have.length < 2) { $('#lib-sites').innerHTML = ''; state.site = 'all'; return; }
+  if (state.site !== 'all' && !have.includes(state.site)) state.site = 'all';
+  $('#lib-sites').innerHTML = `<button type="button" class="${state.site === 'all' ? 'on' : ''}" data-site-filter="all" aria-pressed="${state.site === 'all'}">All</button>`
+    + have.map((p) => `<button type="button" data-site="${p}" data-site-filter="${p}" class="${state.site === p ? 'on' : ''}" aria-pressed="${state.site === p}" title="${esc(SITES[p].name)}">${glyph(p)}</button>`).join('');
+}
+
+function renderHistory(force = false) {
+  const q = state.q.trim().toLowerCase();
+  const shown = state.batches.filter((b) => (state.site === 'all' || b.platform === state.site)
+    && (!q || [b.folder_alias, b.source_name, b.slug, b.file_name, b.folder, site(b).name].some((v) => (v || '').toLowerCase().includes(q))));
+  const key = JSON.stringify([shown, [...state.open], state.show, state.view, [...state.open].map((id) => state.items[id])]);
+  if (!force && key === state.rendered) return;
+  state.rendered = key;
+  $('#hist-sub').textContent = state.batches.length ? num(state.batches.length) : '';
+  const box = $('#history');
+  const focused = document.activeElement && box.contains(document.activeElement)
+    ? [document.activeElement.closest('[data-id]')?.dataset.id, document.activeElement.dataset.act, document.activeElement.dataset.ref || document.activeElement.dataset.show || document.activeElement.dataset.view] : null;
+  if (!state.batches.length) {
+    box.innerHTML = `<div class="empty"><span class="tile">${icon('download')}</span><b>Nothing downloaded yet</b>
+      <span>Paste links above, or drop a file from the Facebook, Instagram, TikTok or Pinterest Chrome extension anywhere on this page.</span></div>`;
+  } else if (!shown.length) {
+    box.innerHTML = '<p class="empty-mini">No list matches.</p>';
+  } else {
+    box.innerHTML = shown.map(batchHTML).join('');
+  }
+  if (focused && focused[0]) { // keep the keyboard where it was
+    const sel = `[data-id="${focused[0]}"] [data-act="${focused[1]}"]${focused[2] ? `[data-ref="${focused[2]}"],[data-id="${focused[0]}"] [data-act="${focused[1]}"][data-show="${focused[2]}"],[data-id="${focused[0]}"] [data-act="${focused[1]}"][data-view="${focused[2]}"]` : ''}`;
+    const el = box.querySelector(sel);
+    if (el) el.focus({ preventScroll: true });
+  }
+}
+
+async function refresh() {
+  try {
+    const [{ batches }, summary] = await Promise.all([api('/batches'), api('/summary')]);
+    state.batches = batches;
+    state.summary = summary;
+    await Promise.all([...state.open].map(async (id) => {
+      if (!batches.some((b) => b.id === id)) { state.open.delete(id); return; }
+      state.items[id] = (await api(`/batches/${id}`)).items;
+    }));
+  } catch (err) {
+    if (!state.batches.length) $('#history').innerHTML = `<p class="empty-mini">${esc(err.message)}</p>`;
+    return;
+  }
+  renderStats();
+  renderSites();
+  renderHistory();
+}
+
+/* ---------- a list's menu ---------- */
+function openMenu(btn, b) {
+  const c = b.counts;
+  const items = [
+    b.folder && ['reveal', 'folder', 'Show in Finder'],
+    b.folder && ['copy', 'copy', 'Copy folder path'],
+    b.started_at && !(c.queued + c.downloading) && ['fill', 'fill', 'Fill in details, sound…'],
+    !b.started_at && ['setup', 'play', 'Choose folder & start'],
+    c.failed && ['retry', 'refresh', 'Retry failed'],
+    c.queued && ['cancel', 'stop', 'Stop'],
+    'hr',
+    ['delete', 'trash', 'Remove from list', 'danger'],
+  ].filter(Boolean);
+  const menu = $('#menu');
+  menu.innerHTML = items.map((x) => (x === 'hr' ? '<hr>'
+    : `<button type="button" role="menuitem" data-menu="${x[0]}" class="${x[3] || ''}">${icon(x[1])}${esc(x[2])}</button>`)).join('');
+  menu.dataset.id = b.id;
+  menu.hidden = false;
+  const r = btn.getBoundingClientRect();
+  const w = menu.offsetWidth;
+  const h = menu.offsetHeight;
+  menu.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`;
+  menu.style.top = `${r.bottom + 6 + h > innerHeight ? r.top - h - 6 : r.bottom + 6}px`;
+  menu.opener = btn;
+  btn.setAttribute('aria-expanded', 'true');
+  menu.querySelector('button').focus();
+}
+
+function closeMenu(refocus = false) {
+  const menu = $('#menu');
+  if (menu.hidden) return;
+  menu.hidden = true;
+  if (menu.opener) {
+    menu.opener.setAttribute('aria-expanded', 'false');
+    if (refocus && document.contains(menu.opener)) menu.opener.focus();
+  }
 }
 
 function askFill() {
@@ -447,40 +618,35 @@ function askFill() {
   });
 }
 
-async function loadHistory() {
-  try {
-    const { batches } = await api('/batches');
-    state.batches = batches;
-    await Promise.all([...state.open].map(async (id) => {
-      if (!batches.some((b) => b.id === id)) { state.open.delete(id); return; }
-      state.items[id] = (await api(`/batches/${id}`)).items;
-    }));
-  } catch (err) {
-    toast(err.message);
-    return;
-  }
-  const box = $('#history');
-  $('#hist-sub').textContent = state.batches.length ? plural(state.batches.length, 'list') : '';
-  box.innerHTML = state.batches.length
-    ? state.batches.map(batchHTML).join('')
-    : '<p class="muted empty">Nothing downloaded yet. Drop an extension file or paste links above to start.</p>';
-}
-
-async function onBatchAction(btn) {
-  const el = btn.closest('[data-id]');
-  const id = Number(el.dataset.id);
+async function act(name, id, el) {
   const b = state.batches.find((x) => x.id === id);
+  if (!b) return;
   try {
-    switch (btn.dataset.act) {
+    switch (name) {
       case 'toggle':
-        if (state.open.has(id)) state.open.delete(id); else state.open.add(id);
-        await loadHistory();
-        break;
+        if (state.open.has(id)) state.open.delete(id);
+        else {
+          state.open.add(id);
+          renderHistory(true);
+          state.items[id] = (await api(`/batches/${id}`)).items;
+        }
+        renderHistory(true);
+        return;
+      case 'menu': openMenu(el, b); return;
+      case 'show': state.show[id] = el.dataset.show; renderHistory(true); return;
+      case 'view':
+        state.view = el.dataset.view;
+        localStorage.setItem('dlView', state.view);
+        renderHistory(true);
+        return;
+      case 'post': if (el.dataset.ref) await showPost(Number(el.dataset.ref)); return;
+      case 'copy': await copy(b.folder, 'Folder path'); return;
       case 'setup':
         await openSetup(await api(`/batches/${id}`));
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-        break;
-      case 'reveal': await send(`/batches/${id}/reveal`, 'POST'); break;
+        return;
+      case 'reveal': await send(`/batches/${id}/reveal`, 'POST'); return;
+      case 'retry': toast(`Retrying ${plural((await send(`/batches/${id}/retry`, 'POST')).queued, site(b).unit)}`); break;
+      case 'cancel': toast(`${plural((await send(`/batches/${id}/cancel`, 'POST')).cancelled, site(b).unit)} stopped`); break;
       case 'fill': {
         const want = await askFill();
         if (!want) return;
@@ -488,21 +654,100 @@ async function onBatchAction(btn) {
         state.open.add(id);
         break;
       }
-      case 'post': await showPost(Number(btn.dataset.ref)); return;
-      case 'retry': toast(`Retrying ${plural((await send(`/batches/${id}/retry`, 'POST')).queued, 'video')}`); break;
-      case 'cancel': toast(`${plural((await send(`/batches/${id}/cancel`, 'POST')).cancelled, 'video')} stopped`); break;
       case 'delete':
-        if (!(await confirmBox('Remove from the list?', `“${b.folder_alias || b.source_name || b.slug}” leaves this list and its records are forgotten. Downloaded files stay in their folder.`, 'Remove'))) return;
+        if (!(await confirmBox('Remove this list?', `“${b.folder_alias || b.source_name || b.slug}” and its records leave this page. Downloaded files stay in their folder.`, 'Remove'))) return;
         await send(`/batches/${id}`, 'DELETE');
         state.open.delete(id);
         if (state.batch && state.batch.id === id) closeSetup();
+        toast('List removed');
         break;
       default: return;
     }
   } catch (err) {
-    toast(err.message);
+    toast(err.message, true);
   }
-  await Promise.all([loadHistory(), poll()]);
+  await Promise.all([refresh(), poll()]);
+}
+
+/* ---------- one post's details ---------- */
+function sparkline(points) {
+  if (points.length < 2) return '';
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  const [x0, x1] = [Math.min(...xs), Math.max(...xs)];
+  const [y0, y1] = [Math.min(...ys), Math.max(...ys)];
+  if (y1 === y0) return '<p class="spark-flat">No change between reads yet.</p>';
+  const X = (x) => (x1 === x0 ? 0 : ((x - x0) / (x1 - x0)) * 300);
+  const Y = (y) => (y1 === y0 ? 28 : 52 - ((y - y0) / (y1 - y0)) * 46);
+  const d = points.map((p, i) => `${i ? 'L' : 'M'}${X(p[0]).toFixed(1)} ${Y(p[1]).toFixed(1)}`).join(' ');
+  return `<svg class="spark" viewBox="0 0 300 56" preserveAspectRatio="none" aria-hidden="true"><path class="area" d="${d} L300 56 L0 56 Z"/><path class="line" d="${d}"/></svg>`;
+}
+
+async function showPost(ref) {
+  let m;
+  try { m = await api(`/media/${ref}`); } catch (err) { toast(err.message, true); return; }
+  const a = m.author || {};
+  const pic = m.files.find((f) => f.kind === 'thumbnail') || m.files.find((f) => f.kind === 'image');
+  const row = (k, v) => (v === null || v === undefined || v === '' ? '' : `<dt>${esc(k)}</dt><dd>${v}</dd>`);
+  const link = (u) => (u ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u.replace(/^https?:\/\/(www\.)?/, ''))}</a>` : '');
+  const tiles = [['Views', m.view_count], ['Likes', m.like_count], ['Comments', m.comment_count], ['Shares', m.share_count], ['Saves', m.save_count]]
+    .filter(([, v]) => v != null).map(([k, v]) => `<div><small>${esc(k)}</small><b title="${esc(num(v))}">${esc(compact(v))}</b></div>`).join('');
+  const tagText = (t) => `${t.kind === 'hashtag' ? '#' : t.kind === 'mention' || t.kind === 'tagged' ? '@' : ''}${t.tag}`;
+  const tags = m.tags.map((t) => `<span class="count" data-kind="${esc(t.kind)}" title="${esc(t.kind)}">${esc(tagText(t))}</span>`).join('');
+  const info = [m.kind, m.product !== m.kind && m.product, secs(m.duration_ms), m.width && `${m.width} × ${m.height}`].filter(Boolean).join(' · ');
+  const views = m.stats.filter((s) => s.view_count != null).map((s) => [s.captured_at, s.view_count]);
+  const likes = m.stats.filter((s) => s.like_count != null).map((s) => [s.captured_at, s.like_count]);
+  const trend = views.length >= 2 ? ['Views', views] : likes.length >= 2 ? ['Likes', likes] : null;
+  const fileRow = (f) => {
+    const d = [bytes(f.size_bytes), f.width && `${f.width}×${f.height}`, secs(f.duration_ms), [f.video_codec, f.audio_codec].filter(Boolean).join(' + '), f.quality && f.quality !== 'Image' && f.quality].filter(Boolean).join(' · ');
+    return `<div class="file"><span class="t-ic">${icon(f.kind)}</span>
+      <div class="file-text"><code title="${esc(f.path)}">${esc(f.file_name)}</code><small>${esc(FILE_LABEL[f.kind] || f.kind)}${d ? ` · ${esc(d)}` : ''}</small></div>
+      <button class="icon-btn" type="button" data-copy="${esc(f.path)}" aria-label="Copy path of ${esc(f.file_name)}">${icon('copy')}</button></div>`;
+  };
+
+  $('#post-site').outerHTML = avatar(m.platform, 'avatar small').replace('<span class="avatar small"', '<span id="post-site" class="avatar small"');
+  $('#post-title').textContent = `${SITES[m.platform]?.name || m.platform} · ${m.media_id}`;
+  const open = $('#post-open');
+  open.href = m.canonical_url || m.page_url || '#';
+  open.hidden = !(m.canonical_url || m.page_url);
+  $('#post-body').innerHTML = `
+    <div class="hero">
+      ${pic ? `<img src="${fileUrl(pic.id)}" alt="">` : '<span class="noimg"></span>'}
+      <div>
+        <h3>${esc(m.title || m.media_id)}</h3>
+        <div class="when">${esc([m.published_at && `Posted ${when(m.published_at)}`, info].filter(Boolean).join(' · '))}</div>
+        ${m.description && m.description.trim() !== (m.title || '').trim() ? `<p class="caption">${esc(m.description)}</p>` : ''}
+      </div>
+    </div>
+    ${tiles ? `<div class="tiles">${tiles}</div>` : ''}
+    ${a.id ? `<div class="sect"><h4>Posted by</h4>
+      <div class="who">${avatar(m.platform)}
+        <div class="who-text"><b>${esc(a.name || a.username || a.author_key)}${a.verified ? svg(I.verified, 'ic verified') : ''}</b>
+          <small>${esc([a.username && `@${a.username.replace(/^@/, '')}`, a.followers != null && `${compact(a.followers)} followers`,
+            a.posts_count != null && `${compact(a.posts_count)} posts`, a.likes_total != null && `${compact(a.likes_total)} likes`].filter(Boolean).join(' · '))}</small></div>
+        ${a.url ? `<a class="btn small" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">Profile</a>` : ''}
+      </div>${a.bio ? `<p class="bio">${esc(a.bio)}</p>` : ''}</div>` : ''}
+    ${m.files.length ? `<div class="sect"><h4>Files</h4><div class="files">${m.files.map(fileRow).join('')}</div></div>` : ''}
+    ${tags ? `<div class="sect"><h4>Tags</h4><div class="tags">${tags}</div></div>` : ''}
+    <div class="sect"><h4>More</h4><dl class="kv">
+      ${row('Sound', esc([m.music_title, m.music_artist].filter(Boolean).join(' · ')))}
+      ${row('Original sound', m.music_original == null ? '' : m.music_original ? 'Yes' : 'No')}
+      ${row('Place', esc(m.location || ''))}
+      ${row('Category', esc(m.category || ''))}
+      ${row('Language', esc(m.language || ''))}
+      ${row('Links to', link(m.link_url))}
+      ${row('Page', link(m.canonical_url || m.page_url))}
+      ${row('Details read', esc(when(m.details_at)))}
+    </dl></div>
+    ${m.stats.length ? `<div class="sect"><h4>Counts over time${trend ? ` · ${esc(trend[0])}` : ''}</h4>${trend ? sparkline(trend[1]) : ''}
+      <table class="hist"><thead><tr><th>When</th><th>From</th><th>Views</th><th>Likes</th><th>Comments</th><th>Shares</th></tr></thead><tbody>
+      ${m.stats.slice().reverse().map((s) => `<tr><td>${esc(when(s.captured_at))}</td><td>${s.origin === 'export' ? 'Extension' : 'Page'}</td>
+        <td>${esc(s.views_text || (s.view_count != null ? num(s.view_count) : '—'))}</td><td>${s.like_count != null ? esc(num(s.like_count)) : '—'}</td>
+        <td>${s.comment_count != null ? esc(num(s.comment_count)) : '—'}</td><td>${s.share_count != null ? esc(num(s.share_count)) : '—'}</td></tr>`).join('')}
+      </tbody></table></div>` : ''}`;
+  const dlg = $('#post');
+  if (!dlg.open) dlg.showModal();
+  $('#post-body').scrollTop = 0;
 }
 
 /* ---------- saved locations ---------- */
@@ -520,35 +765,48 @@ async function loadLocations() {
         ${l.available ? '' : '<span class="count bad">Not connected</span>'}
         <button class="btn small ghost" data-act="forget">Forget</button>
       </div>`).join('')
-    : '<p class="muted empty">Folders you download into show up here, so you can pick them again quickly.</p>';
+    : '<p class="muted">Folders you download into show up here, so you can pick them again quickly.</p>';
 }
 
 /* ---------- wire up ---------- */
 function init() {
-  const drop = $('#drop');
-  const input = $('#file');
-  drop.addEventListener('click', (e) => { if (e.target === input) return; e.preventDefault(); input.click(); });
-  drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
-  input.addEventListener('change', () => { importFile(input.files[0]); input.value = ''; });
-  ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
-  ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
-  drop.addEventListener('drop', (e) => importFile(e.dataTransfer.files[0]));
-  window.addEventListener('dragover', (e) => e.preventDefault());
-  window.addEventListener('drop', (e) => e.preventDefault()); // don't open a dropped file outside the box
+  $$('.sites .site-dot').forEach((d) => { d.innerHTML = glyph(d.dataset.site); });
 
-  $('#modes').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b) setMode(b.dataset.mode); });
-  $('#links').addEventListener('submit', importLinks);
-  $('#links-text').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('#links').requestSubmit(); }
+  // paste links
+  const ta = $('#links-text');
+  ta.addEventListener('input', showDetected);
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!$('#links-go').disabled) $('#links').requestSubmit(); }
   });
+  $('#links').addEventListener('submit', importLinks);
+
+  // extension file: button, or drop anywhere
+  const input = $('#file');
+  $('#pick-file').addEventListener('click', () => input.click());
+  input.addEventListener('change', () => { importFile(input.files[0]); input.value = ''; });
+  let depth = 0;
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  window.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth += 1; $('#dropzone').hidden = false; });
+  window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+  window.addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) $('#dropzone').hidden = true; });
+  window.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth = 0;
+    $('#dropzone').hidden = true;
+    importFile(e.dataTransfer.files[0]);
+  });
+
+  // setup
   $('#setup').addEventListener('submit', startBatch);
   $('#setup-cancel').addEventListener('click', closeSetup);
-  $('#loc-select').addEventListener('change', () => { syncLabel(); updateDest(); });
-  $('#folder-name').addEventListener('input', updateDest);
-  ['#want-video', '#want-audio', '#want-thumbnail'].forEach((id) => $(id).addEventListener('change', () => { setStartLabel(); updateDest(); }));
-  $('#post-close').addEventListener('click', () => $('#post').close());
+  $('#setup-back').addEventListener('click', closeSetup);
+  $('#loc-select').addEventListener('change', () => { syncLabel(); updateSetup(); });
+  $('#folder-name').addEventListener('input', updateSetup);
+  ['#want-video', '#want-audio', '#want-thumbnail'].forEach((id) => $(id).addEventListener('change', updateSetup));
   $('#loc-browse').addEventListener('click', openPicker);
 
+  // folder picker
   $('#pk-list').addEventListener('click', (e) => { const b = e.target.closest('[data-path]'); if (b) browse(b.dataset.path); });
   $('#pk-up').addEventListener('click', () => browse(picker.parent || ''));
   $('#pk-places').addEventListener('click', () => browse(''));
@@ -558,15 +816,74 @@ function init() {
     state.pickedPath = picker.path;
     $('#picker').close();
     fillLocations(picker.path);
-    updateDest();
+    updateSetup();
   });
 
+  // now downloading
   $('#now-toggle').addEventListener('click', async (e) => {
     await send(`/${e.currentTarget.dataset.act}`, 'POST');
     poll();
   });
-  $('#history').addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (b) onBatchAction(b); });
 
+  // lists
+  const hist = $('#history');
+  hist.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-act]');
+    const card = e.target.closest('[data-id]');
+    if (el && card) act(el.dataset.act, Number(card.dataset.id), el);
+  });
+  hist.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const el = e.target;
+    if (!el.matches('.batch-main, tr[data-act]')) return;
+    e.preventDefault();
+    act(el.dataset.act, Number(el.closest('[data-id]').dataset.id), el);
+  });
+  $('#lib-search').addEventListener('input', (e) => { state.q = e.target.value; renderHistory(); });
+  $('#lib-sites').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-site-filter]');
+    if (!b) return;
+    state.site = b.dataset.siteFilter;
+    renderSites();
+    renderHistory();
+  });
+
+  // menu
+  const menu = $('#menu');
+  menu.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-menu]');
+    if (!b) return;
+    const id = Number(menu.dataset.id);
+    closeMenu();
+    act(b.dataset.menu, id, b);
+  });
+  menu.addEventListener('keydown', (e) => {
+    const items = $$('button', menu);
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+    if (e.key === 'Tab') closeMenu();
+  });
+  document.addEventListener('pointerdown', (e) => { if (!menu.hidden && !menu.contains(e.target) && !e.target.closest('[data-act="menu"]')) closeMenu(); });
+  window.addEventListener('scroll', () => closeMenu(), { passive: true });
+  window.addEventListener('resize', () => closeMenu());
+
+  // post details
+  $('#post-close').addEventListener('click', () => $('#post').close());
+  $('#post').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) { $('#post').close(); return; } // the backdrop
+    const c = e.target.closest('[data-copy]');
+    if (c) copy(c.dataset.copy, 'File path');
+  });
+
+  // keys
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !menu.hidden) { closeMenu(true); return; }
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || document.querySelector('dialog[open]');
+    if (e.key === '/' && !typing) { e.preventDefault(); $('#lib-search').focus(); }
+  });
+
+  // saved locations
   $('#locs').addEventListener('change', async (e) => {
     const row = e.target.closest('[data-loc]');
     if (!row || e.target.tagName !== 'INPUT') return;
@@ -575,7 +892,7 @@ function init() {
       toast('Location name saved');
       await loadLocations();
       if (state.batch) fillLocations($('#loc-select').value);
-    } catch (err) { toast(err.message); }
+    } catch (err) { toast(err.message, true); }
   });
   $('#locs').addEventListener('click', async (e) => {
     const b = e.target.closest('[data-act="forget"]');
@@ -584,17 +901,18 @@ function init() {
       await send(`/locations/${b.closest('[data-loc]').dataset.loc}`, 'DELETE');
       await loadLocations();
       if (state.batch) fillLocations($('#loc-select').value);
-    } catch (err) { toast(err.message); }
+    } catch (err) { toast(err.message, true); }
   });
 
-  setMode(state.mode);
+  $('#history').innerHTML = '<div class="skel row"></div><div class="skel row"></div><div class="skel row"></div>';
+  showDetected();
   loadLocations();
   tick();
 }
 
 // Refresh often while something downloads, rarely when idle
 async function tick() {
-  await Promise.all([poll(), loadHistory()]);
+  await Promise.all([poll(), refresh()]);
   const s = state.status;
   setTimeout(tick, s && s.queued + s.downloading > 0 ? 1500 : 6000);
 }

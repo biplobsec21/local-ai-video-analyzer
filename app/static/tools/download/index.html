@@ -14,138 +14,169 @@
   <nav id="rail" class="rail" aria-label="Tools"></nav>
 
   <main class="page dl">
-    <header class="page-head">
+    <header class="dl-head">
       <span class="tile"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m0 0l-4-4m4 4l4-4M4 18v1a1 1 0 001 1h14a1 1 0 001-1v-1"/></svg></span>
-      <div>
+      <div class="dl-head-text">
         <h1>Download Any Content</h1>
-        <p>Save videos to a folder of your choice. Every download is remembered, so nothing is saved twice.</p>
+        <p>Reels, videos, Shorts and pins saved to your own folders, with every detail kept.</p>
       </div>
+      <dl id="stats" class="stats" aria-label="Totals"></dl>
     </header>
 
-    <!-- What's downloading right now -->
-    <section id="now" class="dl-card now" hidden aria-live="polite">
-      <div class="now-row">
-        <span id="now-spin" class="spin" aria-hidden="true"></span>
-        <div class="now-text">
-          <b id="now-title"></b>
-          <small id="now-sub" class="muted"></small>
-        </div>
-        <button id="now-toggle" class="btn small"></button>
+    <!-- What's downloading right now: stays at the top while busy -->
+    <section id="now" class="now" hidden aria-live="polite" aria-label="Downloading now">
+      <span id="now-spin" class="spin" aria-hidden="true"></span>
+      <div class="now-text">
+        <b id="now-title"></b>
+        <small id="now-sub"></small>
       </div>
-      <div class="bar"><span id="now-bar"></span></div>
+      <div class="now-bar" aria-hidden="true"><span id="now-bar"></span></div>
+      <button id="now-toggle" class="btn small"></button>
     </section>
 
-    <!-- New download -->
-    <section class="dl-card">
-      <div class="card-head">
-        <h2>New download</h2>
-        <div class="sources" aria-label="Works with">
-          <span class="muted more-sources">Works with</span>
-          <span class="source fb">
-            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M10 9l5 3-5 3z"/></svg>Facebook reels
-          </span>
-          <span class="source ig">
-            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="5"/><circle cx="12" cy="12" r="3.6"/><circle cx="16.6" cy="7.4" r=".6"/></svg>Instagram reels
-          </span>
-          <span class="source tt">
-            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4v10.5a3.5 3.5 0 11-3.5-3.5M14 4c.5 2.5 2.2 4 5 4.2"/></svg>TikTok videos
-          </span>
-          <span class="source yt">
-            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="4"/><path d="M10.5 9.5l4 2.5-4 2.5z"/></svg>YouTube
-          </span>
-          <span class="source pin">
-            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M11 20l1.6-7.2M10.4 13.6c.6 1 1.4 1.4 2.4 1.4 2 0 3.2-1.9 3.2-4.1 0-2.3-1.8-3.9-4-3.9-2.6 0-4.1 1.8-4.1 3.8 0 .9.4 1.8 1 2.1"/></svg>Pinterest
-          </span>
+    <!-- Add content: paste links, or drop a file anywhere -->
+    <section class="composer" id="composer" aria-labelledby="add-title">
+      <div id="add" class="add">
+        <div class="add-head">
+          <h2 id="add-title">Add content</h2>
+          <ul class="sites" aria-label="Works with">
+            <li class="site-dot" title="Facebook reels" data-site="facebook"></li>
+            <li class="site-dot" title="Instagram reels" data-site="instagram"></li>
+            <li class="site-dot" title="TikTok videos" data-site="tiktok"></li>
+            <li class="site-dot" title="YouTube videos and Shorts" data-site="youtube"></li>
+            <li class="site-dot" title="Pinterest pins" data-site="pinterest"></li>
+          </ul>
         </div>
+        <form id="links" class="paste">
+          <label class="sr" for="links-text">Links to download, one per line</label>
+          <textarea id="links-text" rows="2" spellcheck="false" autocomplete="off"
+            placeholder="Paste links here, one per line: reels, videos, Shorts or pins…"></textarea>
+          <div id="detected" class="detected" aria-live="polite"></div>
+          <div class="paste-foot">
+            <button id="pick-file" class="btn" type="button">
+              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5M12 18v-6m0 0l-2.5 2.5M12 12l2.5 2.5"/></svg>
+              Extension file…
+            </button>
+            <span class="muted foot-hint">or drop the .json file anywhere on this page</span>
+            <span class="spacer"></span>
+            <kbd class="kbd-hint" aria-hidden="true">⌘ ↵</kbd>
+            <button id="links-go" class="btn primary" type="submit" disabled>Continue</button>
+          </div>
+          <input id="file" type="file" accept=".json,application/json" hidden>
+        </form>
+        <p class="privacy">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg>
+          <span>No login is used. Login cookies inside the Facebook and Instagram extension files are ignored, never saved
+            or sent. Keep those files private.</span>
+        </p>
       </div>
 
-      <div id="modes" class="modes" role="tablist" aria-label="How to add videos">
-        <button class="mode on" role="tab" aria-selected="true" data-mode="file" type="button">Extension file</button>
-        <button class="mode" role="tab" aria-selected="false" data-mode="links" type="button">Paste links</button>
-      </div>
-
-      <form id="links" class="links" hidden>
-        <textarea id="links-text" rows="3" spellcheck="false" aria-label="Facebook, Instagram, TikTok, YouTube or Pinterest links, one per line"
-          placeholder="https://www.facebook.com/reel/1865226777822947&#10;https://www.youtube.com/shorts/tLgcfZiJlkk&#10;One link per line: Facebook, Instagram, TikTok and YouTube videos, and Pinterest pins (images too)"></textarea>
-        <div class="links-foot">
-          <small class="muted">Paste one link or many, from one site at a time. Next you choose where they're saved.</small>
-          <button id="links-go" class="btn primary" type="submit">Continue</button>
-        </div>
-      </form>
-
-      <label id="drop" class="drop" tabindex="0">
-        <input id="file" type="file" accept=".json,application/json" hidden>
-        <svg class="ic big" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0l-4 4m4-4l4 4M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>
-        <strong>Drop the file from the Facebook, Instagram, TikTok or Pinterest Chrome extension</strong>
-        <span class="muted">or click to choose it (.json)</span>
-      </label>
-      <p id="cookie-hint" class="hint">The Facebook and Instagram extensions' files also hold your login cookies. They're ignored here
-        and never saved or sent. Keep those files private: anyone with one can get into your account.</p>
-
-      <!-- After a file is read: where to save -->
+      <!-- After a file or links are read: where and what to save -->
       <form id="setup" class="setup" hidden>
-        <div class="src-line">
+        <div class="setup-head">
+          <button id="setup-back" class="icon-btn" type="button" aria-label="Back">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+          </button>
           <span id="src-avatar" class="avatar" aria-hidden="true"></span>
-          <div>
+          <div class="setup-who">
             <b id="src-name"></b>
             <small id="src-meta" class="muted"></small>
           </div>
           <div id="src-counts" class="src-counts"></div>
         </div>
 
-        <div class="fields">
-          <label class="field">Save to
-            <div class="loc-row">
-              <select id="loc-select" aria-label="Saved locations"></select>
-              <button id="loc-browse" class="btn" type="button">Choose folder…</button>
+        <div class="setup-grid">
+          <fieldset class="panel">
+            <legend>Where</legend>
+            <label class="field"><span>Location</span>
+              <span class="loc-row">
+                <select id="loc-select"></select>
+                <button id="loc-browse" class="btn" type="button">Choose…</button>
+              </span>
+            </label>
+            <div class="field-row">
+              <label class="field"><span>Folder name</span>
+                <input id="folder-name" type="text" maxlength="120" required autocomplete="off">
+              </label>
+              <label class="field"><span>Location name <span class="opt">optional</span></span>
+                <input id="loc-label" type="text" maxlength="80" placeholder="e.g. Islamic reels drive" autocomplete="off">
+              </label>
             </div>
-          </label>
-          <label class="field">Location name <small class="muted">optional, shown instead of the path</small>
-            <input id="loc-label" type="text" maxlength="80" placeholder="e.g. Islamic reels drive">
-          </label>
-          <label class="field">Folder name
-            <input id="folder-name" type="text" maxlength="120" required>
-            <small class="muted">A folder with this name is made inside the location. It's remembered for this page or account.</small>
-          </label>
+            <div class="dest">
+              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
+              <code id="dest-path">—</code>
+            </div>
+            <small class="muted">The folder name is remembered for this page or account, so its next file lands in the same place.</small>
+          </fieldset>
+
+          <fieldset class="panel">
+            <legend>What to save</legend>
+            <div class="toggles">
+              <label class="toggle"><input type="checkbox" id="want-video" checked>
+                <span class="t-ic"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 10l5-3v10l-5-3"/></svg></span>
+                <span class="t-text"><b>Video</b><small>[id].mp4 · image pins as images</small></span>
+                <span class="switch" aria-hidden="true"></span></label>
+              <label class="toggle"><input type="checkbox" id="want-audio">
+                <span class="t-ic"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l11-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></span>
+                <span class="t-text"><b>Sound</b><small>audio/[id].m4a</small></span>
+                <span class="switch" aria-hidden="true"></span></label>
+              <label class="toggle"><input type="checkbox" id="want-thumbnail" checked>
+                <span class="t-ic"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg></span>
+                <span class="t-text"><b>Thumbnail</b><small>thumbnails/[id].jpg</small></span>
+                <span class="switch" aria-hidden="true"></span></label>
+            </div>
+            <p class="note">
+              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>
+              <span>Every post's details are kept too: who posted it, caption, date, views, likes, comments, shares,
+                sound, hashtags, and each file's size, length and fingerprint.</span>
+            </p>
+          </fieldset>
         </div>
 
-        <fieldset class="want">
-          <legend>Save</legend>
-          <label class="check"><input type="checkbox" id="want-video" checked>
-            <span><b>Video</b><small class="muted">[id].mp4 (an image pin is saved as its image)</small></span></label>
-          <label class="check"><input type="checkbox" id="want-audio">
-            <span><b>Sound</b><small class="muted">audio/[id].m4a</small></span></label>
-          <label class="check"><input type="checkbox" id="want-thumbnail" checked>
-            <span><b>Thumbnail</b><small class="muted">thumbnails/[id].jpg</small></span></label>
-        </fieldset>
-        <p class="hint">Each post's details go into the database too: who posted it, caption, date, views, likes, comments,
-          shares, saves, sound, hashtags and every saved file's size, length and fingerprint.</p>
-
-        <p class="dest">Saves into <code id="dest-path">—</code></p>
-        <p id="setup-msg" class="msg" hidden></p>
-
-        <div class="actions">
+        <p id="setup-msg" class="msg" role="alert" hidden></p>
+        <div class="setup-foot">
+          <span id="setup-sum" class="muted"></span>
           <button id="setup-cancel" class="btn" type="button">Cancel</button>
           <button id="setup-start" class="btn primary" type="submit">Download</button>
         </div>
       </form>
     </section>
 
-    <!-- History -->
-    <section class="dl-card">
-      <div class="card-head">
-        <h2>Downloads</h2>
-        <span id="hist-sub" class="muted"></span>
+    <!-- Lists -->
+    <section class="library" aria-labelledby="lib-title">
+      <div class="lib-bar">
+        <h2 id="lib-title">Downloads <span id="hist-sub" class="muted"></span></h2>
+        <div class="search">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+          <input id="lib-search" type="search" placeholder="Search lists" aria-label="Search lists" autocomplete="off">
+          <kbd aria-hidden="true">/</kbd>
+        </div>
+        <div id="lib-sites" class="seg sites-seg" role="group" aria-label="Show lists from"></div>
       </div>
       <div id="history" class="history"></div>
     </section>
 
     <!-- Saved locations -->
-    <details class="dl-card locs">
-      <summary><h2>Saved locations</h2><span id="locs-sub" class="muted"></span></summary>
+    <details class="locs">
+      <summary>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
+        <h2>Saved locations</h2><span id="locs-sub" class="muted"></span>
+      </summary>
       <div id="locs" class="locs-list"></div>
     </details>
   </main>
+
+  <!-- Shown while a file is dragged over the page -->
+  <div id="dropzone" class="dropzone" hidden>
+    <div class="dropzone-card">
+      <svg class="ic big" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0l-4 4m4-4l4 4M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>
+      <b>Drop the extension file</b>
+      <span>Facebook, Instagram, TikTok or Pinterest (.json)</span>
+    </div>
+  </div>
+
+  <!-- Menu for a list's less used actions -->
+  <div id="menu" class="menu" role="menu" hidden></div>
 
   <!-- Folder picker -->
   <dialog id="picker" class="picker" aria-labelledby="picker-title">
@@ -179,9 +210,11 @@
     <h2 id="fill-title">Fill in this list</h2>
     <p class="muted">Reads every post's details again (counts change, so a new snapshot is kept) and saves what's
       missing. Videos already saved aren't downloaded again.</p>
-    <div class="want">
-      <label class="check"><input type="checkbox" id="fill-audio"><span><b>Sound</b><small class="muted">audio/[id].m4a</small></span></label>
-      <label class="check"><input type="checkbox" id="fill-thumbnail" checked><span><b>Thumbnail</b><small class="muted">thumbnails/[id].jpg</small></span></label>
+    <div class="toggles compact">
+      <label class="toggle"><input type="checkbox" id="fill-audio">
+        <span class="t-text"><b>Sound</b><small>audio/[id].m4a</small></span><span class="switch" aria-hidden="true"></span></label>
+      <label class="toggle"><input type="checkbox" id="fill-thumbnail" checked>
+        <span class="t-text"><b>Thumbnail</b><small>thumbnails/[id].jpg</small></span><span class="switch" aria-hidden="true"></span></label>
     </div>
     <div class="actions">
       <button id="fill-no" class="btn" type="button">Cancel</button>
@@ -189,13 +222,17 @@
     </div>
   </dialog>
 
-  <!-- One post's details -->
-  <dialog id="post" class="post" aria-labelledby="post-title">
-    <div class="post-head">
+  <!-- One post's details: a panel from the right -->
+  <dialog id="post" class="drawer" aria-labelledby="post-title">
+    <div class="drawer-head">
+      <span id="post-site" class="avatar small" aria-hidden="true"></span>
       <h2 id="post-title">Post details</h2>
-      <button id="post-close" class="btn small" type="button">Close</button>
+      <a id="post-open" class="btn small" target="_blank" rel="noopener noreferrer">Open post</a>
+      <button id="post-close" class="icon-btn" type="button" aria-label="Close">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
     </div>
-    <div id="post-body" class="post-body"></div>
+    <div id="post-body" class="drawer-body"></div>
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

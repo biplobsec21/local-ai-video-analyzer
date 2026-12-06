@@ -48,6 +48,11 @@ def status():
     }
 
 
+@router.get("/summary")
+def summary():
+    return store.summary()
+
+
 @router.post("/pause")
 def pause():
     worker.pause()

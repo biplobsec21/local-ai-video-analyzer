@@ -344,7 +344,25 @@ def batches(limit: int = 50) -> list[dict]:
         )]
         for r in rows:
             r["counts"] = _counts(c, r["id"])
+            # a few pictures for the list's row, and how much it saved
+            r["previews"] = [x["id"] for x in c.execute(
+                "SELECT f.id FROM items i JOIN files f ON f.media_ref=i.media_ref AND f.kind IN ('thumbnail','image') "
+                "WHERE i.batch_id=? GROUP BY i.id ORDER BY i.id LIMIT 6", (r["id"],))]
+            r["bytes"] = c.execute(
+                "SELECT COALESCE(SUM(f.size_bytes), 0) FROM files f WHERE f.item_id IN "
+                "(SELECT id FROM items WHERE batch_id=?)", (r["id"],)).fetchone()[0]
         return rows
+
+
+def summary() -> dict:
+    """Totals for the page header: posts saved, files by kind, space used, accounts."""
+    with connect() as c:
+        files = {r["kind"]: {"count": r["n"], "bytes": r["b"] or 0} for r in c.execute(
+            "SELECT kind, COUNT(*) n, SUM(size_bytes) b FROM files GROUP BY kind")}
+        posts = c.execute("SELECT COUNT(DISTINCT media_ref) FROM files WHERE kind IN ('video','image','audio')").fetchone()[0]
+        authors = c.execute("SELECT COUNT(*) FROM authors").fetchone()[0]
+    return {"posts": posts, "authors": authors, "files": files,
+            "bytes": sum(f["bytes"] for f in files.values())}
 
 
 def items(batch_id: int) -> list[dict]:

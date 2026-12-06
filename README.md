@@ -363,9 +363,10 @@ pins** (videos and images), from the Chrome extension's JSON file or from links 
 now).
 The page tells which site a file or link is from by itself.
 
-1. **Drop the file** on the page (or click to choose it). It shows the page or account, how many videos it lists
-   and how many are already saved. Or switch to **Paste links** and paste one link or many, one per line, from one
-   site at a time: Facebook reel, video, watch, share and fb.watch links; Instagram reel, post and share links;
+1. **Add content**: paste one link or many, one per line, into the box (it names the site and counts the links as
+   you paste, and flags lines it doesn't recognise), or drop the extension's JSON file anywhere on the page (or click
+   **Extension file…**). It shows the page or account, how many videos it lists and how many are already saved.
+   Links come from one site at a time: Facebook reel, video, watch, share and fb.watch links; Instagram reel, post and share links;
    TikTok video links and short links (vt.tiktok.com, vm.tiktok.com); YouTube video, Shorts and youtu.be links
    (playlist links are left out); Pinterest pin links (pinterest.com and its country sites, pin.it). A Pinterest file
    from the extension has no board in it, so its list and default folder are named after the file. Pasted links get their own remembered folder name per site.
@@ -379,10 +380,12 @@ The page tells which site a file or link is from by itself.
    which QuickTime and most editors don't play, so it isn't used), YouTube in the best H.264 quality (up to 1080p)
    with the sound joined in by ffmpeg. A Pinterest pin is saved as what it is: a video pin as `[pin id].mp4` (720p
    where Pinterest has it, or its stream turned into an MP4 by ffmpeg), an image pin as the full-size original,
-   `[pin id].jpg` (or .png, .gif, .webp). Pause and resume
-   at the top; **Retry failed**, **Stop**, **Show in Finder** and **Remove** (forgets the list, keeps the files) on
-   each list. Click a list to see every post with its thumbnail, title, author, views and likes, and **Details** for
-   everything stored about one post.
+   `[pin id].jpg` (or .png, .gif, .webp). A bar at the top
+   shows what is downloading, with pause and resume. Each list has one main button for what it needs next (**Choose
+   folder & start**, **Stop** or **Retry failed**) and a **⋯** menu with **Show in Finder**, **Copy folder path**,
+   **Fill in** and **Remove** (forgets the list, keeps the files). Click a list to see every post as a thumbnail grid
+   or a table, filtered by status; click a post for a side panel with everything stored about it (counts, author,
+   files, tags and how the counts changed between reads). Search lists with `/`; filter them by site.
 
 **What to save.** Before starting, tick any of **Video**, **Sound** and **Thumbnail** (remembered for next time):
 

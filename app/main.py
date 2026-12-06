@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -18,7 +19,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import analyzer, config, db, heat, media, transcribe
+from . import analyzer, config, db, heat, media, screentext, transcribe
 from .exporter import ExportBusy, Exporter, ExportError
 from .importer import Importer, ImportBusy
 from .worker import Worker
@@ -82,6 +83,7 @@ def status():
         "import": importer.status(),
         "export": exporter.status(),
         "auto_captions": db.get_setting("auto_captions") == "1",
+        "text_filter": {"mode": worker.text_filter(), "available": screentext.available(), "check": text_check},
         "speech": _speech_status(),
         "settings": {
             "frame_count": config.FRAME_COUNT,
@@ -197,14 +199,24 @@ def upload_videos(files: list[UploadFile] = File(...), analyze: bool = Form(True
             dest.unlink(missing_ok=True)
             skipped.append({"file": name, "reason": error})
             continue
+        # Already in the library (same file contents)? No need to add or analyze it again.
+        fp = media.fingerprint(dest)
+        known = db.find_by_fingerprint(fp)
+        if known:
+            dest.unlink(missing_ok=True)
+            skipped.append({"file": name, "reason": f"Already in the library (video #{known['id']})",
+                            "duplicate_of": known["id"]})
+            continue
         video_id = db.add_video(str(dest), name, "upload", dest.stat().st_size, info)
         if video_id:
+            db.set_fingerprint(video_id, fp)
             added_ids.append(video_id)
 
     queued = db.queue(ids=added_ids) if analyze and added_ids else 0
     if queued:
         worker.wake()
-    return {"added": len(added_ids), "skipped": skipped, "queued": queued}
+    duplicates = sum(1 for s in skipped if s.get("duplicate_of"))
+    return {"added": len(added_ids), "skipped": skipped, "duplicates": duplicates, "queued": queued}
 
 
 # ---------- library ----------
@@ -447,6 +459,7 @@ class SettingsRequest(BaseModel):
     auto_captions: bool | None = None
     heat_guard: bool | None = None
     rest_seconds: int | None = None
+    text_filter: str | None = None  # off | middle | any
 
 
 @app.post("/api/settings")
@@ -457,8 +470,83 @@ def update_settings(req: SettingsRequest):
         db.set_setting("heat_guard", None if req.heat_guard else "0")
     if req.rest_seconds is not None:
         db.set_setting("rest_seconds", str(max(0, min(req.rest_seconds, 300))) if req.rest_seconds > 0 else None)
+    if req.text_filter is not None:
+        if req.text_filter not in screentext.MODES:
+            raise HTTPException(400, "text_filter must be off, middle or any")
+        db.set_setting("text_filter", None if req.text_filter == screentext.DEFAULT_MODE else req.text_filter)
     return {"auto_captions": db.get_setting("auto_captions") == "1",
-            "heat_guard": worker.heat_guard(), "rest_seconds": worker.rest_seconds()}
+            "heat_guard": worker.heat_guard(), "rest_seconds": worker.rest_seconds(),
+            "text_filter": worker.text_filter()}
+
+
+# ---------- discarded videos (text on screen, copies) ----------
+
+class IdsRequest(BaseModel):
+    ids: list[int] = Field(default_factory=list)
+
+
+@app.post("/api/videos/analyze-anyway")
+def analyze_anyway(req: IdsRequest):
+    """Analyze discarded videos after all, skipping the text and copy checks."""
+    queued = db.analyze_anyway(req.ids)
+    if queued:
+        worker.wake()
+    return {"queued": queued}
+
+
+# Checking videos that were analyzed before the text filter existed, from their saved frames.
+log = logging.getLogger("analyzer.textcheck")
+text_check: dict | None = None
+_text_check_lock = threading.Lock()
+
+
+def _run_text_check(mode: str) -> None:
+    job = text_check
+    try:
+        for video_id, name in db.text_check_candidates():
+            if job["cancel"]:
+                break
+            frames = sorted((config.FRAMES_DIR / str(video_id)).glob("frame_*.jpg"))
+            job["checked"] += 1
+            if not frames:
+                job["no_frames"] += 1
+                continue
+            has_text, found = screentext.check(frames, mode)
+            if has_text and db.discard(video_id, "text", screen_text=found, only_if="done"):
+                job["discarded"] += 1
+                log.info("discarded %s: text on screen", name)
+        job["state"] = "cancelled" if job["cancel"] else "done"
+    except Exception as e:  # report it in the UI
+        log.exception("text check failed")
+        job["state"], job["error"] = "error", str(e)
+    finally:
+        job["finished_at"] = time.time()
+
+
+@app.post("/api/text-check")
+def start_text_check():
+    """Check already-analyzed videos for text on screen and discard those that have it."""
+    global text_check
+    mode = worker.text_filter()
+    if mode == "off":
+        raise HTTPException(400, "Turn on the text filter first.")
+    if not screentext.available():
+        raise HTTPException(400, "Text recognition is not available on this computer.")
+    with _text_check_lock:
+        if text_check and text_check["state"] == "running":
+            raise HTTPException(409, "Already checking.")
+        text_check = {"state": "running", "total": len(db.text_check_candidates()), "checked": 0,
+                      "discarded": 0, "no_frames": 0, "cancel": False, "error": None,
+                      "started_at": time.time(), "finished_at": None}
+        threading.Thread(target=_run_text_check, args=(mode,), name="text-check", daemon=True).start()
+    return text_check
+
+
+@app.post("/api/text-check/cancel")
+def cancel_text_check():
+    if text_check and text_check["state"] == "running":
+        text_check["cancel"] = True
+    return {"ok": True}
 
 
 # ---------- export copies with metadata ----------

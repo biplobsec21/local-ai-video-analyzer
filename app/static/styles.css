@@ -138,6 +138,13 @@ button { cursor: pointer; }
 .heat-opt small { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; }
 .heat-rest { margin-bottom: 8px; }
 #heat-dialog .hint + .hint { margin-top: 8px; }
+#text-dialog .hint { margin: 0 0 12px; }
+.text-modes { margin-bottom: 4px; }
+.text-modes .heat-opt { padding-bottom: 10px; }
+.text-check { display: flex; align-items: center; gap: 12px; justify-content: space-between; padding: 10px 12px; margin-bottom: 12px; border-radius: 8px; background: var(--soft); }
+.text-check .hint { margin: 0 !important; }
+.text-check .btn { flex: none; }
+.screen-text { margin: 8px 0 0; padding: 8px 10px; border-radius: 6px; background: rgb(0 0 0 / 5%); font-size: 12.5px; white-space: pre-line; max-height: 140px; overflow: auto; }
 .activity.cooling { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
 
 .main { padding: 0 28px 64px; min-width: 0; }
@@ -384,7 +391,8 @@ select {
 .pill.queued { background: var(--info-soft); color: var(--info); }
 .pill.analyzing { background: var(--warn-soft); color: var(--warn); }
 .pill.failed { background: var(--bad-soft); color: var(--bad); }
-.thumb .pill.queued, .thumb .pill.analyzing, .thumb .pill.failed { box-shadow: var(--shadow-sm); }
+.pill.discarded { background: var(--soft); color: var(--muted); }
+.thumb .pill.queued, .thumb .pill.analyzing, .thumb .pill.failed, .thumb .pill.discarded { box-shadow: var(--shadow-sm); }
 .thumb .pill.copy { left: auto; right: 8px; background: rgb(0 0 0 / 58%); color: #fff; box-shadow: none; }
 .working::before {
   content: ""; position: absolute; inset: 0; z-index: 1;

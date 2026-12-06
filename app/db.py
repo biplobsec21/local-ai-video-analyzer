@@ -21,8 +21,8 @@ CREATE TABLE IF NOT EXISTS videos (
     width         INTEGER,
     height        INTEGER,
     fingerprint   TEXT,                             -- size + hash of the start/middle/end bytes, finds copies
-    duplicate_of  INTEGER,                          -- id of the video whose results were copied
-    status        TEXT NOT NULL DEFAULT 'pending',  -- pending | queued | analyzing | done | failed
+    duplicate_of  INTEGER,                          -- id of the video this file is a copy of
+    status        TEXT NOT NULL DEFAULT 'pending',  -- pending | queued | analyzing | done | failed | discarded
     stage         TEXT,                             -- frames | vision while analyzing
     attempts      INTEGER NOT NULL DEFAULT 0,       -- failed tries since it was last queued by hand
     error         TEXT,
@@ -76,6 +76,11 @@ MIGRATIONS = {
     # "Transcribe again" jobs (speech only, no new analysis): NULL | queued | running
     "audio_job": "ALTER TABLE videos ADD COLUMN audio_job TEXT",
     "audio_queued_at": "ALTER TABLE videos ADD COLUMN audio_queued_at REAL",
+    # Discarded videos (not analyzed): 'text' (text on screen) | 'duplicate' (copy of another video)
+    "discard_reason": "ALTER TABLE videos ADD COLUMN discard_reason TEXT",
+    "screen_text": "ALTER TABLE videos ADD COLUMN screen_text TEXT",  # text found on screen, one line each
+    # "Analyze anyway": skip the text and copy checks for this video
+    "keep_anyway": "ALTER TABLE videos ADD COLUMN keep_anyway INTEGER NOT NULL DEFAULT 0",
 }
 
 INDEXES = """
@@ -91,7 +96,8 @@ CREATE INDEX IF NOT EXISTS idx_videos_seo      ON videos(seo_status, seo_queued_
 
 LIST_COLUMNS = (
     "id, file_path, file_name, folder, source, size_bytes, duration_sec, width, height, status, stage, "
-    "attempts, error, duplicate_of, category, subcategory, scene, model, analysis_ms, analyzed_at, updated_at, "
+    "attempts, error, duplicate_of, discard_reason, screen_text, category, subcategory, scene, model, analysis_ms, "
+    "analyzed_at, updated_at, "
     "seo_status, exported_path, audio_status, audio_lang, audio_job, "
     "CASE WHEN seo_status='done' THEN json_extract(seo_json, '$.title') END AS caption_title, "
     "CASE WHEN seo_status='done' THEN json_extract(seo_json, '$.title_language') END AS title_language"
@@ -136,6 +142,12 @@ def init_db() -> None:
         c.executemany(
             "UPDATE videos SET folder=? WHERE id=?",
             [(os.path.dirname(r["file_path"]), r["id"]) for r in missing],
+        )
+        # Copies used to get the original's results; now they are discarded (not analyzed, not exported).
+        c.execute(
+            "UPDATE videos SET status='discarded', discard_reason='duplicate', "
+            "seo_status=CASE WHEN seo_status IN ('queued','writing') THEN NULL ELSE seo_status END "
+            "WHERE status='done' AND duplicate_of IS NOT NULL AND keep_anyway=0"
         )
 
 
@@ -256,8 +268,9 @@ def _filters(status: str, category: str, folder: str, q: str) -> tuple[str, list
     where, args = [], []
     if status == "active":
         where.append("status IN ('queued','analyzing')")
-    elif status == "duplicate":
-        where.append("duplicate_of IS NOT NULL")
+    elif status in ("discarded_text", "discarded_duplicate"):
+        where.append("status='discarded' AND discard_reason=?")
+        args.append(status.split("_", 1)[1])
     elif status and status != "all":
         where.append("status = ?")
         args.append(status)
@@ -384,7 +397,7 @@ def folder_stats() -> list[dict]:
                           SUM(status='failed') AS failed,
                           SUM(status IN ('queued','analyzing')) AS active,
                           SUM(status='pending') AS pending,
-                          SUM(duplicate_of IS NOT NULL) AS duplicates
+                          SUM(status='discarded') AS discarded
                    FROM videos GROUP BY folder ORDER BY folder COLLATE NOCASE"""
             )
         ]
@@ -392,11 +405,12 @@ def folder_stats() -> list[dict]:
 
 def summary() -> dict:
     with connect() as c:
-        counts = {s: 0 for s in ("pending", "queued", "analyzing", "done", "failed")}
+        counts = {s: 0 for s in ("pending", "queued", "analyzing", "done", "failed", "discarded")}
         for r in c.execute("SELECT status, COUNT(*) n FROM videos GROUP BY status"):
             counts[r["status"]] = r["n"]
         counts["total"] = sum(counts.values())
-        counts["duplicate"] = c.execute("SELECT COUNT(*) FROM videos WHERE duplicate_of IS NOT NULL").fetchone()[0]
+        for r in c.execute("SELECT discard_reason, COUNT(*) n FROM videos WHERE status='discarded' GROUP BY 1"):
+            counts[f"discarded_{r['discard_reason']}"] = r["n"]
         counts["folders"] = c.execute("SELECT COUNT(DISTINCT folder) FROM videos").fetchone()[0]
         categories = [
             {"name": r["category"], "count": r["n"]}
@@ -475,11 +489,20 @@ def missing_fingerprints() -> list[tuple[int, str]]:
         ]
 
 
+def find_by_fingerprint(fingerprint: str) -> dict | None:
+    """Any video in the library with this fingerprint (used to skip uploads that are already there)."""
+    with connect() as c:
+        row = c.execute("SELECT id, file_name FROM videos WHERE fingerprint=? ORDER BY id LIMIT 1",
+                        (fingerprint,)).fetchone()
+        return dict(row) if row else None
+
+
 def find_original(fingerprint: str, exclude_id: int) -> dict | None:
-    """An already-analyzed video with the same fingerprint, if there is one."""
+    """An already-checked video with the same fingerprint (analyzed, or discarded for text), if there is one."""
     with connect() as c:
         row = c.execute(
-            "SELECT * FROM videos WHERE fingerprint=? AND id<>? AND status='done' AND duplicate_of IS NULL "
+            "SELECT * FROM videos WHERE fingerprint=? AND id<>? AND duplicate_of IS NULL "
+            "AND (status='done' OR (status='discarded' AND discard_reason='text')) "
             "ORDER BY id LIMIT 1",
             (fingerprint, exclude_id),
         ).fetchone()
@@ -501,13 +524,53 @@ def save_analysis(video_id: int, result: dict, model: str, frame_count: int, ms:
     with connect() as c:
         c.execute(
             """UPDATE videos SET status='done', stage=NULL, error=NULL, attempts=0, duplicate_of=?,
-                   category=?, subcategory=?, scene=?, description=?, analysis_json=?,
+                   discard_reason=NULL, category=?, subcategory=?, scene=?, description=?, analysis_json=?,
                    model=?, frame_count=?, analysis_ms=?, analyzed_at=?, updated_at=?
                WHERE id=?""",
             (duplicate_of, result["category"], result["subcategory"], result["scene"], result["description"],
              json.dumps(result, ensure_ascii=False), model, frame_count, ms, now, now, video_id),
         )
         _write_tags(c, video_id, result)
+
+
+def discard(video_id: int, reason: str, duplicate_of: int | None = None,
+            screen_text: list[str] | None = None, only_if: str | None = None) -> bool:
+    """Set a video aside without analyzing it: text on screen, or a copy of another video.
+
+    only_if: change it only while it still has this status (for the background library check).
+    """
+    now = time.time()
+    with connect() as c:
+        return c.execute(
+            """UPDATE videos SET status='discarded', stage=NULL, error=NULL, attempts=0, discard_reason=?,
+                   duplicate_of=?, screen_text=?, analyzed_at=?, updated_at=?,
+                   seo_status=CASE WHEN seo_status IN ('queued','writing') THEN NULL ELSE seo_status END
+               WHERE id=? AND status=COALESCE(?, status)""",
+            (reason, duplicate_of, "\n".join(screen_text) if screen_text else None, now, now, video_id, only_if),
+        ).rowcount > 0
+
+
+def analyze_anyway(ids: list[int]) -> int:
+    """Queue discarded videos for a full analysis, skipping the text and copy checks."""
+    now = time.time()
+    total = 0
+    with connect() as c:
+        for chunk in range(0, len(ids), 900):
+            part = ids[chunk:chunk + 900]
+            marks = ",".join("?" * len(part))
+            total += c.execute(
+                f"UPDATE videos SET keep_anyway=1, status='queued', stage=NULL, attempts=0, queued_at=?, "
+                f"updated_at=? WHERE id IN ({marks}) AND status='discarded'",
+                [now, now, *part],
+            ).rowcount
+    return total
+
+
+def text_check_candidates() -> list[tuple[int, str]]:
+    """Analyzed videos to check for text on screen (from their saved frames)."""
+    with connect() as c:
+        return [(r["id"], r["file_name"]) for r in c.execute(
+            "SELECT id, file_name FROM videos WHERE status='done' AND keep_anyway=0 ORDER BY id")]
 
 
 def record_failure(video_id: int, error: str, max_attempts: int) -> bool:

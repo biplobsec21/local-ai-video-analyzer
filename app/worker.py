@@ -3,7 +3,8 @@
 Built for long unattended runs (days, 100K videos):
 - pause / resume (remembered across restarts) and cancel
 - failed videos are retried automatically, up to config.MAX_ATTEMPTS tries
-- copies of an already-analyzed video reuse its results instead of running the model again
+- copies of a video that is already in the library are discarded, not analyzed again
+- videos with text over the picture (captions, titles) are discarded before the model runs (setting)
 - if the drive is unplugged or Ollama stops, the queue pauses itself instead of failing every video
 - the Mac is kept from idle-sleeping while the queue runs
 - heat: waits for the Mac to cool down when macOS reports it is hot, and can rest between videos
@@ -17,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import analyzer, config, db, heat, media, seo, transcribe
+from . import analyzer, config, db, heat, media, screentext, seo, transcribe
 
 log = logging.getLogger("analyzer.worker")
 
@@ -48,7 +49,8 @@ class Worker:
 
     @staticmethod
     def _new_batch(started_at: float | None) -> dict:
-        return {"done": 0, "failed": 0, "duplicates": 0, "retried": 0, "started_at": started_at, "finished_at": None}
+        return {"done": 0, "failed": 0, "duplicates": 0, "text": 0, "retried": 0,
+                "started_at": started_at, "finished_at": None}
 
     # ---------- control ----------
 
@@ -101,6 +103,13 @@ class Worker:
     def skip_cooling(self) -> None:
         """Stop waiting (cool-down or rest) and start the next video now."""
         self._skip.set()
+
+    # ---------- text on screen ----------
+
+    @staticmethod
+    def text_filter() -> str:
+        mode = db.get_setting("text_filter") or screentext.DEFAULT_MODE
+        return mode if mode in screentext.MODES else screentext.DEFAULT_MODE
 
     # ---------- heat ----------
 
@@ -189,7 +198,7 @@ class Worker:
             outcome = self._process(job)
             if outcome in self.batch:
                 self.batch[outcome] += 1
-            # Copies reuse results (no model time), so they need no rest.
+            # Discarded videos (copies, text on screen) used no model time, so they need no rest.
             self._worked = outcome in ("done", "retried", "failed")
 
     def _sleep(self) -> None:
@@ -219,7 +228,7 @@ class Worker:
     # ---------- one video ----------
 
     def _process(self, job: dict) -> str:
-        """Analyze one video. Returns done | duplicates | retried | failed | paused."""
+        """Analyze one video. Returns done | duplicates | text | retried | failed | paused."""
         video_id = job["id"]
         path = Path(job["file_path"])
         self.current = {"id": video_id, "file_name": job["file_name"], "stage": "frames", "started_at": time.time()}
@@ -227,24 +236,19 @@ class Worker:
         try:
             self._check_file(path)
 
-            # Same bytes as a video we already analyzed? Reuse its results: no model time needed.
+            # "Analyze anyway" (keep_anyway) skips the copy and text checks.
+            keep = bool(job.get("keep_anyway"))
+
+            # Same bytes as a video already in the library? Discard it: no need to analyze it twice.
             fp = job["fingerprint"] or media.fingerprint(path)
             if not job["fingerprint"]:
                 db.set_fingerprint(video_id, fp)
-            original = db.find_original(fp, video_id)
+            original = None if keep else db.find_original(fp, video_id)
             if original:
-                result = json.loads(original["analysis_json"])
-                db.save_analysis(video_id, result, original["model"], original["frame_count"] or 0,
-                                 int((time.perf_counter() - started) * 1000), duplicate_of=original["id"])
+                db.discard(video_id, "duplicate", duplicate_of=original["id"])
                 if not job["duration_sec"]:
                     db.update_probe(video_id, original)
-                db.copy_transcript(original["id"], video_id)
-                captions = db.captions_of(original["id"])
-                if captions:
-                    db.save_captions(video_id, captions)
-                elif self._auto_captions():
-                    db.queue_captions(ids=[video_id])
-                log.info("duplicate %s -> same as #%d", job["file_name"], original["id"])
+                log.info("discarded %s: copy of #%d", job["file_name"], original["id"])
                 return "duplicates"
 
             duration, width, height = job["duration_sec"], job["width"], job["height"]
@@ -261,6 +265,16 @@ class Worker:
                 columns = 2 if len(frames) <= 4 else 3
                 images = [media.contact_sheet(frames, frames[0].parent / "sheet.jpg", columns=columns)]
                 sheet_of = len(frames)
+
+            # Text over the picture (captions, titles, labels)? Discard it before spending model time.
+            mode = self.text_filter()
+            if not keep and mode != "off" and screentext.available():
+                self._set_stage(video_id, "text")
+                has_text, found = screentext.check(frames, mode)
+                if has_text:
+                    db.discard(video_id, "text", screen_text=found)
+                    log.info("discarded %s: text on screen (%s)", job["file_name"], " | ".join(found[:3]))
+                    return "text"
 
             # Listen: transcribe speech so the model knows what is said, not only what is seen.
             # A transcript the user edited by hand is kept (only "Transcribe again" replaces it).

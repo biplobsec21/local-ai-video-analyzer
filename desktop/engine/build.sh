@@ -26,6 +26,7 @@ uv run --with pyinstaller pyinstaller \
   --collect-submodules uvicorn \
   --collect-submodules app \
   --hidden-import python_multipart --hidden-import multipart \
+  --hidden-import objc --hidden-import Foundation --hidden-import Vision \
   "$HERE/run_engine.py"
 
 cp "$HERE/dist/footage-engine" "$OUT/footage-engine-$TRIPLE"

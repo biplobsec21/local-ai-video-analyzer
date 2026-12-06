@@ -60,9 +60,6 @@ async def revalidate_static(request, call_next):
     return response
 
 
-@app.get("/", include_in_schema=False)
-def index():
-    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 # ---------- status ----------
@@ -686,3 +683,28 @@ def stream(video_id: int):
     if not path.exists():
         raise HTTPException(404, "File not found. Is the drive connected?")
     return FileResponse(path)
+
+
+# ---------- pages ----------
+# Home is /, and each tool's page is /<id>, from static/tools/<id>/index.html (see static/tools/registry.js).
+# Registered last so it never shadows an API route.
+
+TOOLS_DIR = STATIC_DIR / "tools"
+TOOL_ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
+
+def _page(path: Path) -> FileResponse:
+    return FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/", include_in_schema=False)
+def home():
+    return _page(STATIC_DIR / "home" / "index.html")
+
+
+@app.get("/{tool_id}", include_in_schema=False)
+def tool_page(tool_id: str):
+    page = TOOLS_DIR / tool_id / "index.html"
+    if not TOOL_ID.match(tool_id) or not page.is_file():
+        raise HTTPException(404, "There is no tool at this address.")
+    return _page(page)

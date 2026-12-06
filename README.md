@@ -37,6 +37,7 @@ No cloud, no API keys, no per-video cost. Your footage never leaves your compute
 - [Settings](#%EF%B8%8F-settings)
 - [Performance](#-performance)
 - [How it works](#-how-it-works)
+- [Tools: adding a new one](#-tools-adding-a-new-one)
 - [Troubleshooting](#-troubleshooting)
 - [Roadmap](#-roadmap)
 
@@ -120,7 +121,8 @@ cd local-ai-video-analyzer
 
 `setup.sh` installs the tools with Homebrew, starts Ollama, downloads the AI models (~5 GB) and the Python packages.
 It is safe to run again: anything already installed or downloaded is skipped.
-`start.sh` starts the app and opens **http://127.0.0.1:8765** in your browser.
+`start.sh` starts the app and opens **http://127.0.0.1:8765** in your browser. That's the home page with every tool;
+Footage Analyzer itself is at **http://127.0.0.1:8765/footage-analyzer**.
 
 | Setup option | What it does |
 |---|---|
@@ -312,6 +314,46 @@ flowchart LR
   read reliably (e.g. Bangla on screen), because a confident wrong tag is worse than none.
 
 **Tech stack:** Python 3.12 · FastAPI · SQLite · vanilla HTML/CSS/JS (no build step) · Ollama · whisper.cpp · ffmpeg · exiftool.
+
+---
+
+## 🧰 Tools: adding a new one
+
+The app holds several independent tools. Each has its own page and address, and they share only the layout and
+the look. The sidebar on the left (collapse it with the button at the bottom or <kbd>⌘</kbd> <kbd>\\</kbd>) and the
+home page are both built from one list.
+
+| Address | Page |
+|---|---|
+| `/` | Home: a card for every tool |
+| `/footage-analyzer` | Footage Analyzer |
+| `/download` | Download Any Content (coming soon) |
+
+```
+app/static/
+├── shared/                  used by every page
+│   ├── theme.css            colors (light and dark), base styles, buttons
+│   ├── shell.css            the sidebar, page layout, empty states
+│   ├── shell.js             builds the sidebar from the tool list
+│   ├── icons.js             icons for the sidebar and home page
+│   └── boot.js, html.js     small helpers
+├── home/                    the home page
+└── tools/
+    ├── registry.js          ← THE list of tools
+    ├── footage-analyzer/    index.html, app.js, styles.css
+    └── download/            index.html, download.css
+```
+
+**To add a tool:**
+
+1. Copy `app/static/tools/download/` to `app/static/tools/<your-id>/` and build the tool there: its own HTML,
+   scripts and styles. Keep the `with-rail` body class, `data-tool="<your-id>"` and the empty `<nav id="rail">`, and
+   load `/static/shared/theme.css`, `shell.css`, `boot.js` and `shell.js` as that page does.
+2. Add one entry to `app/static/tools/registry.js`: `id` (also the folder name and the address), `name`,
+   `description` and `icon` (a name from `shared/icons.js`).
+
+That's all. The server opens `/<your-id>` from the folder by itself, and the sidebar and home page pick up the
+new entry. A tool that needs its own server endpoints adds them under `/api/<your-id>/...` in `app/`.
 
 ---
 

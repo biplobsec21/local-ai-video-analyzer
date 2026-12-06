@@ -1,0 +1,33 @@
+/*
+ * Every tool in the app, in menu order: the ONE place a tool is registered.
+ * The sidebar and the home page are built from this list.
+ *
+ * To add a tool:
+ *   1. Make a folder app/static/tools/<id>/ with an index.html (copy tools/download/ to start).
+ *      Its own scripts and styles go in that folder too.
+ *   2. Add an entry below.
+ * The server opens /<id> from that folder by itself, so nothing else needs changing.
+ *
+ *   id          folder name and URL (/<id>): lowercase letters, digits and dashes
+ *   name        shown in the sidebar and on the home page
+ *   description one sentence for the home page
+ *   icon        a name from shared/icons.js
+ *   soon        true while the tool is only a placeholder ("Coming soon" on the home page)
+ */
+export const TOOLS = [
+  {
+    id: 'footage-analyzer',
+    name: 'Footage Analyzer',
+    description: 'Tag, describe, transcribe and caption your videos with AI that runs on this Mac.',
+    icon: 'film',
+  },
+  {
+    id: 'download',
+    name: 'Download Any Content',
+    description: 'Save videos and other content from the web to this Mac.',
+    icon: 'download',
+    soon: true,
+  },
+];
+
+export const toolPath = (tool) => `/${tool.id}`;

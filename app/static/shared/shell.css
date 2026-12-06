@@ -1,0 +1,99 @@
+/* Shared layout: the tool sidebar ("rail") and building blocks for simple tool pages. */
+:root {
+  --rail-w: 232px;
+  --rail-bg: #edf0ec;
+}
+html.rail-collapsed { --rail-w: 64px; }
+@media (prefers-color-scheme: dark) {
+  :root { --rail-bg: #0c0f0e; }
+}
+
+body.with-rail { padding-left: var(--rail-w); }
+
+/* ---------- the rail ---------- */
+.rail {
+  position: fixed; top: 0; bottom: 0; left: 0; z-index: 15; width: var(--rail-w);
+  display: flex; flex-direction: column; gap: 2px; padding: 16px 10px 12px;
+  background: var(--rail-bg); border-right: 1px solid var(--line);
+}
+.rail-label {
+  margin: 14px 12px 4px; font-size: 11px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--muted);
+}
+.rail-item {
+  position: relative; display: flex; align-items: center; gap: 11px; width: 100%; min-height: 40px; padding: 0 12px;
+  border: 0; border-radius: 10px; background: none; color: var(--ink-2); font-weight: 550; text-align: left;
+  text-decoration: none; line-height: 1.25; transition: background .12s, color .12s;
+}
+.rail-item .ic { width: 20px; height: 20px; }
+.rail-text { min-width: 0; padding: 4px 0; }
+.rail-item:hover { background: var(--hover); color: var(--ink); }
+.rail-item[aria-current="page"] { background: var(--accent-soft); color: var(--accent); font-weight: 650; }
+.rail-item[aria-current="page"]::before {
+  content: ""; position: absolute; left: -10px; top: 9px; bottom: 9px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent);
+}
+.rail-toggle { margin-top: auto; color: var(--muted); }
+
+/* icons only */
+html.rail-collapsed .rail-text, html.rail-collapsed .rail-label { display: none; }
+html.rail-collapsed .rail-item { justify-content: center; padding: 0; }
+html.rail-collapsed .rail-label + .rail-item { margin-top: 14px; }
+html.rail-collapsed .rail-toggle .ic { transform: scaleX(-1); }
+html.rail-collapsed .rail-item[data-tip]:hover::after {
+  content: attr(data-tip); position: absolute; left: calc(100% + 10px); top: 50%; transform: translateY(-50%);
+  padding: 5px 10px; border-radius: 8px; background: var(--ink); color: var(--panel); font-size: 12.5px; font-weight: 550;
+  white-space: nowrap; pointer-events: none; box-shadow: var(--shadow-lg);
+}
+html.rail-collapsed .rail-item[aria-current="page"]::before { left: -10px; }
+
+/* medium windows: always icons only, no toggle */
+@media (max-width: 1100px) {
+  :root { --rail-w: 64px; }
+  .rail-text, .rail-label { display: none; }
+  .rail-item { justify-content: center; padding: 0; }
+  .rail-label + .rail-item { margin-top: 14px; }
+  .rail-item[data-tip]:hover::after {
+    content: attr(data-tip); position: absolute; left: calc(100% + 10px); top: 50%; transform: translateY(-50%);
+    padding: 5px 10px; border-radius: 8px; background: var(--ink); color: var(--panel); font-size: 12.5px; font-weight: 550;
+    white-space: nowrap; pointer-events: none; box-shadow: var(--shadow-lg);
+  }
+  .rail-toggle { display: none; }
+}
+
+/* small windows: the rail becomes a bar across the top */
+@media (max-width: 760px) {
+  body.with-rail { padding-left: 0; }
+  .rail {
+    position: static; width: auto; flex-direction: row; align-items: center; gap: 4px; padding: 8px 12px;
+    border-right: 0; border-bottom: 1px solid var(--line); overflow-x: auto;
+  }
+  .rail-item { width: auto; min-height: 36px; padding: 0 12px; justify-content: flex-start; flex: none; white-space: nowrap; }
+  .rail-label + .rail-item { margin-top: 0; }
+  .rail-item .rail-text { display: inline; }
+  .rail-item[aria-current="page"]::before { display: none; }
+  .rail-item[data-tip]:hover::after { display: none; }
+}
+
+/* ---------- building blocks for simple tool pages ---------- */
+.page { max-width: 1040px; margin: 0 auto; padding: 40px 32px 64px; }
+.page-head { display: flex; align-items: center; gap: 16px; margin-bottom: 28px; }
+.page-head h1 { font-size: 26px; letter-spacing: -.015em; }
+.page-head p { margin-top: 2px; color: var(--muted); font-size: 15px; }
+.tile {
+  display: grid; place-items: center; flex: none; width: 48px; height: 48px; border-radius: 14px;
+  background: var(--accent-soft); color: var(--accent);
+}
+.tile .ic { width: 24px; height: 24px; }
+.empty-state {
+  display: grid; justify-items: center; gap: 10px; padding: 64px 24px; text-align: center;
+  background: var(--panel); border: 1.5px dashed var(--line); border-radius: 16px;
+}
+.empty-state .tile { width: 60px; height: 60px; border-radius: 18px; margin-bottom: 6px; }
+.empty-state .tile .ic { width: 28px; height: 28px; }
+.empty-state h2 { font-size: 19px; }
+.empty-state p { max-width: 460px; color: var(--muted); }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 11px; border-radius: 99px;
+  background: var(--soft); color: var(--muted); font-size: 12.5px; font-weight: 600;
+}
+.chip .ic { width: 14px; height: 14px; }
+@media (max-width: 760px) { .page { padding: 24px 16px 48px; } }

@@ -48,6 +48,11 @@ def preflight(project: dict) -> tuple[str, list[dict], dict[int, dict]]:
         raise RenderError(config.FFMPEG_HINT)
     if not Path(project["audio_path"]).exists():
         raise RenderError("The narration file of this project is missing. Upload it again as a new project.")
+    if project.get("id") is not None:
+        moved = store.relink_clips(project["id"])  # footage re-imported under a new library id
+        if moved:
+            project["timeline"] = [{**c, "video_id": moved.get(c["video_id"], c["video_id"])}
+                                   for c in project.get("timeline") or []]
     clips = timeline.normalize(project.get("timeline"), project["duration"])
     if not clips:
         raise RenderError("There is no footage on the timeline yet. Pick clips for the segments first.")

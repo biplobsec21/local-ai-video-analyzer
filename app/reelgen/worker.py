@@ -231,6 +231,11 @@ class ReelWorker:
             store.finish_job(job["id"], "failed", str(e))
             self._set_stage(project["id"], before if before != "exported" else "ready")
             return
+        try:  # before the job shows as done, so the reel's export list already has it
+            store.record_export(project, timeline.normalize(project.get("timeline"), project["duration"]), path,
+                                job_id=job["id"])
+        except Exception:
+            log.exception("could not record the export of reel %s (%s)", project["id"], path)
         store.finish_job(job["id"], "done", output_path=str(path))
         try:
             store.update_project(project["id"], {"stage": "exported", "note": None, "last_export_path": str(path)})

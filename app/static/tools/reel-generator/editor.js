@@ -79,6 +79,7 @@ export async function openEditor(id) {
     search: { q: '', category: '', items: [], total: 0, loading: false, done: false },
   });
   $('#zoom').value = 0;
+  $('#ed-saved').textContent = ''; // not the state of the reel open before
   if (!preview) setupPreview();
   if (!catalog) catalog = await api('/catalog');
   try {
@@ -321,6 +322,7 @@ $('#ed-note').addEventListener('click', async (e) => {
     ed.conflict = false;
     await loadProject();
     ed.undo = []; ed.redo = []; ed.seq = 0; ed.savedSeq = 0;
+    $('#ed-saved').textContent = '';
     renderAll();
     requestLayout(0);
   }

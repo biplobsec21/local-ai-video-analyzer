@@ -10,8 +10,8 @@ __all__ = ["router", "start", "stop"]
 
 
 def start() -> None:
-    store.init()
-    worker.start()
+    if store.init():  # if reels.db could not be upgraded, the page says so and nothing runs
+        worker.start()
 
 
 def stop() -> None:

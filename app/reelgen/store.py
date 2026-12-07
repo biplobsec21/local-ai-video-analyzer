@@ -1,80 +1,38 @@
 """Reel Generator's own database (reels.db in the data folder). The library (library.db) is only read.
 
-projects     one reel: its main audio, transcript, chosen footage (timeline), look (settings) and stage
+projects     one reel: its main audio, look (settings), stage and version
+segments     its sentences; clips: its timeline (see rows.py); exports: every exported file, frozen
 suggestions  ranked library clips for each transcript segment, with the terms that matched
 jobs         background work: transcribe, suggest and export, one at a time
 settings     key/value: default project settings, the last export folder
+
+The schema is upgraded by schema.py. The rest of the app sees a project as a dict with transcript, keywords,
+timeline and settings values, assembled from the rows.
 
 Every change to a project's content bumps its `version`. The editor sends the version it loaded; a save made from an
 older version is refused (StaleVersion), so a background job and the editor never overwrite each other.
 """
 
 import json
+import logging
 import shutil
 import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from .. import config
+from .. import config, db
+from . import rows, schema
+
+log = logging.getLogger("reelgen.store")
 
 DB_PATH = config.DATA_DIR / "reels.db"
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS projects (
-    id               INTEGER PRIMARY KEY AUTOINCREMENT,
-    name             TEXT NOT NULL,
-    source_name      TEXT NOT NULL,
-    audio_path       TEXT NOT NULL,
-    duration         REAL NOT NULL DEFAULT 0,
-    language         TEXT,
-    language_name    TEXT,
-    stage            TEXT NOT NULL DEFAULT 'waiting',
-    note             TEXT,              -- why the project is waiting or failed
-    version          INTEGER NOT NULL DEFAULT 1,
-    transcript_json  TEXT,              -- {status, language, segments: [{start, end, text, edited, words: [...]}]}
-    keywords_json    TEXT,              -- per segment: {keywords: [...], category}
-    timeline_json    TEXT,              -- clips: [{video_id, start, end, in_point, segment, manual}]
-    settings_json    TEXT,
-    last_export_path TEXT,
-    created_at       REAL NOT NULL,
-    updated_at       REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS suggestions (
-    project_id   INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    segment      INTEGER NOT NULL,
-    rank         INTEGER NOT NULL,
-    video_id     INTEGER NOT NULL,
-    score        REAL NOT NULL,
-    matched_json TEXT,
-    PRIMARY KEY (project_id, segment, rank)
-);
-CREATE TABLE IF NOT EXISTS jobs (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    kind        TEXT NOT NULL,                   -- transcribe | suggest | export
-    status      TEXT NOT NULL DEFAULT 'queued',  -- queued | running | done | failed | canceled
-    params_json TEXT,
-    progress    REAL NOT NULL DEFAULT 0,
-    eta         REAL,
-    step        TEXT,
-    error       TEXT,
-    output_path TEXT,
-    retry_at    REAL,
-    created_at  REAL NOT NULL,
-    started_at  REAL,
-    finished_at REAL
-);
-CREATE TABLE IF NOT EXISTS settings (
-    key   TEXT PRIMARY KEY,
-    value TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, id);
-CREATE INDEX IF NOT EXISTS idx_jobs_project ON jobs(project_id, id);
-"""
+# Set when reels.db could not be upgraded: the Reel Generator then stays off and its page says why.
+MIGRATION_ERROR: str | None = None
 
 STAGES = ("waiting", "transcribing", "transcribed", "suggesting", "ready", "exporting", "exported", "failed")
-JSON_FIELDS = ("transcript", "keywords", "timeline", "settings")
+ROW_FIELDS = ("transcript", "keywords", "timeline")  # stored as rows (rows.py)
 CONTENT_FIELDS = {"transcript", "keywords", "timeline", "settings", "name"}
 
 
@@ -101,13 +59,22 @@ def connect():
         conn.close()
 
 
-def init() -> None:
+def init() -> bool:
+    """Create or upgrade reels.db. False (with MIGRATION_ERROR set) if the upgrade failed."""
+    global MIGRATION_ERROR
     config.REELS_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        schema.migrate(DB_PATH)
+    except (schema.MigrationError, sqlite3.Error) as e:
+        log.exception("reels.db could not be upgraded")
+        MIGRATION_ERROR = (f"The Reel Generator's database could not be upgraded ({e}). It was left as it was; "
+                           "the app's log has the details.")
+        return False
+    MIGRATION_ERROR = None
     with connect() as c:
-        c.execute("PRAGMA journal_mode = WAL")
-        c.executescript(SCHEMA)
         # work cut off by quitting the app runs again
         c.execute("UPDATE jobs SET status='queued', progress=0, step=NULL WHERE status='running'")
+    return True
 
 
 def project_dir(project_id: int) -> Path:
@@ -130,15 +97,6 @@ def set_setting(key: str, value) -> None:
 
 # ---------- projects ----------
 
-def _project(row: sqlite3.Row | None) -> dict | None:
-    if row is None:
-        return None
-    p = dict(row)
-    for field in JSON_FIELDS:
-        p[field] = json.loads(p.pop(f"{field}_json") or "null")
-    return p
-
-
 def create_project(name: str, source_name: str, duration: float, settings: dict) -> int:
     now = time.time()
     with connect() as c:
@@ -157,48 +115,89 @@ def set_audio(project_id: int, path: Path, duration: float) -> None:
 
 def get_project(project_id: int) -> dict | None:
     with connect() as c:
-        return _project(c.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone())
+        return rows.read_project(c, project_id)
 
 
 LIST_COLUMNS = ("id, name, source_name, duration, language, language_name, stage, note, version, last_export_path, "
-                "created_at, updated_at, json_extract(transcript_json, '$.status') AS speech, "
-                "json_array_length(json_extract(transcript_json, '$.segments')) AS segments, "
-                "json_array_length(timeline_json) AS clips, json_extract(timeline_json, '$[0].video_id') AS cover")
+                "created_at, updated_at, speech_status AS speech, "
+                "(SELECT COUNT(*) FROM segments s WHERE s.project_id = projects.id) AS segments, "
+                "(SELECT COUNT(*) FROM clips c WHERE c.project_id = projects.id) AS clips, "
+                "(SELECT video_id FROM clips c WHERE c.project_id = projects.id ORDER BY position LIMIT 1) AS cover")
 
 
 def list_projects() -> list[dict]:
     with connect() as c:
-        rows = [dict(r) for r in c.execute(f"SELECT {LIST_COLUMNS} FROM projects ORDER BY id DESC")]
+        rows_ = [dict(r) for r in c.execute(f"SELECT {LIST_COLUMNS} FROM projects ORDER BY id DESC")]
         jobs = {}
         for j in c.execute("SELECT * FROM jobs WHERE id IN (SELECT MAX(id) FROM jobs GROUP BY project_id, kind)"):
             jobs.setdefault(j["project_id"], {})[j["kind"]] = _job(j)
-    for r in rows:
+    for r in rows_:
         r["jobs"] = jobs.get(r["id"], {})
-    return rows
+    return rows_
 
 
 def update_project(project_id: int, fields: dict, version: int | None = None) -> int:
-    """Write fields (JSON fields as Python values). With `version`, refuse if the project has moved on.
-    Returns the new version."""
-    sets, args = [], []
-    for key, value in fields.items():
-        if key in JSON_FIELDS:
-            sets.append(f"{key}_json=?")
-            args.append(None if value is None else json.dumps(value, ensure_ascii=False))
-        else:
-            sets.append(f"{key}=?")
-            args.append(value)
+    """Write fields (transcript, keywords, timeline and settings as Python values). With `version`, refuse if
+    the project has moved on. Returns the new version."""
+    library = rows.library_rows(c["video_id"] for c in fields.get("timeline") or [])
     with connect() as c:
         row = c.execute("SELECT version FROM projects WHERE id=?", (project_id,)).fetchone()
         if row is None:
             raise KeyError(project_id)
         if version is not None and version != row["version"]:
             raise StaleVersion(row["version"])
+        cols: dict = {}
+        if "transcript" in fields:
+            cols.update(rows.write_transcript(c, project_id, fields["transcript"]))
+        if "keywords" in fields:
+            rows.write_keywords(c, project_id, fields["keywords"])
+        if "timeline" in fields:
+            rows.write_clips(c, project_id, fields["timeline"], library)
+        for key, value in fields.items():
+            if key == "settings":
+                cols["settings_json"] = None if value is None else json.dumps(value, ensure_ascii=False)
+            elif key not in ROW_FIELDS:
+                cols[key] = value
         # Only content bumps the version; stage and notes change under an open editor all the time.
         new = row["version"] + (1 if CONTENT_FIELDS & fields.keys() else 0)
-        c.execute(f"UPDATE projects SET {', '.join([*sets, 'version=?', 'updated_at=?'])} WHERE id=?",
-                  [*args, new, time.time(), project_id])
+        cols.update(version=new, updated_at=time.time())
+        c.execute(f"UPDATE projects SET {', '.join(f'{k}=?' for k in cols)} WHERE id=?", [*cols.values(), project_id])
         return new
+
+
+def relink_clips(project_id: int) -> dict[int, int]:
+    """Point clips whose library video is gone (or is now another file) at the analyzed library video with the
+    same fingerprint, e.g. after the video was removed and imported again. Returns {old id: new id}. The version
+    is not bumped: for the user nothing changed."""
+    with connect() as c:
+        kept = {r["video_id"]: r["video_fingerprint"] for r in c.execute(
+            "SELECT DISTINCT video_id, video_fingerprint FROM clips WHERE project_id=? AND video_fingerprint IS NOT NULL",
+            (project_id,))}
+    if not kept:
+        return {}
+    library = rows.library_rows(kept)
+    lost = {vid: fp for vid, fp in kept.items()
+            if vid not in library or (library[vid]["fingerprint"] and library[vid]["fingerprint"] != fp)}
+    if not lost:
+        return {}
+    moved: dict[int, int] = {}
+    with db.connect() as lc:
+        for vid, fp in lost.items():
+            r = lc.execute("SELECT id FROM videos WHERE fingerprint=? AND status='done' ORDER BY duplicate_of IS NOT "
+                           "NULL, id LIMIT 1", (fp,)).fetchone()
+            if r and r["id"] != vid:
+                moved[vid] = r["id"]
+    if not moved:
+        return {}
+    found = rows.library_rows(moved.values())
+    with connect() as c:
+        for old, new in moved.items():
+            lib = found.get(new) or {}
+            c.execute("UPDATE clips SET video_id=?, category=?, tags_json=? WHERE project_id=? AND video_id=?",
+                      (new, lib.get("category"), json.dumps(lib.get("tags") or [], ensure_ascii=False),
+                       project_id, old))
+    log.info("reel %s: footage found again under new library ids %s", project_id, moved)
+    return moved
 
 
 def set_stage(project_id: int, stage: str, note: str | None = None) -> None:
@@ -206,14 +205,36 @@ def set_stage(project_id: int, stage: str, note: str | None = None) -> None:
 
 
 def delete_project(project_id: int) -> bool:
-    """Remove the project, its jobs and its own folder (uploaded audio, waveform, render work).
-    Library footage and exported reels are elsewhere and are not touched."""
+    """Remove the project, its sentences, clips, suggestions, jobs and its own folder (uploaded audio, waveform,
+    render work). Its export records stay (with no project). Library footage and exported files are elsewhere
+    and are not touched."""
     with connect() as c:
         gone = c.execute("DELETE FROM projects WHERE id=?", (project_id,)).rowcount
     folder = project_dir(project_id)
     if folder.is_dir() and folder.resolve().parent == config.REELS_DIR.resolve():
         shutil.rmtree(folder, ignore_errors=True)
     return bool(gone)
+
+
+# ---------- export records ----------
+
+def record_export(project: dict, clips: list[dict], path: Path, job_id: int | None = None) -> int:
+    """Record a finished export from the project dict that was rendered (not a reload, so edits made while
+    rendering don't leak in), with the library details its clips have now."""
+    probe = rows.probe_output(path)
+    library = rows.library_rows(cl["video_id"] for cl in clips)
+    with connect() as c:
+        return rows.insert_export(c, project, clips, path, probe, library, job_id=job_id)
+
+
+def list_exports(project_id: int | None = None, limit: int = 50, offset: int = 0) -> tuple[list[dict], int]:
+    with connect() as c:
+        return rows.list_exports(c, project_id, limit, offset)
+
+
+def get_export(export_id: int) -> dict | None:
+    with connect() as c:
+        return rows.get_export(c, export_id)
 
 
 # ---------- suggestions ----------

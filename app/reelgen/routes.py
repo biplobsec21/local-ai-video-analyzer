@@ -63,8 +63,11 @@ def status():
         "transcribe": ok,
         "transcribe_hint": reason,
         "current": {"id": cur["id"], "kind": cur["kind"], "project_id": cur["project_id"]} if cur else None,
-        "export_folder": store.get_setting("export_folder") or str(config.REEL_EXPORT_DIR),
-        **store.queue_counts(),
+        "db_error": store.MIGRATION_ERROR,
+        **({} if store.MIGRATION_ERROR else {
+            "export_folder": store.get_setting("export_folder") or str(config.REEL_EXPORT_DIR),
+            **store.queue_counts(),
+        }),
     }
 
 
@@ -122,6 +125,7 @@ def upload(files: list[UploadFile] = File(...)):  # noqa: B008 (FastAPI's way to
 
 @router.get("/projects/{project_id}")
 def get_project(project_id: int):
+    store.relink_clips(project_id)  # footage re-imported under a new library id is found again
     p = _project_or_404(project_id)
     p["settings"] = effects.clean_settings(p.get("settings"))
     p["jobs"] = {k: store.latest_job(project_id, k) for k in ("transcribe", "suggest", "export")}
@@ -325,6 +329,24 @@ def export(project_id: int, body: ExportBody):
     return {"job": job, "folder": str(folder)}
 
 
+# ---------- export records (read only) ----------
+
+@router.get("/exports")
+def list_exports(project_id: int | None = None, limit: int = 50, offset: int = 0):
+    """Exported files, newest first (optionally of one reel), each saying whether the file is still there."""
+    items, total = store.list_exports(project_id, max(1, min(limit, 500)), max(0, offset))
+    return {"items": items, "total": total}
+
+
+@router.get("/exports/{export_id}")
+def get_export(export_id: int):
+    """One export with the sentences and clips that went into it, as they were then."""
+    e = store.get_export(export_id)
+    if not e:
+        raise HTTPException(404, "There is no such export.")
+    return e
+
+
 @router.get("/jobs")
 def jobs():
     return {"active": store.active_jobs()}
@@ -345,8 +367,8 @@ class RevealBody(BaseModel):
 def reveal(body: RevealBody):
     """Show an exported reel in Finder (only files this tool exported)."""
     with store.connect() as c:
-        known = c.execute("SELECT 1 FROM jobs WHERE output_path=? UNION SELECT 1 FROM projects WHERE last_export_path=?",
-                          (body.path, body.path)).fetchone()
+        known = c.execute("SELECT 1 FROM jobs WHERE output_path=? UNION SELECT 1 FROM projects WHERE last_export_path=? "
+                          "UNION SELECT 1 FROM exports WHERE file_path=?", (body.path, body.path, body.path)).fetchone()
     if not known or not Path(body.path).exists():
         raise HTTPException(404, "That file isn't there any more.")
     subprocess.run(["open", "-R", body.path], check=False)

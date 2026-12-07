@@ -29,6 +29,7 @@ window.addEventListener('hashchange', route);
 async function loadStatus() {
   try { state.status = await api('/status'); } catch { return; }
   const w = [];
+  if (state.status.db_error) w.push(`<div class="warn"><b>The Reel Generator can't start.</b> ${esc(state.status.db_error)}</div>`);
   if (!state.status.transcribe) w.push(`<div class="warn"><b>Transcription is not available.</b> ${esc(state.status.transcribe_hint || '')}</div>`);
   if (!state.status.ffmpeg) w.push(`<div class="warn"><b>Export needs the full ffmpeg.</b> ${esc(state.status.ffmpeg_hint || '')}</div>`);
   $('#warnings').innerHTML = w.join('');

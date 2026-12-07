@@ -528,10 +528,58 @@ build.
 Speech and AI work takes turns with Footage Analyzer's queue, so a reel waits while a video is being analyzed and
 the other way round.
 
-Reels are kept apart from the library: `data/reels.db` holds the reels (transcripts, timelines, settings, footage
-suggestions and the job queue), and `data/reels/<id>/` holds each reel's uploaded narration and its waveform.
-Deleting a reel removes those two; your library videos and the reels you exported are never touched. The code is
-in `app/reelgen/` and `app/static/tools/reel-generator/`.
+Reels are kept apart from the library: `data/reels.db` holds the reels, their sentences and clips, a record of
+every export, the footage suggestions and the job queue, and `data/reels/<id>/` holds each reel's uploaded
+narration and its waveform. Deleting a reel removes those, except its export records; your library videos and the
+reels you exported are never touched. The code is in `app/reelgen/` and `app/static/tools/reel-generator/`.
+
+#### The Reel Generator database
+
+`reels.db` stores each reel's content as rows that can be queried, and keeps a frozen record of every successful
+export (what text and which footage went into that file), so later features such as SEO captions can work from
+what was actually published.
+
+| Table | One row per | Main columns |
+| --- | --- | --- |
+| `projects` | reel | name, source_name, audio_path, duration, language, language_name, stage, note, version, speech_status (speech, no_speech, no_audio), transcript_model, settings_json (the look), last_export_path |
+| `segments` | sentence of a reel | project_id, idx, start_sec, end_sec, text, edited (corrected by hand), words_json (each word's time), keywords_json and category (the AI's footage keywords) |
+| `clips` | clip on a reel's timeline | project_id, position, start_sec, end_sec, in_point, segment_idx, manual, video_id → library `videos`, **video_fingerprint**, category and tags_json (copied from the library when saved) |
+| `exports` | exported file (kept when the reel is deleted; project_id becomes empty) | project_id, job_id, project_name, project_version, file_path, file_name, **fingerprint** (of the MP4), size_bytes, duration, width, height, fps, language, text (all sentences), settings_json, segment_count, clip_count, backfilled, created_at |
+| `export_segments` | sentence as it was exported | export_id, idx, start_sec, end_sec, text, edited, words_json, keywords_json, category |
+| `export_clips` | clip as it was exported | export_id, position, start_sec, end_sec, in_point, segment_idx, manual, video_id, **video_fingerprint**, and the library video as it was then: file_name, file_path, video_duration, category, subcategory, tags_json, description |
+| `suggestions`, `jobs`, `settings` | footage suggestion, background job, setting | |
+| `v_reels` (view) | reel | name, language, duration, stage, full text, segment and clip counts, the footage's categories and tags (JSON arrays), export count |
+| `v_exports` (view) | export | file, fingerprint, language, full text, counts, the footage's categories, subcategories and tags (JSON arrays) |
+
+Fingerprints are worked out like Footage Analyzer's `videos.fingerprint` and Download Any Content's
+`files.fingerprint`, so the three databases join on them, and an exported MP4 is recognised after it was moved or
+renamed. If a library video used in a reel is removed and imported again (getting a new id), the reel finds it
+again by its fingerprint. Run these from the `data` folder:
+
+```sql
+-- every export with the library videos and downloaded posts its footage came from
+ATTACH 'library.db' AS lib;
+ATTACH 'downloads.db' AS dl;
+SELECT e.id AS export, e.file_name, x.position, v.id AS library_id, v.category, m.platform, m.media_id, m.page_url
+FROM exports e
+JOIN export_clips x ON x.export_id = e.id
+LEFT JOIN lib.videos v ON v.fingerprint = x.video_fingerprint AND v.duplicate_of IS NULL
+LEFT JOIN dl.files f ON f.fingerprint = x.video_fingerprint AND f.kind = 'video'
+LEFT JOIN dl.media m ON m.id = f.media_ref
+ORDER BY e.id, x.position;
+
+-- one row per export, ready to write captions from
+SELECT id, file_name, language, text, categories, tags FROM v_exports ORDER BY created_at DESC;
+```
+
+The API reads the same records: `GET /api/reel-generator/exports?project_id=&limit=&offset=` (newest first, each
+with `file_exists`) and `GET /api/reel-generator/exports/<id>` (with its sentences and clips).
+
+The schema has a version (`PRAGMA user_version`). Upgrading from the first version happens once, on the first start:
+the old database is first copied to `data/reels.db.bak-v1`, and exports made before the upgrade whose file is still
+there are recorded (marked `backfilled`, with the reel's content at upgrade time). If the upgrade fails, the
+database is left as it was and the Reel Generator page says why. To go back, quit the app, replace `reels.db` with
+`reels.db.bak-v1` and run the earlier version. The backup is never deleted by the app.
 
 ---
 

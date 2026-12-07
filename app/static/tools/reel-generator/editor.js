@@ -5,19 +5,22 @@ import {
   $, $$, API, ApiError, api, askExport, clock, confirmBox, esc, send, stream, thumb, timeLeft, toast,
 } from './common.js';
 import { Preview, playback } from './preview.js';
+import { MAX_OVERLAYS, OverlayStage, label, newOverlay, uid, visibleAt } from './overlays.js';
 
 const MIN_CLIP = 0.1;
-const LABEL_W = 86;
+const LABEL_W = 96;
 const MAX_CANVAS = 30000;
+const OV_ROW = 24; // px per row of the timeline's text & shapes lane
 
 let catalog = null;
 let preview = null;
+let stage = null; // the text and shapes over the preview
 
 const ed = {
   id: null, open: false, project: null, version: 0, duration: 0,
   transcript: { segments: [] }, clips: [], settings: null, layout: null,
   videos: {}, suggestions: {}, keywords: [],
-  sel: -1, seg: -1, tab: 'footage',
+  sel: -1, seg: -1, tab: 'footage', ov: null, ovBefore: null,
   undo: [], redo: [], seq: 0, savedSeq: 0, saveTimer: 0, layoutTimer: 0, saving: false, conflict: false,
   peaks: null, pps: 10, zoom: 0, locked: false, jobs: [], pollTimer: 0, exportJob: null,
   search: { q: '', category: '', items: [], total: 0, loading: false, done: false },
@@ -66,6 +69,9 @@ function wordsFor(seg) {
 }
 
 const segments = () => ed.transcript?.segments || [];
+const ovs = () => ed.settings?.overlays || [];
+const curOv = () => ovs().find((o) => o.id === ed.ov) || null;
+const outSize = () => catalog.aspects[ed.settings.aspect];
 const segAt = (t) => segments().findIndex((s, i, all) => t >= (i ? s.start : 0) && t < (all[i + 1]?.start ?? Infinity));
 const clipAt = (t) => ed.clips.findIndex((c) => t >= c.start && t < c.end);
 
@@ -74,7 +80,7 @@ export async function openEditor(id) {
   if (ed.open && ed.id === id) return;
   closeEditor();
   Object.assign(ed, {
-    id, open: true, undo: [], redo: [], seq: 0, savedSeq: 0, sel: -1, seg: -1, conflict: false, locked: false,
+    id, open: true, undo: [], redo: [], seq: 0, savedSeq: 0, sel: -1, seg: -1, ov: null, conflict: false, locked: false,
     peaks: null, layout: null, exportJob: null, jobs: [], zoom: 0,
     search: { q: '', category: '', items: [], total: 0, loading: false, done: false },
   });
@@ -114,6 +120,7 @@ async function loadProject() {
   ed.transcript = p.transcript || { status: 'no_speech', segments: [] };
   ed.clips = normClips(p.timeline || [], p.duration);
   ed.settings = p.settings;
+  ed.settings.overlays ||= [];
   ed.keywords = p.keywords || [];
   ed.videos = p.videos || {};
   ed.suggestions = p.suggestions || {};
@@ -134,6 +141,18 @@ function setupPreview() {
     clips: ed.clips, settings: ed.settings, layout: ed.layout, catalog, duration: ed.duration,
     videos: Object.fromEntries(Object.entries(ed.videos).map(([k, v]) => [k, v])),
   }));
+  stage = new OverlayStage($('#ovl'), {
+    state: () => ({ overlays: ovs(), width: outSize().width, height: outSize().height, selected: ed.ov }),
+    font: (name) => fontCss(name),
+    select: (id) => selectOverlay(id),
+    begin: () => { if (ed.locked) return null; return snapshot(); },
+    live: () => syncOverlayFields(),
+    commit: (before) => { if (before) commitDrag(before); },
+    edit: (id) => { selectOverlay(id); setTimeout(() => { const ta = $('#ov-text'); ta?.focus(); ta?.select(); }, 0); },
+  });
+  preview.afterDraw = (t, force) => stage.draw(t, force);
+  // a click on the video outside the text and shapes lets go of the selected one
+  $('#screen').addEventListener('pointerdown', (e) => { if (ed.ov && !e.target.closest('[data-ov], .ov-h')) selectOverlay(null); });
   preview.onTime = (t) => { movePlayhead(t); };
   preview.onPlayState = (on) => {
     $('#play-glyph').setAttribute('d', on ? 'M7 5h3.5v14H7zM13.5 5H17v14h-3.5z' : 'M8 5.5v13l10-6.5z');
@@ -161,6 +180,7 @@ function change(mutate, { transcript = false, settings = false } = {}) {
 function afterChange({ transcript = true, settings = true } = {}) {
   ed.clips = normClips(ed.clips, ed.duration);
   if (ed.sel >= ed.clips.length) ed.sel = ed.clips.length - 1;
+  if (ed.ov && !curOv()) ed.ov = null; // undone or deleted
   ed.seq++;
   if (transcript || settings) requestLayout();
   scheduleSave();
@@ -335,6 +355,8 @@ function renderAll() {
   const asp = catalog.aspects[ed.settings.aspect];
   $('#screen').style.aspectRatio = `${asp.width} / ${asp.height}`;
   $('#screen').style.setProperty('--ar', asp.width / asp.height);
+  // footage cards show how a clip will sit in this frame (tall frames get a 4:5 card, not a very long one)
+  $('.side').style.setProperty('--thumb-ar', asp.width >= asp.height ? `${asp.width} / ${asp.height}` : '4 / 5');
   $('#undo').disabled = !ed.undo.length;
   $('#redo').disabled = !ed.redo.length;
   showNote();
@@ -347,14 +369,15 @@ function renderAll() {
 function setTab(tab) {
   ed.tab = tab;
   $$('.tabs [role="tab"]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === tab)));
-  for (const t of ['footage', 'text', 'look']) $(`#tab-${t}`).hidden = t !== tab;
+  for (const t of ['footage', 'text', 'overlays', 'look']) $(`#tab-${t}`).hidden = t !== tab;
   renderTab();
 }
 $('.tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) setTab(b.dataset.tab); });
 
 function renderTab() {
   if (ed.tab === 'footage') renderFootage();
-  else if (ed.tab === 'text') { if (!ed.typing) renderText(); } else renderLook();
+  else if (ed.tab === 'text') { if (!ed.typing) renderText(); } else if (ed.tab === 'overlays') renderOverlays();
+  else renderLook();
 }
 
 /* ---------- timeline ---------- */
@@ -389,6 +412,7 @@ function renderTimeline() {
     </div>`;
   }).join('') : '<div class="track-empty">No footage yet: pick clips in the Footage panel</div>';
   renderSegs();
+  renderOvLane();
   drawWave();
   movePlayhead(preview.time);
   const c = ed.clips[ed.sel];
@@ -400,6 +424,27 @@ function renderSegs() {
   $('#segs').innerHTML = segs.length ? segs.map((s, i) => `<div class="seg ${i === ed.seg ? 'sel' : ''}" data-s="${i}"
     style="left:${s.start * ed.pps}px;width:${Math.max(2, (s.end - s.start) * ed.pps)}px" title="${esc(s.text)}"><span dir="auto">${esc(s.text)}</span></div>`).join('')
     : '<div class="track-empty">No transcript</div>';
+}
+
+/* text & shapes lane: a bar per overlay, packed into as few rows as their times allow */
+function renderOvLane() {
+  const list = ovs();
+  const row = [];
+  const ends = [];
+  for (const i of list.map((_, k) => k).sort((a, b) => list[a].start - list[b].start)) {
+    let r = ends.findIndex((end) => end <= list[i].start + 1e-6);
+    if (r < 0) { r = ends.length; ends.push(0); }
+    ends[r] = list[i].end;
+    row[i] = r;
+  }
+  $('.ov-lane').style.height = `${Math.max(34, ends.length * OV_ROW + 10)}px`;
+  $('#ovs').innerHTML = list.length ? list.map((o, i) => {
+    const end = Math.min(o.end, ed.duration);
+    return `<div class="ob ${o.kind} ${o.id === ed.ov ? 'sel' : ''}" data-ob="${o.id}" title="${esc(label(o))} · ${clock(o.start)}–${clock(end)}"
+      style="left:${o.start * ed.pps}px;width:${Math.max(6, (end - o.start) * ed.pps)}px;top:${5 + row[i] * OV_ROW}px;--sw:${o.fill || o.color}">
+      <span class="ob-h l" data-edge="start"></span><span class="ob-ic">${o.kind === 'text' ? 'T' : ''}</span>
+      <span class="ob-t">${esc(label(o))}</span><span class="ob-h r" data-edge="end"></span></div>`;
+  }).join('') : '<div class="track-empty ov-empty">Add text or a rectangle in “Text &amp; shapes”</div>';
 }
 
 function drawWave() {
@@ -542,6 +587,38 @@ $('#tl-inner').addEventListener('pointerdown', (e) => {
   el.setPointerCapture(e.pointerId);
   let moved = false;
   let before = null;
+
+  const bar = e.target.closest('.ob');
+  if (bar) {
+    // a text or shape: drag it along, or drag an end to change when it shows
+    const o = ovs().find((x) => x.id === bar.dataset.ob);
+    const edge = e.target.closest('.ob-h')?.dataset.edge;
+    const s0 = o.start;
+    const e0 = Math.min(o.end, ed.duration);
+    const r2 = (v) => Math.round(v * 100) / 100;
+    const onMove = (ev) => {
+      if (!moved && Math.abs(ev.clientX - startX) < 4) return;
+      if (ed.locked) return;
+      if (!moved) { before = snapshot(); moved = true; ed.ov = o.id; }
+      const dt = (ev.clientX - startX) / ed.pps;
+      if (edge === 'start') o.start = r2(Math.min(Math.max(0, s0 + dt), o.end - 0.2));
+      else if (edge === 'end') o.end = r2(Math.max(Math.min(ed.duration, e0 + dt), o.start + 0.2));
+      else {
+        const at = Math.min(Math.max(0, s0 + dt), Math.max(0, ed.duration - (e0 - s0)));
+        o.start = r2(at);
+        o.end = r2(at + (e0 - s0));
+      }
+      renderOvLane();
+      preview.seek(edge === 'end' ? Math.max(o.start, o.end - 0.05) : o.start);
+      $('#tl-sel').textContent = `${label(o)} · ${clock(o.start)}–${clock(o.end)}`;
+    };
+    drag(el, onMove, () => {
+      if (moved) { commitDrag(before); return; }
+      selectOverlay(o.id);
+      if (!visibleAt(o, preview.time)) preview.seek(o.start);
+    });
+    return;
+  }
 
   if (handle && !ed.locked) {
     const i = Number(handle.dataset.h);
@@ -694,15 +771,20 @@ function moveClip(dir) {
 }
 
 /* ---------- Footage panel ---------- */
-function videoCard(v, actions, extra = '') {
-  return `<div class="vcard" data-v="${v.id}">
+/* A library video. In the panel's grids it is a card (thumbnail on top, in the reel's shape); `row` is the
+   wide version used for the selected clip. Videos already in the reel are marked. */
+function videoCard(v, actions, extra = '', cls = '') {
+  const inReel = cls !== 'row' && ed.clips.some((c) => c.video_id === v.id);
+  return `<div class="vcard ${cls} ${inReel ? 'used' : ''}" data-v="${v.id}">
     <div class="vthumb" data-preview="${v.id}"><img src="${thumb(v.id)}" alt="" loading="lazy">
-      ${v.duration ? `<span class="dur">${clock(v.duration, false)}</span>` : ''}</div>
+      ${v.duration ? `<span class="dur">${clock(v.duration, false)}</span>` : ''}${inReel ? '<span class="vbadge">In reel</span>' : ''}</div>
     <div class="vinfo"><b title="${esc(v.file_name || '')}">${esc(v.file_name || `video #${v.id}`)}</b>
-      <span class="muted small">${esc([v.category, v.subcategory].filter(Boolean).join(' · '))}</span>${extra}
-      <span class="vact">${actions}</span></div>
+      <span class="muted small">${esc([v.category, v.subcategory].filter(Boolean).join(' · ').replace(/_/g, ' '))}</span>${extra}
+      ${actions ? `<span class="vact">${actions}</span>` : ''}</div>
   </div>`;
 }
+const cardActions = (id) => `<button class="btn small" data-use="${id}" title="Put this video in the selected clip">Use</button>
+  <button class="btn small ghost" data-add="${id}" title="Add at the playhead">Add</button>`;
 
 function renderFootage() {
   const box = $('#tab-footage');
@@ -718,16 +800,20 @@ function renderFootage() {
     const pb = playback(c, v.duration);
     html += `<section class="insp">
       <h3>Clip ${i + 1} <span class="muted small">${clock(c.start)}–${clock(c.end)}${c.manual ? ' · picked by you' : ''}</span></h3>
-      ${videoCard({ ...v, id: c.video_id }, '', v.exists === false ? '<span class="bad small">File missing: is the drive connected?</span>' : '')}
-      <label class="inpoint">Plays from <b>${c.in_point.toFixed(1)} s</b> into the clip
-        <input type="range" id="inpoint" min="0" max="${max.toFixed(1)}" step="0.1" value="${c.in_point}"></label>
-      ${pb.loop ? '<p class="muted small">The clip is shorter than its time on screen, so it loops.</p>'
+      <div class="insp-body">
+        ${videoCard({ ...v, id: c.video_id }, '', v.exists === false ? '<span class="bad small">File missing: is the drive connected?</span>' : '', 'row')}
+        <div class="insp-ctl">
+          <label class="inpoint">Plays from <b>${c.in_point.toFixed(1)} s</b> into the clip
+            <input type="range" id="inpoint" min="0" max="${max.toFixed(1)}" step="0.1" value="${c.in_point}"></label>
+          ${pb.loop ? '<p class="muted small">The clip is shorter than its time on screen, so it loops.</p>'
     : pb.speed < 0.999 ? `<p class="muted small">Slowed to ${Math.round(pb.speed * 100)}% to fill its time.</p>` : ''}
-      <div class="btnrow">
-        <button class="btn small" data-a="split" title="Split at the playhead (S)">Split</button>
-        <button class="btn small" data-a="left" ${i <= 0 ? 'disabled' : ''} title="Swap with the clip before">◀ Move</button>
-        <button class="btn small" data-a="right" ${i >= ed.clips.length - 1 ? 'disabled' : ''} title="Swap with the clip after">Move ▶</button>
-        <button class="btn small danger" data-a="remove" title="Remove (Delete)">Remove</button>
+          <div class="btnrow">
+            <button class="btn small" data-a="split" title="Split at the playhead (S)">Split</button>
+            <button class="btn small" data-a="left" ${i <= 0 ? 'disabled' : ''} title="Swap with the clip before">◀ Move</button>
+            <button class="btn small" data-a="right" ${i >= ed.clips.length - 1 ? 'disabled' : ''} title="Swap with the clip after">Move ▶</button>
+            <button class="btn small danger" data-a="remove" title="Remove (Delete)">Remove</button>
+          </div>
+        </div>
       </div>
     </section>`;
   } else {
@@ -739,8 +825,7 @@ function renderFootage() {
       <button class="btn small ghost" data-a="refresh" title="Ask the AI again for this segment">Refresh</button></div>
       <p class="seg-text" dir="auto">“${esc(seg.text)}”</p>
       ${kw?.keywords?.length ? `<p class="chips">${kw.keywords.map((k) => `<span class="chip">${esc(k)}</span>`).join('')}</p>` : ''}
-      <div class="vgrid">${list.length ? list.map((s) => videoCard(s.video,
-    `<button class="btn small" data-use="${s.video_id}">Use</button><button class="btn small ghost" data-add="${s.video_id}" title="Add at the playhead">Add</button>`,
+      <div class="vgrid">${list.length ? list.map((s) => videoCard(s.video, cardActions(s.video_id),
     `<span class="matched small">${s.matched.map(esc).join(', ')}</span>`)).join('')
     : '<p class="muted small">No library footage matched this segment. Search below.</p>'}</div>
     </section>`;
@@ -766,8 +851,7 @@ function renderResults() {
   const box = $('#lib-results');
   if (!box) return;
   const items = ed.search.items;
-  box.innerHTML = items.length ? items.map((v) => videoCard(v,
-    `<button class="btn small" data-use="${v.id}">Use</button><button class="btn small ghost" data-add="${v.id}" title="Add at the playhead">Add</button>`,
+  box.innerHTML = items.length ? items.map((v) => videoCard(v, cardActions(v.id),
     v.tags?.length ? `<span class="matched small">${v.tags.slice(0, 4).map(esc).join(', ')}</span>` : '')).join('')
     : `<p class="muted small">${ed.search.loading ? 'Searching…' : 'No analyzed videos match.'}</p>`;
   $('#lib-more').hidden = ed.search.items.length >= ed.search.total || !items.length;
@@ -989,6 +1073,216 @@ function shiftKeyed(from, by) {
   }
 }
 
+/* ---------- Text & shapes panel ---------- */
+function selectOverlay(id) {
+  ed.ov = id;
+  if (id && ed.tab !== 'overlays') setTab('overlays'); else if (ed.tab === 'overlays') renderOverlays(true);
+  renderOvLane();
+  stage.draw(preview.time, true);
+}
+
+function addOverlay(kind) {
+  if (ovs().length >= MAX_OVERLAYS) { toast(`A reel can have ${MAX_OVERLAYS} texts and shapes`, { bad: true }); return; }
+  const o = newOverlay(kind, { t: preview.time, duration: ed.duration, settings: ed.settings });
+  change(() => { ed.settings.overlays = [...ovs(), o]; ed.ov = o.id; });
+  if (ed.tab !== 'overlays') setTab('overlays');
+  if (kind === 'text') setTimeout(() => { const ta = $('#ov-text'); ta?.focus(); ta?.select(); }, 0);
+}
+
+function overlayAction(act, id) {
+  const list = ovs();
+  const i = list.findIndex((o) => o.id === id);
+  const o = list[i];
+  if (!o) return;
+  const t = Math.round(preview.time * 100) / 100;
+  if (act === 'del') change(() => { list.splice(i, 1); ed.ov = null; });
+  else if (act === 'dup') {
+    if (list.length >= MAX_OVERLAYS) { toast(`A reel can have ${MAX_OVERLAYS} texts and shapes`, { bad: true }); return; }
+    const copy = { ...o, id: uid(), x: o.x + 0.03, y: o.y + 0.03 };
+    change(() => { list.splice(i + 1, 0, copy); ed.ov = copy.id; });
+  } else if (act === 'up' && i < list.length - 1) change(() => { [list[i], list[i + 1]] = [list[i + 1], list[i]]; });
+  else if (act === 'down' && i > 0) change(() => { [list[i], list[i - 1]] = [list[i - 1], list[i]]; });
+  else if (act === 'show') preview.seek(o.start);
+  else if (act === 'center-h') change(() => { o.x = o.kind === 'rect' ? (1 - o.w) / 2 : 0.5; if (o.kind === 'text') o.align = 'center'; });
+  else if (act === 'center-v') change(() => { o.y = o.kind === 'rect' ? (1 - o.h) / 2 : 0.5; });
+  else if (act === 'start-here') change(() => { o.start = Math.min(t, o.end - 0.2); });
+  else if (act === 'end-here') change(() => { o.end = Math.max(t, o.start + 0.2); });
+  else if (act === 'whole') change(() => { o.start = 0; o.end = ed.duration; });
+}
+
+function renderOverlays(force = false) {
+  const box = $('#tab-overlays');
+  // don't redraw under the cursor while typing a text or a number
+  if (!force && box.contains(document.activeElement) && document.activeElement.matches('textarea, input[type="number"]')) return;
+  const list = ovs();
+  const o = curOv();
+  const full = list.length >= MAX_OVERLAYS ? 'disabled' : '';
+  box.innerHTML = `
+    <div class="ov-add">
+      <button class="ov-tile" type="button" data-o-act="add-text" ${full}><span class="ov-tile-ic">T</span>
+        <b>Add text</b><span class="muted small">A title, a label or a call to action</span></button>
+      <button class="ov-tile" type="button" data-o-act="add-rect" ${full}><span class="ov-tile-ic rect"></span>
+        <b>Add rectangle</b><span class="muted small">A box, a bar or a frame behind text</span></button>
+    </div>
+    <div class="ov-cols">
+      <section class="ov-layers"><h3>Layers <span class="muted small">${list.length ? `${list.length} · top one is in front` : ''}</span></h3>
+        ${list.length ? `<ol class="ov-list">${list.map((x, k) => [x, k]).reverse().map(([x, k]) => `
+          <li class="ov-row ${x.id === ed.ov ? 'sel' : ''}" data-o-id="${x.id}">
+            <span class="ov-sw ${x.kind}" style="--c:${x.fill || x.color}">${x.kind === 'text' ? 'T' : ''}</span>
+            <span class="ov-name"><span dir="auto">${esc(label(x))}</span><span class="muted small">${clock(x.start)}–${clock(Math.min(x.end, ed.duration))}</span></span>
+            <button class="icon-btn" type="button" data-o-act="up" title="Bring forward" aria-label="Bring forward" ${k === list.length - 1 ? 'disabled' : ''}>↑</button>
+            <button class="icon-btn" type="button" data-o-act="down" title="Send backward" aria-label="Send backward" ${k === 0 ? 'disabled' : ''}>↓</button>
+            <button class="icon-btn" type="button" data-o-act="dup" title="Duplicate (⌘D)" aria-label="Duplicate">⧉</button>
+            <button class="icon-btn danger" type="button" data-o-act="del" title="Delete (⌫)" aria-label="Delete">✕</button>
+          </li>`).join('')}</ol>
+          <p class="muted small">Drag on the video to move, the handles to resize (⇧ keeps the shape, ⌥ turns off snapping).
+            Arrow keys nudge, ⇧ by 10. Subtitles always stay in front.</p>`
+    : '<p class="muted small">Nothing yet. Add text or a rectangle, then drag it into place on the video.</p>'}
+      </section>
+      ${o ? overlayInspector(o) : list.length ? '<section class="ov-insp"><p class="muted">Select a layer, or click it on the video, to change it.</p></section>' : ''}
+    </div>`;
+}
+
+function overlayInspector(o) {
+  const shown = visibleAt(o, preview.time);
+  const swatches = (field, value) => `<div class="dots">${Object.entries(catalog.colors).map(([k, hex]) =>
+    `<button type="button" class="dot-btn" style="--c:${hex}" title="${k}" aria-label="${k}" aria-pressed="${hex.toUpperCase() === value}" data-o-set="${field}" data-val="${hex.toUpperCase()}"></button>`).join('')}
+    <label class="dot-btn custom" title="Any colour"><input type="color" value="${value.toLowerCase()}" data-o="${field}" aria-label="Any colour"></label></div>`;
+  const range = (text, field, min, max, step, unit) => `<label class="range">${text} <b>${fmtOv(o[field], unit)}</b>
+    <input type="range" min="${min}" max="${max}" step="${step}" value="${o[field]}" data-o="${field}" data-unit="${unit}"></label>`;
+  const num = (text, field, scale = 100, step = 0.5) => `<label class="num">${text}<input type="number" step="${step}" value="${+(o[field] * scale).toFixed(2)}" data-o="${field}" data-scale="${scale}"></label>`;
+  const seg = (field, options) => `<div class="segctl" role="radiogroup">${Object.entries(options).map(([k, l]) =>
+    `<button type="button" role="radio" aria-checked="${String(o[field]) === k}" data-o-set="${field}" data-val="${k}">${l}</button>`).join('')}</div>`;
+  const kindPart = o.kind === 'text' ? `
+      <label class="lbl" for="ov-text">Text</label>
+      <textarea id="ov-text" data-o="text" rows="3" dir="auto" spellcheck="true" placeholder="Type here (Return for a new line)">${esc(o.text)}</textarea>
+      <label class="lbl" for="ov-font">Font</label>
+      <select id="ov-font" data-o="font">${fontOptions(o.font)}</select>
+      <div class="two">${seg('bold', { false: 'Regular', true: 'Bold' })}${seg('align', { left: 'Left', center: 'Centre', right: 'Right' })}</div>
+      ${range('Size', 'size', 2, 30, 0.5, '%')}
+      <label class="lbl">Colour</label>${swatches('color', o.color)}
+      ${range('Outline', 'outline', 0, 12, 0.5, 'px')}
+      ${o.outline ? `<label class="lbl">Outline colour</label>${swatches('outline_color', o.outline_color)}` : ''}`
+    : `
+      <label class="lbl">Colour</label>${swatches('fill', o.fill)}
+      ${range('Rounded corners', 'radius', 0, 100, 1, '%')}
+      ${range('Border', 'stroke', 0, 40, 1, 'px')}
+      ${o.stroke ? `<label class="lbl">Border colour</label>${swatches('stroke_color', o.stroke_color)}` : ''}`;
+  return `<section class="ov-insp" aria-label="Selected layer">
+    <h3>${o.kind === 'text' ? 'Text' : 'Rectangle'} <span class="spacer"></span>
+      <button class="btn small ghost" type="button" data-o-act="dup" title="Duplicate (⌘D)">Duplicate</button>
+      <button class="btn small ghost danger" type="button" data-o-act="del" title="Delete (⌫)">Delete</button></h3>
+    ${shown ? '' : `<p class="ov-hint">Not on screen at the playhead. <button class="btn small" type="button" data-o-act="show">Go to ${clock(o.start)}</button></p>`}
+    <div class="ov-group">${kindPart}
+      ${range('Opacity', 'opacity', 0, 100, 5, 'pct')}
+      <label class="check"><input type="checkbox" data-o="fade" ${o.fade ? 'checked' : ''}> Fade in and out</label>
+    </div>
+    <div class="ov-group"><span class="lbl">Position and size <span class="muted">(% of the frame)</span></span>
+      <div class="num-row">${num(o.kind === 'rect' ? 'Left' : 'X', 'x')}${num(o.kind === 'rect' ? 'Top' : 'Y', 'y')}
+        ${o.kind === 'rect' ? `${num('Width', 'w')}${num('Height', 'h')}` : ''}</div>
+      <div class="btnrow"><button class="btn small" type="button" data-o-act="center-h">Centre across</button>
+        <button class="btn small" type="button" data-o-act="center-v">Centre up and down</button></div>
+    </div>
+    <div class="ov-group"><span class="lbl">When it shows <span class="muted">(seconds)</span></span>
+      <div class="num-row">${num('From', 'start', 1, 0.1)}${num('To', 'end', 1, 0.1)}</div>
+      <div class="btnrow"><button class="btn small" type="button" data-o-act="start-here">Start at playhead</button>
+        <button class="btn small" type="button" data-o-act="end-here">End at playhead</button>
+        <button class="btn small ghost" type="button" data-o-act="whole">Whole reel</button></div>
+    </div>
+  </section>`;
+}
+
+function fmtOv(v, unit) {
+  if (unit === 'pct') return `${v}%`;
+  if (unit === 'px') return v ? `${v} px` : 'off';
+  return unit === '%' ? `${v}%` : String(v);
+}
+
+/* while a layer is dragged on the video, keep its numbers in the panel up to date */
+function syncOverlayFields() {
+  const o = curOv();
+  if (!o || ed.tab !== 'overlays') return;
+  for (const el of $$('#tab-overlays [data-o]')) {
+    const f = el.dataset.o;
+    if (['x', 'y', 'w', 'h'].includes(f)) el.value = +(o[f] * 100).toFixed(2);
+    if (f === 'size') { el.value = o.size; el.previousElementSibling.textContent = fmtOv(o.size, '%'); }
+  }
+}
+
+function ovValue(el) {
+  if (el.type === 'color') return el.value.toUpperCase();
+  if (el.type === 'range' || el.type === 'number') return Number(el.value) / Number(el.dataset.scale || 1);
+  return el.value;
+}
+
+$('#tab-overlays').addEventListener('click', (e) => {
+  const act = e.target.closest('[data-o-act]');
+  const set = e.target.closest('[data-o-set]');
+  const id = e.target.closest('[data-o-id]')?.dataset.oId || ed.ov;
+  if (act) {
+    const a = act.dataset.oAct;
+    if (a === 'add-text') addOverlay('text');
+    else if (a === 'add-rect') addOverlay('rect');
+    else overlayAction(a, id);
+    return;
+  }
+  if (set) {
+    const o = curOv();
+    if (!o) return;
+    const v = set.dataset.val;
+    change(() => { o[set.dataset.oSet] = v === 'true' ? true : v === 'false' ? false : v; });
+    return;
+  }
+  const row = e.target.closest('[data-o-id]');
+  if (row) {
+    const o = ovs().find((x) => x.id === row.dataset.oId);
+    selectOverlay(o.id);
+    if (!visibleAt(o, preview.time)) preview.seek(o.start);
+  }
+});
+$('#tab-overlays').addEventListener('input', (e) => {
+  const el = e.target;
+  const o = curOv();
+  if (!el.dataset.o || el.type === 'checkbox' || !o || ed.locked) return;
+  if (!ed.ovBefore) { ed.ovBefore = snapshot(); ed.redo = []; }
+  const f = el.dataset.o;
+  let v = ovValue(el);
+  if (el.type === 'number' && !Number.isFinite(v)) return;
+  if (f === 'text') v = v.replace(/\r/g, '').slice(0, 500);
+  o[f] = v;
+  if (el.type === 'range') el.previousElementSibling.textContent = fmtOv(v, el.dataset.unit);
+  ed.seq++;
+  scheduleSave();
+  $('#undo').disabled = false;
+  stage.draw(preview.time, true);
+  if (['text', 'start', 'end'].includes(f)) {
+    renderOvLane();
+    const name = $(`.ov-row[data-o-id="${o.id}"] .ov-name > span`);
+    if (name && f === 'text') name.textContent = label(o);
+  }
+});
+$('#tab-overlays').addEventListener('change', (e) => {
+  const el = e.target;
+  const o = curOv();
+  if (!el.dataset.o || !o) return;
+  if (el.type === 'checkbox') { change(() => { o[el.dataset.o] = el.checked; }); return; }
+  if (o.end > ed.duration) o.end = ed.duration;
+  if (o.start > o.end - 0.2) o.start = Math.max(0, o.end - 0.2);
+  if (ed.ovBefore) {
+    const before = ed.ovBefore;
+    ed.ovBefore = null;
+    commitDrag(before);
+  }
+});
+$('#tab-overlays').addEventListener('focusout', (e) => {
+  // typing is one undo step: it ends when the field is left
+  if (e.target.matches('textarea, input[type="number"]') && ed.ovBefore) {
+    const before = ed.ovBefore;
+    ed.ovBefore = null;
+    commitDrag(before);
+  }
+});
+
 /* ---------- Look panel ---------- */
 function segmented(name, options, value, path) {
   return `<div class="segctl" role="radiogroup" aria-label="${esc(name)}">${Object.entries(options).map(([k, o]) =>
@@ -1001,7 +1295,7 @@ function renderLook() {
   const c0 = ed.clips[0];
   const colorDots = (path, value) => `<div class="dots">${Object.entries(catalog.colors).map(([k, hex]) =>
     `<button type="button" class="dot-btn" style="--c:${hex}" aria-label="${k}" title="${k}" aria-pressed="${k === value}" data-set="${path}" data-val="${k}"></button>`).join('')}</div>`;
-  $('#tab-look').innerHTML = `
+  $('#tab-look').innerHTML = `<div class="look-cols">
     <section class="look-sec"><h3>Frame</h3>
       <label class="lbl">Size</label>${segmented('Size', Object.fromEntries(Object.entries(catalog.aspects).map(([k, v]) => [k, v.label])), s.aspect, 'aspect')}
       <label class="lbl">Clips</label>${segmented('Fit', Object.fromEntries(Object.entries(catalog.fits).map(([k, v]) => [k, k === 'fill' ? 'Fill (crop)' : 'Fit + blur'])), s.fit, 'fit')}
@@ -1035,8 +1329,8 @@ function renderLook() {
       ${pct('Blur behind the text', 'subtitles.backdrop_blur', sub.backdrop_blur)}
       <label class="lbl">Text background</label>${colorDots('subtitles.box', sub.box)}
       ${pct('Background opacity', 'subtitles.box_opacity', sub.box_opacity)}
-    </section>
-    <button class="btn small block" data-default type="button">Use these settings for new reels</button>`;
+    </section></div>
+    <button class="btn small block" data-default type="button" title="Text and shapes stay with this reel">Use these settings for new reels</button>`;
 }
 
 /* a 0-100 slider; 0 shows as "off" */
@@ -1143,7 +1437,30 @@ document.addEventListener('keydown', (e) => {
     if (e.shiftKey) redo(); else undo();
     return;
   }
-  if (inField || mod || document.querySelector('dialog[open]')) return;
+  if (inField || document.querySelector('dialog[open]')) return;
+  // the selected text or shape: delete, duplicate, nudge, let go
+  const o = curOv();
+  if (o && !ed.locked) {
+    const k = e.key;
+    if (mod && k.toLowerCase() === 'd') { e.preventDefault(); overlayAction('dup', o.id); return; }
+    if (!mod && (k === 'Delete' || k === 'Backspace')) { e.preventDefault(); overlayAction('del', o.id); return; }
+    if (!mod && k === 'Escape') { selectOverlay(null); return; }
+    if (!mod && k.startsWith('Arrow')) {
+      e.preventDefault();
+      const px = e.shiftKey ? 10 : 1;
+      const { width, height } = outSize();
+      change(() => {
+        if (k === 'ArrowLeft') o.x -= px / width;
+        if (k === 'ArrowRight') o.x += px / width;
+        if (k === 'ArrowUp') o.y -= px / height;
+        if (k === 'ArrowDown') o.y += px / height;
+        o.x = Math.round(o.x * 10000) / 10000;
+        o.y = Math.round(o.y * 10000) / 10000;
+      });
+      return;
+    }
+  }
+  if (mod) return;
   if (e.key === ' ') { e.preventDefault(); preview.toggle(); } else if (e.key === 'Delete' || e.key === 'Backspace') { if (ed.sel >= 0) { e.preventDefault(); removeClip(); } } else if (e.key.toLowerCase() === 's') splitClip();
   else if (e.key === 'ArrowLeft') preview.seek(preview.time - (e.shiftKey ? 5 : 1));
   else if (e.key === 'ArrowRight') preview.seek(preview.time + (e.shiftKey ? 5 : 1));

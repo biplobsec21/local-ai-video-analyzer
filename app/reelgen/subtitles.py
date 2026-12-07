@@ -137,8 +137,11 @@ def _box_style(st: dict) -> str:
             f"{st['side_margin']},{st['side_margin']},{st['margin']},-1")
 
 
-def to_ass(lay: dict) -> str:
+def to_ass(lay: dict, overlays: tuple[str, list[str]] | None = None) -> str:
+    """The subtitles as ASS, with the overlays' style and events (overlays.STYLE, overlays.events()) under them:
+    the subtitles use layers 100 (text background) and 101 (words)."""
     st = lay["style"]
+    ov_style, ov_events = overlays or ("", [])
     pop, (grow, settle) = st["pop"], st["pop_ms"]
     mid = (100 + pop) // 2
     hl = _ass_colour(st["highlight"])
@@ -160,14 +163,16 @@ def to_ass(lay: dict) -> str:
          f"&H00000000,&H90000000,-1,0,0,0,100,100,0,0,1,{st['outline']},{shadow},{ALIGN[st['position']]},"
          f"{st['side_margin']},{st['side_margin']},{st['margin']},-1"),
         *([_box_style(st)] if st.get("box") else []),
+        *([ov_style] if ov_events else []),
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+        *ov_events,
     ]
     for g in lay["groups"]:
         if st.get("box"):
             words = " ".join(_clean(w["text"]) for w in g["words"])
-            out.append(f"Dialogue: 0,{_ass_time(g['start'])},{_ass_time(g['end'])},Box,,0,0,0,,"
+            out.append(f"Dialogue: 100,{_ass_time(g['start'])},{_ass_time(g['end'])},Box,,0,0,0,,"
                        f"{{\\fad({st['fade_ms']},0)}}{words}")
         for i, w in enumerate(g["words"]):
             if w["off"] - w["on"] < 0.02:
@@ -181,5 +186,5 @@ def to_ass(lay: dict) -> str:
                 else:
                     parts.append(_clean(other["text"]))
             fade = f"{{\\fad({st['fade_ms']},0)}}" if i == 0 else ""
-            out.append(f"Dialogue: 1,{_ass_time(w['on'])},{_ass_time(w['off'])},Default,,0,0,0,,{fade}{' '.join(parts)}")
+            out.append(f"Dialogue: 101,{_ass_time(w['on'])},{_ass_time(w['off'])},Default,,0,0,0,,{fade}{' '.join(parts)}")
     return "\n".join(out) + "\n"

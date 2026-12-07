@@ -98,6 +98,7 @@
           <div id="fx-blur" class="fx" aria-hidden="true"></div>
           <div id="fx-shade" class="fx" aria-hidden="true"></div>
           <div id="fx-vignette" class="fx" aria-hidden="true"></div>
+          <div id="ovl" class="ovl" aria-label="Text and shapes"></div>
           <div id="subs" class="subs" aria-hidden="true"></div>
         </div>
         </div>
@@ -119,10 +120,12 @@
         <div class="tabs" role="tablist">
           <button role="tab" data-tab="footage" aria-selected="true">Footage</button>
           <button role="tab" data-tab="text" aria-selected="false">Transcript</button>
+          <button role="tab" data-tab="overlays" aria-selected="false">Text &amp; shapes</button>
           <button role="tab" data-tab="look" aria-selected="false">Look</button>
         </div>
         <div id="tab-footage" class="tab" role="tabpanel"></div>
         <div id="tab-text" class="tab" role="tabpanel" hidden></div>
+        <div id="tab-overlays" class="tab" role="tabpanel" hidden></div>
         <div id="tab-look" class="tab" role="tabpanel" hidden></div>
       </aside>
     </div>
@@ -141,6 +144,7 @@
         <div id="tl-inner" class="tl-inner">
           <div id="ruler" class="ruler"></div>
           <div class="lane wave-lane"><span class="lane-label">Narration</span><canvas id="wave" class="wave"></canvas></div>
+          <div class="lane ov-lane"><span class="lane-label">Text &amp; shapes</span><div id="ovs" class="track"></div></div>
           <div class="lane footage-lane"><span class="lane-label">Footage</span><div id="clips" class="track"></div></div>
           <div class="lane"><span class="lane-label">Subtitles</span><div id="segs" class="track segs"></div></div>
           <div id="playhead" class="playhead" aria-hidden="true"></div>

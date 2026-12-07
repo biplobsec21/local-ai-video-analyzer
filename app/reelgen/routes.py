@@ -82,7 +82,7 @@ class SettingsBody(BaseModel):
 
 @router.put("/defaults")
 def save_defaults(body: SettingsBody):
-    clean = effects.clean_settings(body.settings)
+    clean = {**effects.clean_settings(body.settings), "overlays": []}  # text and shapes belong to one reel
     store.set_setting("default_settings", clean)
     return clean
 

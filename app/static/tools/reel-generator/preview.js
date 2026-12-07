@@ -134,6 +134,7 @@ export class Preview {
     if (i < 0) {
       for (const s of this.slots) { s.el.style.opacity = 0; s.el.pause(); s.idx = -1; }
       this.drawSubs(t);
+      this.afterDraw?.(t, force);
       return;
     }
     const clip = clips[i];
@@ -182,6 +183,7 @@ export class Preview {
     }
     if (blur) this.drawBackdrop(cur.el, look);
     this.drawSubs(t);
+    this.afterDraw?.(t, force); // the text and shapes over the video (overlays.js)
     if (duration && t >= duration) this.pause();
   }
 

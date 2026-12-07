@@ -17,7 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .. import config, db, media
-from . import effects, store, subtitles, timeline
+from . import effects, overlays, store, subtitles, timeline
 
 FPS = 30
 CLIP_SHARE = 0.7  # of the progress bar: stage 1; the rest is stage 2
@@ -244,10 +244,11 @@ def export(project: dict, out_path: Path, report: Callable[[float, str], None], 
 
         # ---------- stage 2: join, subtitles, narration ----------
         lay = subtitles.layout(project.get("transcript"), settings)
-        subs = bool(lay["groups"])
+        ov_events = overlays.events(settings["overlays"], w, h, (project.get("transcript") or {}).get("language"))
+        subs = bool(lay["groups"]) or bool(ov_events)
         images = fx_images(ffmpeg, lay["fx"], w, h, work)
         if subs:
-            (work / "subs.ass").write_text(subtitles.to_ass(lay), encoding="utf-8")
+            (work / "subs.ass").write_text(subtitles.to_ass(lay, (overlays.STYLE, ov_events)), encoding="utf-8")
         args = [ffmpeg, "-y"]
         if crossfade:
             for f in files:
@@ -276,7 +277,8 @@ def export(project: dict, out_path: Path, report: Callable[[float, str], None], 
                  "-t", f"{duration:.3f}", "-r", str(FPS), "-s", f"{w}x{h}",
                  "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
                  "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(part.resolve())]
-        step = "Adding the text effects, subtitles and narration" if images else step_name(subs)
+        step = ("Adding text, shapes, subtitles and narration" if ov_events
+                else "Adding the text effects, subtitles and narration" if images else step_name(subs))
         report(CLIP_SHARE, step)
         runner.run(args, duration, lambda f: report(CLIP_SHARE + (1 - CLIP_SHARE) * f, step), cwd=work)
         part.replace(out_path)

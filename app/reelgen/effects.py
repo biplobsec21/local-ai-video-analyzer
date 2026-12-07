@@ -3,6 +3,7 @@ export uses, so the two stay paired. Also the project settings and their default
 
 import copy
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -81,6 +82,62 @@ def system_fonts() -> list[str]:
 def font_allowed(name) -> bool:
     return isinstance(name, str) and (name in FONTS or name in system_fonts())
 
+
+# Text and rectangles laid over the video (overlays.py burns them in, overlays.js draws and edits them).
+# Positions and sizes are shares of the frame: x, y is a rectangle's top-left corner, or the point a text is
+# anchored at (its left, centre or right edge by `align`, its vertical middle). Later overlays are on top.
+OVERLAY_LIMIT = 40
+OVERLAY_KINDS = ("rect", "text")
+ALIGNS = ("left", "center", "right")
+_HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
+_OVERLAY_ID = re.compile(r"^[a-z0-9]{1,16}$")
+
+
+def _hex(value, default: str) -> str:
+    return value.upper() if isinstance(value, str) and _HEX.match(value) else default
+
+
+def clean_overlays(raw) -> list[dict]:
+    out: list[dict] = []
+    seen: set[str] = set()
+    for o in (raw if isinstance(raw, list) else [])[:OVERLAY_LIMIT]:
+        if not isinstance(o, dict) or o.get("kind") not in OVERLAY_KINDS:
+            continue
+        oid = o.get("id")
+        if not (isinstance(oid, str) and _OVERLAY_ID.match(oid)) or oid in seen:
+            oid = next(f"o{n}" for n in range(1, OVERLAY_LIMIT * 2 + 2) if f"o{n}" not in seen)
+        seen.add(oid)
+        start = round(_num(o.get("start"), 0, 36000, 0), 2)
+        end = round(_num(o.get("end"), 0, 36000, start + 3), 2)
+        c = {
+            "id": oid, "kind": o["kind"], "start": start, "end": max(end, round(start + 0.1, 2)),
+            "x": round(_num(o.get("x"), -1, 2, 0.5), 4), "y": round(_num(o.get("y"), -1, 2, 0.5), 4),
+            "opacity": round(_num(o.get("opacity"), 0, 100, 100)), "fade": bool(o.get("fade", False)),
+        }
+        if o["kind"] == "rect":
+            c.update({
+                "w": round(_num(o.get("w"), 0.01, 3, 0.5), 4), "h": round(_num(o.get("h"), 0.01, 3, 0.15), 4),
+                "fill": _hex(o.get("fill"), "#000000"),
+                "radius": round(_num(o.get("radius"), 0, 100, 0)),        # % of half the shorter side (100: pill)
+                "stroke": round(_num(o.get("stroke"), 0, 40, 0), 1),       # border, px at 1080
+                "stroke_color": _hex(o.get("stroke_color"), "#FFFFFF"),
+            })
+        else:
+            text = o.get("text") if isinstance(o.get("text"), str) else ""
+            font = o.get("font")
+            c.update({
+                "text": text.replace("\r", "")[:500],
+                "font": font if font_allowed(font) else "auto",
+                "size": round(_num(o.get("size"), 2, 30, 7), 1),           # % of the frame's short side
+                "color": _hex(o.get("color"), "#FFFFFF"),
+                "bold": bool(o.get("bold", True)),
+                "align": _pick(o.get("align"), ALIGNS, "center"),
+                "outline": round(_num(o.get("outline"), 0, 12, 0), 1),    # px at 1080
+                "outline_color": _hex(o.get("outline_color"), "#000000"),
+            })
+        out.append(c)
+    return out
+
 POSITIONS = ("bottom", "middle", "top")
 
 # Making the text stand out, all 0-100 (0 = off):
@@ -114,6 +171,7 @@ DEFAULT_SETTINGS = {
         "box": "black",
         "box_opacity": 0,
     },
+    "overlays": [],
 }
 
 
@@ -162,6 +220,7 @@ def clean_settings(raw: dict | None, base: dict | None = None) -> dict:
         "box": sub_raw.get("box") if sub_raw.get("box") in COLORS else sub_base.get("box", "black"),
         "box_opacity": round(_num(sub_raw.get("box_opacity"), 0, 100, sub_base.get("box_opacity", 0))),
     }
+    out["overlays"] = clean_overlays(raw.get("overlays"))  # belong to one reel: never taken from the defaults
     return out
 
 

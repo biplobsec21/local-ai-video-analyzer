@@ -129,6 +129,7 @@ function setupPreview() {
   preview = new Preview({
     screen: $('#screen'), va: $('#va'), vb: $('#vb'), backdrop: $('#backdrop'), subs: $('#subs'),
     audio: $('#narration'), nofootage: $('#nofootage'),
+    fxBlur: $('#fx-blur'), fxShade: $('#fx-shade'), fxVignette: $('#fx-vignette'),
   }, () => ({
     clips: ed.clips, settings: ed.settings, layout: ed.layout, catalog, duration: ed.duration,
     videos: Object.fromEntries(Object.entries(ed.videos).map(([k, v]) => [k, v])),
@@ -331,7 +332,9 @@ $('#ed-note').addEventListener('click', async (e) => {
 /* ---------- rendering ---------- */
 function renderAll() {
   if (!ed.open) return;
-  $('#screen').style.aspectRatio = `${catalog.aspects[ed.settings.aspect].width} / ${catalog.aspects[ed.settings.aspect].height}`;
+  const asp = catalog.aspects[ed.settings.aspect];
+  $('#screen').style.aspectRatio = `${asp.width} / ${asp.height}`;
+  $('#screen').style.setProperty('--ar', asp.width / asp.height);
   $('#undo').disabled = !ed.undo.length;
   $('#redo').disabled = !ed.redo.length;
   showNote();
@@ -443,7 +446,85 @@ $('#zoom').addEventListener('input', (e) => {
   renderTimeline();
   sc.scrollLeft = LABEL_W + centerT * ed.pps - sc.clientWidth / 2;
 });
-window.addEventListener('resize', () => { if (ed.open) { renderTimeline(); preview.groupKey = null; preview.draw(); } });
+function relayout() { if (ed.open) { renderTimeline(); preview.groupKey = null; preview.draw(); } }
+window.addEventListener('resize', relayout);
+
+/* ---------- resizing: preview | panel, and the timeline's height (kept in this browser) ---------- */
+const SIDE_DEFAULT = 0.7; // the panel's share of the width
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem(`reelgen.${k}`)); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(`reelgen.${k}`, JSON.stringify(v)); } catch { /* private window */ } },
+};
+function setSide(share) {
+  const main = $('.ed-main');
+  const w = main.clientWidth || window.innerWidth;
+  const min = 300 / w;
+  const max = 1 - 200 / w;
+  share = Math.min(Math.max(share, min), Math.max(min, max));
+  main.style.setProperty('--side-w', `${(share * 100).toFixed(2)}%`);
+  $('#split-v').setAttribute('aria-valuenow', Math.round(share * 100));
+  return share;
+}
+function setTimeline(px) {
+  const tl = $('.tl');
+  if (px == null) {
+    tl.style.removeProperty('--tl-h');
+    tl.classList.remove('sized');
+    return null;
+  }
+  px = Math.round(Math.min(Math.max(px, 120), window.innerHeight * 0.7));
+  tl.style.setProperty('--tl-h', `${px}px`);
+  tl.classList.add('sized');
+  return px;
+}
+function dragSplit(handle, axis, onMove, onDone) {
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add('dragging');
+    document.body.classList.add('resizing', `resizing-${axis}`);
+    const move = (ev) => { onMove(ev); relayout(); };
+    const up = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      handle.removeEventListener('pointercancel', up);
+      handle.classList.remove('dragging');
+      document.body.classList.remove('resizing', `resizing-${axis}`);
+      onDone();
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+    handle.addEventListener('pointercancel', up);
+  });
+}
+let sideShare = setSide(store.get('side') ?? SIDE_DEFAULT);
+let tlHeight = setTimeline(store.get('timeline'));
+dragSplit($('#split-v'), 'v', (e) => {
+  const r = $('.ed-main').getBoundingClientRect();
+  sideShare = setSide((r.right - e.clientX) / r.width);
+}, () => store.set('side', sideShare));
+dragSplit($('#split-h'), 'h', (e) => {
+  tlHeight = setTimeline($('.ed').getBoundingClientRect().bottom - e.clientY);
+}, () => store.set('timeline', tlHeight));
+$('#split-v').addEventListener('dblclick', () => { sideShare = setSide(SIDE_DEFAULT); store.set('side', sideShare); relayout(); });
+$('#split-h').addEventListener('dblclick', () => { tlHeight = setTimeline(null); store.set('timeline', null); relayout(); });
+$('#split-v').addEventListener('keydown', (e) => {
+  const step = e.key === 'ArrowLeft' ? 0.02 : e.key === 'ArrowRight' ? -0.02 : 0;
+  if (!step) return;
+  e.preventDefault();
+  sideShare = setSide(sideShare + step);
+  store.set('side', sideShare);
+  relayout();
+});
+$('#split-h').addEventListener('keydown', (e) => {
+  const step = e.key === 'ArrowUp' ? 20 : e.key === 'ArrowDown' ? -20 : 0;
+  if (!step) return;
+  e.preventDefault();
+  tlHeight = setTimeline((tlHeight ?? $('.tl').offsetHeight) + step);
+  store.set('timeline', tlHeight);
+  relayout();
+});
 
 /* timeline pointer work: seek, select, move cuts, slip a clip's in-point */
 function timeAtX(clientX) {
@@ -936,8 +1017,9 @@ function renderLook() {
         <input type="range" min="0.1" max="1.5" step="0.1" value="${s.transition_seconds}" data-num="transition_seconds"></label>` : ''}
     </section>
     <section class="look-sec"><h3>Subtitles <label class="switch-l"><input type="checkbox" data-bool="subtitles.show" ${sub.show ? 'checked' : ''}> Show</label></h3>
-      <label class="lbl">Font</label>
-      <select data-sel="subtitles.font">${catalog.fonts.map((f) => `<option value="${f}" ${f === sub.font ? 'selected' : ''}>${f === 'auto' ? 'Automatic (by language)' : f}</option>`).join('')}</select>
+      <label class="lbl" for="font-pick">Font</label>
+      <select id="font-pick" data-sel="subtitles.font">${fontOptions(sub.font)}</select>
+      <p class="font-sample" style="font-family:${esc(fontCss(sub.font))}">${esc(fontSample())}</p>
       <label class="lbl">Text colour</label>${colorDots('subtitles.color', sub.color)}
       <label class="lbl">Spoken word</label>${colorDots('subtitles.highlight', sub.highlight)}
       <label class="lbl">Position</label>${segmented('Position', { top: 'Top', middle: 'Middle', bottom: 'Bottom' }, sub.position, 'subtitles.position')}
@@ -947,7 +1029,38 @@ function renderLook() {
       <label class="range">Words at once <b>${sub.words}</b><input type="range" min="1" max="6" step="1" value="${sub.words}" data-num="subtitles.words"></label>
       <label class="check"><input type="checkbox" data-bool="subtitles.pop" ${sub.pop ? 'checked' : ''}> The spoken word pops</label>
     </section>
+    <section class="look-sec"><h3>Make the text stand out</h3>
+      ${pct('Vignette (darker edges)', 'vignette', s.vignette)}
+      ${pct('Shade behind the text', 'subtitles.backdrop', sub.backdrop)}
+      ${pct('Blur behind the text', 'subtitles.backdrop_blur', sub.backdrop_blur)}
+      <label class="lbl">Text background</label>${colorDots('subtitles.box', sub.box)}
+      ${pct('Background opacity', 'subtitles.box_opacity', sub.box_opacity)}
+    </section>
     <button class="btn small block" data-default type="button">Use these settings for new reels</button>`;
+}
+
+/* a 0-100 slider; 0 shows as "off" */
+function pct(label, path, value) {
+  return `<label class="range">${esc(label)} <b>${value ? `${value}%` : 'off'}</b>
+    <input type="range" min="0" max="100" step="5" value="${value}" data-num="${path}" data-unit="pct"></label>`;
+}
+
+/* Fonts: the suggested ones first, then every font installed on this Mac. */
+function fontCss(name) {
+  const f = name === 'auto' ? (catalog.font_by_language[ed.project?.language] || catalog.default_font) : name;
+  return `"${f}", -apple-system, sans-serif`;
+}
+function fontSample() {
+  const seg = ed.transcript?.segments?.find((x) => x.text);
+  return seg ? seg.text.split(/\s+/).slice(0, 5).join(' ') : 'The quick brown fox';
+}
+function fontOptions(current) {
+  const opt = (f) => `<option value="${esc(f)}" ${f === current ? 'selected' : ''}>${f === 'auto' ? 'Automatic (by language)' : esc(f)}</option>`;
+  const suggested = catalog.fonts;
+  const rest = (catalog.system_fonts || []).filter((f) => !suggested.includes(f));
+  const known = suggested.includes(current) || rest.includes(current);
+  return `<optgroup label="Suggested">${suggested.map(opt).join('')}${known ? '' : opt(current)}</optgroup>`
+    + (rest.length ? `<optgroup label="All fonts on this Mac (${rest.length})">${rest.map(opt).join('')}</optgroup>` : '');
 }
 
 function setPath(obj, path, value) {
@@ -973,8 +1086,9 @@ $('#tab-look').addEventListener('input', (e) => {
   if (!el.dataset.num) return;
   if (!ed.lookBefore) ed.lookBefore = snapshot();
   setPath(ed.settings, el.dataset.num, Number(el.value));
-  el.previousElementSibling.textContent = el.dataset.num === 'transition_seconds' ? `${Number(el.value).toFixed(1)} s`
-    : el.dataset.num.endsWith('size') || el.dataset.num.endsWith('margin') ? `${el.value}%` : el.value;
+  el.previousElementSibling.textContent = el.dataset.unit === 'pct' ? (Number(el.value) ? `${el.value}%` : 'off')
+    : el.dataset.num === 'transition_seconds' ? `${Number(el.value).toFixed(1)} s`
+      : el.dataset.num.endsWith('size') || el.dataset.num.endsWith('margin') ? `${el.value}%` : el.value;
   requestLayout(60);
 });
 $('#tab-look').addEventListener('change', (e) => {

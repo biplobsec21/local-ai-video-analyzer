@@ -89,12 +89,17 @@
 
     <div class="ed-main">
       <section class="stage" aria-label="Preview">
+        <div class="screen-box">
         <div id="screen" class="screen">
           <canvas id="backdrop" class="backdrop" aria-hidden="true"></canvas>
           <video id="va" class="layer" muted playsinline preload="auto"></video>
           <video id="vb" class="layer" muted playsinline preload="auto"></video>
           <div id="nofootage" class="nofootage" hidden>No footage here yet</div>
+          <div id="fx-blur" class="fx" aria-hidden="true"></div>
+          <div id="fx-shade" class="fx" aria-hidden="true"></div>
+          <div id="fx-vignette" class="fx" aria-hidden="true"></div>
           <div id="subs" class="subs" aria-hidden="true"></div>
+        </div>
         </div>
         <div class="transport">
           <button id="play" class="play" type="button" aria-label="Play" title="Play / pause (space)">
@@ -106,6 +111,9 @@
         </div>
         <audio id="narration" preload="auto"></audio>
       </section>
+
+      <div id="split-v" class="split split-v" role="separator" aria-orientation="vertical" tabindex="0"
+           aria-label="Resize the preview and the panel" title="Drag to resize (double-click: back to 30 / 70)"></div>
 
       <aside class="side" aria-label="Edit">
         <div class="tabs" role="tablist">
@@ -119,6 +127,9 @@
       </aside>
     </div>
 
+    <div id="split-h" class="split split-h" role="separator" aria-orientation="horizontal" tabindex="0"
+         aria-label="Resize the timeline" title="Drag to resize the timeline (double-click: back to normal)"></div>
+
     <section class="tl" aria-label="Timeline">
       <div class="tl-head">
         <span class="tl-title">Timeline</span>
@@ -130,7 +141,7 @@
         <div id="tl-inner" class="tl-inner">
           <div id="ruler" class="ruler"></div>
           <div class="lane wave-lane"><span class="lane-label">Narration</span><canvas id="wave" class="wave"></canvas></div>
-          <div class="lane"><span class="lane-label">Footage</span><div id="clips" class="track"></div></div>
+          <div class="lane footage-lane"><span class="lane-label">Footage</span><div id="clips" class="track"></div></div>
           <div class="lane"><span class="lane-label">Subtitles</span><div id="segs" class="track segs"></div></div>
           <div id="playhead" class="playhead" aria-hidden="true"></div>
         </div>

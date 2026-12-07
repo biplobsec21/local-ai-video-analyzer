@@ -102,6 +102,64 @@ def _clip_filter(settings: dict, speed: float, length: float) -> str:
     return "[0:v]" + ",".join(steps) + "[v]"
 
 
+def _band(fx: dict) -> str:
+    """geq expression for the backdrop band's weight at row Y (subtitles.fx())."""
+    b = fx["backdrop"]
+    core = subtitles.BACKDROP_CORE
+    t = f"clip((abs(Y-{b['center']})/{b['half']}-{core})/{1 - core},0,1)"
+    return f"(1-{t}*{t}*(3-2*{t}))"
+
+
+def _vignette(fx: dict) -> str:
+    inner = subtitles.VIGNETTE_INNER
+    d = "(hypot((X-W/2)/(W/2),(Y-H/2)/(H/2))/sqrt(2))"
+    return f"({fx['vignette']}*pow(clip(({d}-{inner})/{1 - inner},0,1),1.5))"
+
+
+def fx_images(ffmpeg: str, fx: dict, w: int, h: int, work: Path) -> dict:
+    """Still images for the effects that make the text stand out, made once per export:
+    shade.png  black with the alpha of the vignette and the backdrop band together (laid over the footage)
+    band.png   grey: where the footage is blurred (the backdrop band), for alphamerge"""
+    out: dict = {}
+    parts = []
+    if fx.get("vignette"):
+        parts.append(_vignette(fx))
+    if fx.get("backdrop") and fx["backdrop"]["shade"]:
+        parts.append(f"({fx['backdrop']['shade']}*{_band(fx)})")
+    jobs = []
+    if parts:
+        alpha = parts[0] if len(parts) == 1 else f"(1-(1-{parts[0]})*(1-{parts[1]}))"
+        jobs.append(("shade", "rgba", f"geq=r=0:g=0:b=0:a='255*{alpha}'"))
+    if fx.get("backdrop") and fx["backdrop"]["blur"]:
+        jobs.append(("band", "gray", f"geq=lum='255*{_band(fx)}'"))
+    for name, fmt, geq in jobs:
+        path = work / f"{name}.png"
+        proc = subprocess.run([ffmpeg, "-y", "-hide_banner", "-v", "error", "-f", "lavfi", "-i",
+                               f"color=c=black:s={w}x{h}:d=1,format={fmt}", "-vf", geq, "-frames:v", "1", str(path)],
+                              capture_output=True, text=True, timeout=120, check=False)
+        if proc.returncode != 0 or not path.exists():
+            raise RenderError(f"Could not prepare the text effects: {proc.stderr.strip()[-300:]}")
+        out[name] = path
+    return out
+
+
+def fx_graph(source: str, fx: dict, images: dict, index: dict[str, int]) -> tuple[str, str]:
+    """Filter steps that blur and darken behind the text. Returns (steps ending in ';' or '', output label)."""
+    steps, cur = [], source
+    if "band" in images:
+        steps.append(f"{cur}split[fxa][fxb];[fxb]gblur=sigma={fx['backdrop']['blur']}[fxbl];"
+                     f"[fxbl][{index['band']}:v]alphamerge[fxbm];[fxa][fxbm]overlay=format=auto[fx1]")
+        cur = "[fx1]"
+    if "shade" in images:
+        steps.append(f"{cur}[{index['shade']}:v]overlay=format=auto[fx2]")
+        cur = "[fx2]"
+    return ("".join(f"{x};" for x in steps), cur)
+
+
+def step_name(subs: bool) -> str:
+    return "Adding subtitles and narration" if subs else "Adding narration"
+
+
 class Runner:
     """Runs ffmpeg with -progress, reporting how far it got and stopping when the export is canceled."""
 
@@ -187,6 +245,7 @@ def export(project: dict, out_path: Path, report: Callable[[float, str], None], 
         # ---------- stage 2: join, subtitles, narration ----------
         lay = subtitles.layout(project.get("transcript"), settings)
         subs = bool(lay["groups"])
+        images = fx_images(ffmpeg, lay["fx"], w, h, work)
         if subs:
             (work / "subs.ass").write_text(subtitles.to_ass(lay), encoding="utf-8")
         args = [ffmpeg, "-y"]
@@ -199,19 +258,25 @@ def export(project: dict, out_path: Path, report: Callable[[float, str], None], 
                 label = f"[x{k}]"
                 chain.append(f"{prev}[{k}:v]xfade=transition=fade:duration={fade:.3f}:offset={at:.3f}{label}")
                 prev = label
-            graph = ";".join(chain) + f";{prev}" + ("ass=subs.ass" if subs else "null") + "[v]"
+            graph, source = ";".join(chain) + ";", prev
             audio_index = len(files)
         else:
             (work / "clips.txt").write_text("".join(f"file '{f.name}'\n" for f in files), encoding="utf-8")
             args += ["-f", "concat", "-safe", "0", "-i", "clips.txt"]
-            graph = "[0:v]" + ("ass=subs.ass" if subs else "null") + "[v]"
+            graph, source = "", "[0:v]"
             audio_index = 1
-        args += ["-i", str(Path(project["audio_path"]).resolve()),
-                 "-filter_complex", graph, "-map", "[v]", "-map", f"{audio_index}:a:0",
+        args += ["-i", str(Path(project["audio_path"]).resolve())]
+        index = {}
+        for k, name in enumerate(images):  # the effect images come after the narration
+            args += ["-loop", "1", "-t", f"{duration + 1:.3f}", "-i", images[name].name]
+            index[name] = audio_index + 1 + k
+        steps, source = fx_graph(source, lay["fx"], images, index)
+        graph += steps + source + ("ass=subs.ass" if subs else "null") + "[v]"
+        args += ["-filter_complex", graph, "-map", "[v]", "-map", f"{audio_index}:a:0",
                  "-t", f"{duration:.3f}", "-r", str(FPS), "-s", f"{w}x{h}",
                  "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
                  "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(part.resolve())]
-        step = "Adding subtitles and narration" if subs else "Adding narration"
+        step = "Adding the text effects, subtitles and narration" if images else step_name(subs)
         report(CLIP_SHARE, step)
         runner.run(args, duration, lambda f: report(CLIP_SHARE + (1 - CLIP_SHARE) * f, step), cwd=work)
         part.replace(out_path)

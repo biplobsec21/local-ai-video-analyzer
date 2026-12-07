@@ -2,6 +2,11 @@
 export uses, so the two stay paired. Also the project settings and their defaults."""
 
 import copy
+import os
+import shutil
+import subprocess
+import threading
+import time
 
 ASPECTS = {
     "9:16": {"label": "Vertical 9:16", "width": 1080, "height": 1920},
@@ -40,12 +45,49 @@ COLORS = {
     "orange": "#FFA500", "pink": "#FF69B4", "red": "#FF0000", "black": "#000000",
 }
 
-# macOS system fonts: libass (export) and the editor find the same faces. "auto" picks by language.
+# Fonts shown first in the picker. Every font installed on this Mac can be used too (system_fonts()): libass
+# (export) and the editor's preview find the same faces by family name. "auto" picks by language.
 FONTS = ["auto", "Helvetica Neue", "Avenir Next", "Futura", "Arial Rounded MT Bold", "Kohinoor Bangla", "Geeza Pro"]
 FONT_BY_LANGUAGE = {"bn": "Kohinoor Bangla", "ar": "Geeza Pro", "ur": "Geeza Pro", "fa": "Geeza Pro"}
 DEFAULT_FONT = "Helvetica Neue"
+FONT_CACHE_SECONDS = 600  # fonts installed while the app runs show up within ten minutes
+
+_fonts: dict = {"at": 0.0, "list": []}
+_fonts_lock = threading.Lock()
+
+
+def system_fonts() -> list[str]:
+    """Font families installed on this Mac (system, /Library and your own), as fontconfig sees them, which is
+    what libass uses for the export. Empty if fontconfig's fc-list isn't there."""
+    with _fonts_lock:
+        if _fonts["list"] and time.time() - _fonts["at"] < FONT_CACHE_SECONDS:
+            return _fonts["list"]
+        exe = shutil.which("fc-list") or next((p for p in ("/opt/homebrew/bin/fc-list", "/usr/local/bin/fc-list")
+                                               if os.path.exists(p)), None)
+        names: set[str] = set()
+        if exe:
+            try:
+                out = subprocess.run([exe, ":", "family"], capture_output=True, text=True, timeout=20, check=False).stdout
+            except (OSError, subprocess.SubprocessError):
+                out = ""
+            for line in out.splitlines():
+                family = line.split(",")[0].strip().replace("\\-", "-")
+                if family and not family.startswith("."):  # dot-names are macOS's private UI fonts
+                    names.add(family)
+        _fonts.update(at=time.time(), list=sorted(names, key=str.casefold))
+        return _fonts["list"]
+
+
+def font_allowed(name) -> bool:
+    return isinstance(name, str) and (name in FONTS or name in system_fonts())
 
 POSITIONS = ("bottom", "middle", "top")
+
+# Making the text stand out, all 0-100 (0 = off):
+#   vignette        the frame's edges darken
+#   backdrop        a soft dark band behind the subtitles
+#   backdrop_blur   the footage behind the subtitles is blurred, in the same soft band
+#   box_opacity     a box of box colour behind each line of text
 
 DEFAULT_SETTINGS = {
     "aspect": "9:16",
@@ -54,6 +96,7 @@ DEFAULT_SETTINGS = {
     "motion": "none",
     "transition": "cut",
     "transition_seconds": 0.4,
+    "vignette": 0,
     "subtitles": {
         "show": True,
         "font": "auto",
@@ -66,6 +109,10 @@ DEFAULT_SETTINGS = {
         "words": 3,       # words on screen at once
         "gap": 0.6,       # a pause this long (s) starts a new group of words
         "pop": True,      # the spoken word briefly grows
+        "backdrop": 0,
+        "backdrop_blur": 0,
+        "box": "black",
+        "box_opacity": 0,
     },
 }
 
@@ -92,13 +139,15 @@ def clean_settings(raw: dict | None, base: dict | None = None) -> dict:
         "motion": _pick(raw.get("motion"), MOTIONS, base["motion"]),
         "transition": _pick(raw.get("transition"), TRANSITIONS, base["transition"]),
         "transition_seconds": round(_num(raw.get("transition_seconds"), 0.1, 1.5, base["transition_seconds"]), 2),
+        "vignette": round(_num(raw.get("vignette"), 0, 100, base.get("vignette", 0))),
     }
     sub_raw, sub_base = raw.get("subtitles") or {}, base["subtitles"]
+    font = sub_raw.get("font")
     color = sub_raw.get("color")
     highlight = sub_raw.get("highlight")
     out["subtitles"] = {
         "show": bool(sub_raw.get("show", sub_base["show"])),
-        "font": _pick(sub_raw.get("font"), FONTS, sub_base["font"]),
+        "font": font if font_allowed(font) else (sub_base["font"] if font_allowed(sub_base["font"]) else "auto"),
         "size": round(_num(sub_raw.get("size"), 3, 16, sub_base["size"]), 1),
         "color": color if color in COLORS else sub_base["color"],
         "highlight": highlight if highlight in COLORS else sub_base["highlight"],
@@ -108,6 +157,10 @@ def clean_settings(raw: dict | None, base: dict | None = None) -> dict:
         "words": int(_num(sub_raw.get("words"), 1, 6, sub_base["words"])),
         "gap": round(_num(sub_raw.get("gap"), 0.2, 2.0, sub_base["gap"]), 2),
         "pop": bool(sub_raw.get("pop", sub_base["pop"])),
+        "backdrop": round(_num(sub_raw.get("backdrop"), 0, 100, sub_base.get("backdrop", 0))),
+        "backdrop_blur": round(_num(sub_raw.get("backdrop_blur"), 0, 100, sub_base.get("backdrop_blur", 0))),
+        "box": sub_raw.get("box") if sub_raw.get("box") in COLORS else sub_base.get("box", "black"),
+        "box_opacity": round(_num(sub_raw.get("box_opacity"), 0, 100, sub_base.get("box_opacity", 0))),
     }
     return out
 
@@ -122,6 +175,7 @@ def catalog() -> dict:
     return {
         "aspects": ASPECTS, "fits": FITS, "looks": {k: {"label": v["label"], "css": v["css"]} for k, v in LOOKS.items()},
         "motions": MOTIONS, "transitions": TRANSITIONS, "colors": COLORS, "fonts": FONTS,
+        "system_fonts": system_fonts(),
         "font_by_language": FONT_BY_LANGUAGE, "default_font": DEFAULT_FONT, "positions": list(POSITIONS),
         "defaults": DEFAULT_SETTINGS,
     }

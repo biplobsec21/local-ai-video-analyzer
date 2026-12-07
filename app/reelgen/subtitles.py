@@ -12,6 +12,15 @@ POP_MS = (90, 180)   # grow for 90 ms, settle by 180 ms
 FADE_MS = 150        # a new group fades in
 HOLD = 0.35          # a group stays this long after its last word (never over the next group)
 
+# Making the text stand out (see fx() below). The editor's preview (preview.js) draws the same curves.
+VIGNETTE_ALPHA = 0.85   # darkest corner at vignette 100
+VIGNETTE_INNER = 0.35   # no darkening inside this share of the way to the corners
+BACKDROP_ALPHA = 0.8    # darkest point of the band behind the text at backdrop 100
+BACKDROP_CORE = 0.2     # the band is fully dark/blurred for this share of its half-height, then fades out
+BLUR_SHARE = 0.025      # blur at 100: this share of the frame's short side (Gaussian sigma)
+BOX_PAD = 0.22          # text box padding, as a share of the font size
+LINE = 1.18             # line height, as a share of the font size
+
 
 def font_for(style: dict, language: str | None) -> str:
     if style["font"] != "auto":
@@ -53,6 +62,8 @@ def layout(transcript: dict | None, settings: dict) -> dict:
         "pop": POP if style["pop"] else 100,
         "pop_ms": list(POP_MS),
         "fade_ms": FADE_MS,
+        "box": {"color": effects.COLORS[style["box"]], "opacity": round(style["box_opacity"] / 100, 3),
+                "pad": round(size * BOX_PAD)} if style["box_opacity"] else None,
     }
     words = [w for s in (transcript or {}).get("segments") or [] for w in s.get("words") or []]
     max_chars = int((width * 0.88) / (size * 0.5)) * 2  # about two lines
@@ -69,7 +80,35 @@ def layout(transcript: dict | None, settings: dict) -> dict:
             off = g[i + 1]["start"] if i + 1 < len(g) else end
             out.append({"text": w["text"], "on": round(w["start"], 3), "off": round(off, 3)})
         groups.append({"start": round(g[0]["start"], 3), "end": round(end, 3), "words": out})
-    return {"width": width, "height": height, "style": resolved, "groups": groups}
+    return {"width": width, "height": height, "style": resolved, "groups": groups, "fx": fx(settings, resolved)}
+
+
+def fx(settings: dict, resolved: dict) -> dict:
+    """The frame effects that make the text stand out, in output pixels:
+    vignette  darkest alpha at the corners. Alpha at elliptical distance d from the centre (0 centre, 1 corner):
+              vignette * clip((d - VIGNETTE_INNER) / (1 - VIGNETTE_INNER), 0, 1) ** 1.5
+    backdrop  a horizontal band around the text: weight m = 1 - smoothstep(BACKDROP_CORE, 1, |y - center| / half);
+              shade (alpha m * shade) darkens it, blur (Gaussian sigma in px) blurs the footage under it."""
+    width, height = effects.size_of(settings)
+    style = settings["subtitles"]
+    out = {"vignette": round(settings.get("vignette", 0) / 100 * VIGNETTE_ALPHA, 3), "inner": VIGNETTE_INNER,
+           "backdrop": None}
+    if style["show"] and (style["backdrop"] or style["backdrop_blur"]):
+        line = resolved["size"] * LINE
+        if style["position"] == "bottom":
+            center = height - resolved["margin"] - line * 0.75
+        elif style["position"] == "top":
+            center = resolved["margin"] + line * 0.75
+        else:
+            center = height / 2
+        out["backdrop"] = {
+            "center": round(min(max(center, 0), height)),
+            "half": round(max(line * 3, height * 0.15)),
+            "shade": round(style["backdrop"] / 100 * BACKDROP_ALPHA, 3),
+            "blur": round(style["backdrop_blur"] / 100 * BLUR_SHARE * min(width, height), 1),
+            "core": BACKDROP_CORE,
+        }
+    return out
 
 
 # ---------- ASS for libass ----------
@@ -86,6 +125,16 @@ def _ass_time(t: float) -> str:
 
 def _clean(text: str) -> str:
     return text.replace("\\", "/").replace("{", "(").replace("}", ")")
+
+
+def _box_style(st: dict) -> str:
+    """BorderStyle 3: a box per line in OutlineColour (its alpha makes it see-through), padded by Outline. The
+    text of this style is fully transparent: the words come from the Default style, drawn on top."""
+    box = st["box"]
+    alpha = f"{round(255 * (1 - box['opacity'])):02X}"
+    return (f"Style: Box,{st['font']},{st['size']},&HFF000000,&HFF000000,{_ass_colour(box['color'], alpha)},"
+            f"&HFF000000,-1,0,0,0,100,100,0,0,3,{box['pad']},0,{ALIGN[st['position']]},"
+            f"{st['side_margin']},{st['side_margin']},{st['margin']},-1")
 
 
 def to_ass(lay: dict) -> str:
@@ -110,11 +159,16 @@ def to_ass(lay: dict) -> str:
         (f"Style: Default,{st['font']},{st['size']},{_ass_colour(st['color'])},{_ass_colour(st['color'])},"
          f"&H00000000,&H90000000,-1,0,0,0,100,100,0,0,1,{st['outline']},{shadow},{ALIGN[st['position']]},"
          f"{st['side_margin']},{st['side_margin']},{st['margin']},-1"),
+        *([_box_style(st)] if st.get("box") else []),
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     for g in lay["groups"]:
+        if st.get("box"):
+            words = " ".join(_clean(w["text"]) for w in g["words"])
+            out.append(f"Dialogue: 0,{_ass_time(g['start'])},{_ass_time(g['end'])},Box,,0,0,0,,"
+                       f"{{\\fad({st['fade_ms']},0)}}{words}")
         for i, w in enumerate(g["words"]):
             if w["off"] - w["on"] < 0.02:
                 continue
@@ -127,5 +181,5 @@ def to_ass(lay: dict) -> str:
                 else:
                     parts.append(_clean(other["text"]))
             fade = f"{{\\fad({st['fade_ms']},0)}}" if i == 0 else ""
-            out.append(f"Dialogue: 0,{_ass_time(w['on'])},{_ass_time(w['off'])},Default,,0,0,0,,{fade}{' '.join(parts)}")
+            out.append(f"Dialogue: 1,{_ass_time(w['on'])},{_ass_time(w['off'])},Default,,0,0,0,,{fade}{' '.join(parts)}")
     return "\n".join(out) + "\n"

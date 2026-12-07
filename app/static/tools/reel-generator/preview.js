@@ -5,6 +5,11 @@
 import { esc, stream } from './common.js';
 
 export const MIN_SPEED = 0.6;
+
+function rgba(hex, alpha) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgb(${n >> 16} ${(n >> 8) & 255} ${n & 255} / ${alpha})`;
+}
 const ZOOM = 0.08;
 const DRIFT = 0.3;
 
@@ -29,7 +34,7 @@ export function sourceTime(clip, t, sourceDuration) {
 
 export class Preview {
   constructor(els, getState) {
-    this.els = els; // {screen, va, vb, backdrop, subs, audio, nofootage}
+    this.els = els; // {screen, va, vb, backdrop, subs, audio, nofootage, fxBlur, fxShade, fxVignette}
     this.get = getState;
     this.slots = [{ el: els.va, vid: null, idx: -1 }, { el: els.vb, vid: null, idx: -1 }];
     this.active = 0;
@@ -193,17 +198,55 @@ export class Preview {
     this.ctx.drawImage(el, (c.width - w) / 2, (c.height - h) / 2, w, h);
   }
 
+  /* ---------- making the text stand out: the curves of subtitles.fx() on the server ---------- */
+  drawFx(layout) {
+    const { fxBlur, fxShade, fxVignette } = this.els;
+    const fx = layout?.fx;
+    const fxKey = `${JSON.stringify(fx)}|${this.els.screen.clientWidth}`;
+    if (fxKey === this.fxKey) return;
+    this.fxKey = fxKey;
+    const v = fx?.vignette || 0;
+    if (v) {
+      const stops = [`transparent ${fx.inner * 100}%`];
+      for (let d = fx.inner + 0.05; d <= 1.0001; d += 0.05) {
+        stops.push(`rgb(0 0 0 / ${(v * ((d - fx.inner) / (1 - fx.inner)) ** 1.5).toFixed(3)}) ${(d * 100).toFixed(1)}%`);
+      }
+      fxVignette.style.background = `radial-gradient(ellipse farthest-corner at 50% 50%, ${stops.join(', ')})`;
+    }
+    fxVignette.hidden = !v;
+    const b = fx?.backdrop;
+    const band = (alpha) => {
+      // weight 1 - smoothstep(core, 1, |y - center| / half), from 1.0 above the centre to 1.0 below it
+      const stops = [];
+      for (let k = -1; k <= 1.0001; k += 0.1) {
+        const t = Math.min(1, Math.max(0, (Math.abs(k) - b.core) / (1 - b.core)));
+        const y = ((b.center + k * b.half) / layout.height) * 100;
+        stops.push(`rgb(0 0 0 / ${(alpha * (1 - t * t * (3 - 2 * t))).toFixed(3)}) ${y.toFixed(2)}%`);
+      }
+      return `linear-gradient(to bottom, ${stops.join(', ')})`;
+    };
+    fxShade.hidden = !(b && b.shade);
+    if (b && b.shade) fxShade.style.background = band(b.shade);
+    fxBlur.hidden = !(b && b.blur);
+    if (b && b.blur) {
+      const px = b.blur * (this.els.screen.clientWidth / layout.width);
+      fxBlur.style.backdropFilter = fxBlur.style.webkitBackdropFilter = `blur(${px.toFixed(1)}px)`;
+      fxBlur.style.maskImage = fxBlur.style.webkitMaskImage = band(1);
+    }
+  }
+
   /* ---------- subtitles ---------- */
   drawSubs(t) {
     const { layout } = this.get();
     const box = this.els.subs;
-    if (!layout || !layout.style.show) { box.innerHTML = ''; this.groupKey = null; return; }
+    if (!layout || !layout.style.show) { box.innerHTML = ''; this.groupKey = null; this.drawFx(layout); return; }
     const gi = layout.groups.findIndex((g) => t >= g.start && t < g.end);
     const st = layout.style;
     const scale = this.els.screen.clientWidth / layout.width;
-    const key = `${gi}|${scale.toFixed(3)}|${JSON.stringify(st)}|${gi >= 0 ? layout.groups[gi].words.map((w) => w.text).join(' ') : ''}`;
+    const key = `${gi}|${scale.toFixed(3)}|${JSON.stringify(st)}|${JSON.stringify(layout.fx)}|${gi >= 0 ? layout.groups[gi].words.map((w) => w.text).join(' ') : ''}`;
     if (key !== this.groupKey) {
       this.groupKey = key;
+      this.drawFx(layout);
       if (gi < 0) { box.innerHTML = ''; return; }
       const g = layout.groups[gi];
       box.style.setProperty('--size', `${st.size * scale * 0.86}px`);
@@ -217,7 +260,11 @@ export class Preview {
       box.style.setProperty('--side', `${st.side_margin * scale}px`);
       box.style.fontFamily = `"${st.font}", -apple-system, sans-serif`;
       box.dataset.pos = st.position;
-      box.innerHTML = `<div class="line" dir="auto">${g.words.map((w, j) => `<span data-j="${j}">${esc(w.text)}</span>`).join(' ')}</div>`;
+      const words = g.words.map((w, j) => `<span data-j="${j}">${esc(w.text)}</span>`).join(' ');
+      const bx = st.box;
+      box.innerHTML = `<div class="line" dir="auto">${bx
+        ? `<span class="bx" style="background:${rgba(bx.color, bx.opacity)};padding:${bx.pad * scale}px ${bx.pad * scale}px">${words}</span>`
+        : words}</div>`;
     }
     if (gi < 0) return;
     const g = layout.groups[gi];

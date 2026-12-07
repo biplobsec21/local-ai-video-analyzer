@@ -27,6 +27,12 @@ export const TOOLS = [
     description: 'Download Facebook and Instagram reels, TikTok and YouTube videos and Pinterest pins into folders you choose, and keep track of what is saved.',
     icon: 'download',
   },
+  {
+    id: 'reel-generator',
+    name: 'Reel Generator',
+    description: 'Turn a narration into a reel: transcribe it, match footage from your analyzed library, add animated subtitles and export.',
+    icon: 'reel',
+  },
 ];
 
 export const toolPath = (tool) => `/${tool.id}`;

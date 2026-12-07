@@ -43,6 +43,46 @@ FRAME_MAX_SIDE = int(os.environ.get("FRAME_MAX_SIDE", "512"))
 FRAME_LAYOUT = os.environ.get("FRAME_LAYOUT", "sheet")
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
+AUDIO_EXTENSIONS = {".mp3", ".m4a", ".wav", ".aac", ".flac", ".ogg", ".opus"}
+
+# ---------- Reel Generator ----------
+# Uploaded narrations, waveforms and render work folders, one folder per project (reels.db is next to it).
+REELS_DIR = DATA_DIR / "reels"
+# Where finished reels go unless another folder is picked.
+REEL_EXPORT_DIR = Path(os.environ.get("REEL_EXPORT_DIR", Path.home() / "Movies" / "Reel Generator")).expanduser()
+# An ffmpeg that can burn subtitles (has libass). The standard Homebrew ffmpeg has no `ass` filter;
+# `brew install ffmpeg-full` does. Set REEL_FFMPEG to use a different build.
+REEL_FFMPEG = os.environ.get("REEL_FFMPEG", "")
+REEL_FFMPEG_CANDIDATES = ["/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg", "/usr/local/opt/ffmpeg-full/bin/ffmpeg"]
+_libass_ffmpeg: list = []
+
+
+def _has_ass_filter(binary: str) -> bool:
+    import subprocess
+
+    try:
+        res = subprocess.run([binary, "-hide_banner", "-filters"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return any(line.split()[1:2] == ["ass"] for line in res.stdout.splitlines() if len(line.split()) > 1)
+
+
+def ffmpeg_libass() -> str | None:
+    """Path of an ffmpeg that has the libass `ass` filter, or None (checked once, then remembered)."""
+    if not _libass_ffmpeg:
+        found = None
+        if REEL_FFMPEG:
+            found = REEL_FFMPEG if _has_ass_filter(REEL_FFMPEG) else None
+        else:
+            for binary in [*REEL_FFMPEG_CANDIDATES, shutil.which("ffmpeg")]:
+                if binary and Path(binary).exists() and _has_ass_filter(binary):
+                    found = binary
+                    break
+        _libass_ffmpeg.append(found)
+    return _libass_ffmpeg[0]
+
+
+FFMPEG_HINT = "Animated subtitles need the full ffmpeg build. Install it with: brew install ffmpeg-full"
 
 # ---------- audio transcription (whisper.cpp) ----------
 WHISPER_CLI = os.environ.get("WHISPER_CLI") or shutil.which("whisper-cli") or "whisper-cli"
@@ -69,5 +109,5 @@ MAX_ATTEMPTS = int(os.environ.get("MAX_ATTEMPTS", "3"))
 # Stop the Mac from idle-sleeping while the queue is running (macOS `caffeinate`).
 KEEP_AWAKE = os.environ.get("KEEP_AWAKE", "1") != "0"
 
-for _d in (DATA_DIR, FRAMES_DIR, THUMBS_DIR, UPLOADS_DIR):
+for _d in (DATA_DIR, FRAMES_DIR, THUMBS_DIR, UPLOADS_DIR, REELS_DIR):
     _d.mkdir(parents=True, exist_ok=True)

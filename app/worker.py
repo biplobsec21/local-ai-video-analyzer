@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import analyzer, config, db, heat, media, seo, transcribe
+from . import analyzer, config, db, gpu, heat, media, seo, transcribe
 
 log = logging.getLogger("analyzer.worker")
 
@@ -170,13 +170,15 @@ class Worker:
                 audio_job = db.claim_next_transcription()
                 if audio_job:
                     self._keep_awake(True)
-                    self._transcribe_job(audio_job)
+                    with gpu.model_lock:  # take turns with the Reel Generator
+                        self._transcribe_job(audio_job)
                     self._worked = True
                     continue
                 caption_job = db.claim_next_caption()
                 if caption_job:
                     self._keep_awake(True)
-                    self._write_captions(caption_job)
+                    with gpu.model_lock:
+                        self._write_captions(caption_job)
                     continue
                 if self.batch["started_at"] and not self.batch["finished_at"]:
                     self.batch["finished_at"] = time.time()
@@ -186,7 +188,8 @@ class Worker:
             if not self.batch["started_at"] or self.batch["finished_at"]:
                 self.batch = self._new_batch(time.time())
             self._keep_awake(True)
-            outcome = self._process(job)
+            with gpu.model_lock:
+                outcome = self._process(job)
             if outcome in self.batch:
                 self.batch[outcome] += 1
             # Discarded copies used no model time, so they need no rest.

@@ -90,11 +90,11 @@ def _extract_wav(path: Path, wav: Path, seconds: int | None) -> None:
         raise TranscribeError(f"Could not read the audio: {res.stderr.strip()[-200:]}")
 
 
-def _whisper(wav: Path, model: str, language: str) -> dict:
-    base = wav.with_name(f"{wav.stem}-{model}-{language}")
+def _whisper(wav: Path, model: str, language: str, extra: tuple[str, ...] = ()) -> dict:
+    base = wav.with_name(f"{wav.stem}-{model}-{language}{'-words' if extra else ''}")
     # -mc 0: no carried-over context, which stops repeated / looping lines (from AI Caption Studio)
     args = [config.WHISPER_CLI, "-m", str(_model_file(model)), "-f", str(wav), "-l", language,
-            "-mc", "0", "-oj", "-of", str(base), "-np"]
+            "-mc", "0", "-oj", "-of", str(base), "-np", *extra]
     if config.WHISPER_VAD_MODEL.exists():
         args += ["--vad", "-vm", str(config.WHISPER_VAD_MODEL)]
     try:
@@ -114,7 +114,7 @@ def _whisper(wav: Path, model: str, language: str) -> dict:
 PIECE_SECONDS = 10
 
 
-def _whisper_pieces(wav: Path, model: str, language: str) -> dict:
+def _whisper_pieces(wav: Path, model: str, language: str, extra: tuple[str, ...] = ()) -> dict:
     """Transcribe in 10-second pieces, all in one whisper run (the model loads once).
 
     Whisper writes at most ~224 tokens per 30-second window, and Bangla script needs many tokens per
@@ -132,7 +132,7 @@ def _whisper_pieces(wav: Path, model: str, language: str) -> dict:
     parts = sorted(folder.glob("part_*.wav"))
     if res.returncode != 0 or not parts:
         raise TranscribeError(f"Could not cut the audio: {res.stderr.strip()[-200:]}")
-    args = [config.WHISPER_CLI, "-m", str(_model_file(model)), "-l", language, "-mc", "0", "-oj", "-np"]
+    args = [config.WHISPER_CLI, "-m", str(_model_file(model)), "-l", language, "-mc", "0", "-oj", "-np", *extra]
     for p in parts:
         args += ["-f", str(p)]
     try:
@@ -223,18 +223,56 @@ def _text(segments: list[dict]) -> str:
     return _join([s["_raw"] for s in segments])
 
 
+# One word per cue, split on words (the word-level SRT of AI Caption Studio).
+WORD_ARGS = ("-ml", "1", "-sow")
+BRACKETED = re.compile(r"[\[(].*[\])]|[♪♫\s]+")
+
+
+def _words(data: dict) -> list[dict]:
+    """Timed words from a word-level whisper run: pieces whisper cut inside a word are joined again,
+    and [Music]-style cues and broken characters are dropped (to_words in srt_to_animated_ass.py)."""
+    merged: list[list] = []
+    for seg in data.get("transcription") or []:
+        raw = str(seg.get("text", ""))
+        body = raw.strip()
+        if not body:
+            continue
+        offsets = seg.get("offsets") or {}
+        start, end = (offsets.get("from") or 0) / 1000, (offsets.get("to") or 0) / 1000
+        # A piece without a leading space right after a word is the rest of that word; continuation
+        # bytes of a character that whisper split always belong to the word before.
+        if merged and ((not raw.startswith(" ") and start - merged[-1][1] < 0.05) or _is_raw_byte(body[0])):
+            merged[-1][1] = max(merged[-1][1], end)
+            merged[-1][2] += body
+        else:
+            merged.append([start, end, body])
+    words = []
+    for start, end, raw in merged:
+        text = _clean(raw).replace("�", "").strip()
+        if not text or end - start <= 0 or BRACKETED.fullmatch(text):
+            continue
+        words.append({"start": round(start, 2), "end": round(end, 2), "text": text})
+    return words
+
+
 def looks_broken(text: str) -> bool:
     return bool(LOOP.search(text)) or text.count("�") > max(3, len(text) // 40)
 
 
-def transcribe(path: Path) -> dict:
+def transcribe(path: Path, max_seconds: int | None = None, words: bool = False) -> dict:
     """Transcribe a video's speech: the whole video unless WHISPER_MAX_SECONDS limits it.
+
+    max_seconds: None = the configured limits (WHISPER_MAX_SECONDS, WHISPER_SLOW_MAX_SECONDS);
+    a number = that limit for every language, 0 = the whole file (Reel Generator).
+    words: also time every word (a second, word-level whisper run), returned as "words".
 
     Returns {"status": "speech" | "no_speech" | "no_audio", "language", "language_name",
              "text", "segments", "model", "seconds", "max_seconds"}; max_seconds None = whole video.
     """
     started = time.perf_counter()
-    max_seconds = config.WHISPER_MAX_SECONDS or None
+    limit = config.WHISPER_MAX_SECONDS if max_seconds is None else max_seconds
+    slow_limit = config.WHISPER_SLOW_MAX_SECONDS if max_seconds is None else max_seconds
+    max_seconds = limit or None
     result = {"status": "no_audio", "language": None, "language_name": None, "text": "",
               "segments": [], "model": None, "seconds": 0.0, "max_seconds": max_seconds}
     if not has_audio(path):
@@ -243,7 +281,7 @@ def transcribe(path: Path) -> dict:
 
     with tempfile.TemporaryDirectory(prefix="footage-audio-") as tmp:
         wav = Path(tmp) / "audio.wav"
-        _extract_wav(path, wav, config.WHISPER_MAX_SECONDS)
+        _extract_wav(path, wav, limit)
         model = config.WHISPER_MODEL
         # Fast first pass: with VAD, music and silence give no segments and we stop here.
         data = _whisper(wav, model, "auto")
@@ -259,14 +297,19 @@ def transcribe(path: Path) -> dict:
             if better and _model_file(better).exists():
                 # Bangla: always the full large-v3 model (more accurate).
                 source = wav
-                if config.WHISPER_SLOW_MAX_SECONDS:
+                if slow_limit:
                     source = Path(tmp) / "short.wav"
-                    _extract_wav(wav, source, config.WHISPER_SLOW_MAX_SECONDS)
-                    max_seconds = config.WHISPER_SLOW_MAX_SECONDS
+                    _extract_wav(wav, source, slow_limit)
+                    max_seconds = slow_limit
                 model = better
                 segments = _segments(_whisper_pieces(source, model, language))
-            elif language != guessed:
-                segments = _segments(_whisper(wav, model, language or "auto"))
+                if words and segments:
+                    result["words"] = _words(_whisper_pieces(source, model, language, WORD_ARGS))
+            else:
+                if language != guessed:
+                    segments = _segments(_whisper(wav, model, language or "auto"))
+                if words and segments:
+                    result["words"] = _words(_whisper(wav, model, language or "auto", WORD_ARGS))
 
     # Characters Whisper cut and lost cannot be recovered; drop the leftover marks.
     text = " ".join(_text(segments).replace("�", "").split())

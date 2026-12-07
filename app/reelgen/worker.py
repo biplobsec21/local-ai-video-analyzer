@@ -1,0 +1,239 @@
+"""Reel Generator's background queue: one job at a time, in its own thread.
+
+transcribe -> (automatically) suggest -> project ready to edit; export jobs wait behind those.
+Work that runs a model (whisper, Ollama) holds gpu.model_lock, so it takes turns with the analyzer queue.
+Jobs cut off by quitting the app run again on the next start (store.init).
+"""
+
+import logging
+import threading
+import time
+from pathlib import Path
+
+from .. import analyzer, gpu, transcribe
+from . import effects, matcher, render, store, timeline
+from . import transcript as tx
+
+log = logging.getLogger("reelgen.worker")
+
+# Waiting for Ollama: try again after 30 s, then less and less often, up to every 5 minutes.
+RETRY_SECONDS = (30, 60, 120, 300)
+
+
+class ReelWorker:
+    def __init__(self) -> None:
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._cancel = threading.Event()
+        self.current: dict | None = None
+        self._ai_failures = 0
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._loop, name="reel-worker", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._cancel.set()
+        self._wake.set()
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    def cancel(self, job_id: int) -> bool:
+        """Stop a job: a waiting one is just marked canceled; the running export is stopped."""
+        if store.cancel_queued(job_id):
+            return True
+        if self.current and self.current["id"] == job_id:
+            self._cancel.set()
+            return True
+        return False
+
+    # ---------- loop ----------
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            job = store.claim_next_job()
+            if job is None:
+                self._wake.wait(2)
+                self._wake.clear()
+                continue
+            self.current = job
+            self._cancel.clear()
+            try:
+                getattr(self, f"_{job['kind']}")(job)
+            except Exception as e:  # keep the queue alive whatever happens
+                log.exception("reel job %s failed", job["id"])
+                try:
+                    store.finish_job(job["id"], "failed", f"Unexpected error: {e}")
+                    if job["kind"] != "export":
+                        self._set_stage(job["project_id"], "failed", f"Unexpected error: {e}")
+                except Exception:
+                    log.exception("could not record the failure of reel job %s", job["id"])
+            finally:
+                self.current = None
+
+    @staticmethod
+    def _set_stage(project_id: int, stage: str, note: str | None = None) -> None:
+        try:
+            store.set_stage(project_id, stage, note)
+        except KeyError:
+            pass  # the project was deleted meanwhile
+
+    # ---------- transcribe ----------
+
+    def _transcribe(self, job: dict) -> None:
+        project = store.get_project(job["project_id"])
+        if not project:
+            store.finish_job(job["id"], "canceled")
+            return
+        ok, reason = transcribe.available()
+        if not ok:
+            store.finish_job(job["id"], "failed", reason)
+            self._set_stage(project["id"], "failed", reason)
+            return
+        self._set_stage(project["id"], "transcribing")
+        store.update_job(job["id"], step="Listening")
+        try:
+            with gpu.model_lock:
+                result = tx.run(Path(project["audio_path"]))
+        except transcribe.TranscribeError as e:
+            store.finish_job(job["id"], "failed", str(e))
+            self._set_stage(project["id"], "failed", str(e))
+            return
+        result = tx.normalize(result, project["duration"])
+        if not store.get_project(project["id"]):
+            store.finish_job(job["id"], "canceled")
+            return
+        speech = result["status"] == "speech"
+        store.update_project(project["id"], {
+            "transcript": result, "language": result.get("language"), "language_name": result.get("language_name"),
+            "keywords": None, "timeline": [] if not speech else None,
+            "stage": "transcribed" if speech else "ready",
+            "note": None if speech else "No speech found: add footage and text by hand",
+        })
+        store.save_suggestions(project["id"], {}, replace_all=True)
+        store.finish_job(job["id"], "done")
+        log.info("transcribed reel %s: %s, %d segments", project["id"], result["status"], len(result["segments"]))
+        if speech:
+            store.add_job(project["id"], "suggest", {"replace_manual": True})
+
+    # ---------- suggest ----------
+
+    def _suggest(self, job: dict) -> None:
+        project = store.get_project(job["project_id"])
+        if not project:
+            store.finish_job(job["id"], "canceled")
+            return
+        params = job.get("params") or {}
+        only = params.get("segment")
+        replace_manual = bool(params.get("replace_manual"))
+        segments = (project.get("transcript") or {}).get("segments") or []
+        self._set_stage(project["id"], "suggesting")
+        store.update_job(job["id"], step="Finding footage")
+        settings = effects.clean_settings(project.get("settings"))
+        wanted = None if only is None else {int(only)}
+        try:
+            with gpu.model_lock:
+                found = matcher.keywords(segments, wanted)
+        except analyzer.EngineUnavailable as e:
+            wait = RETRY_SECONDS[min(self._ai_failures, len(RETRY_SECONDS) - 1)]
+            self._ai_failures += 1
+            reason = f"Waiting for the AI model: {e}"
+            store.retry_job_later(job["id"], wait, reason)
+            self._set_stage(project["id"], "transcribed", reason)
+            return
+        except analyzer.AnalysisError as e:
+            store.finish_job(job["id"], "failed", str(e))
+            self._set_stage(project["id"], "ready", f"Footage suggestions failed: {e}. Search the library instead.")
+            return
+        self._ai_failures = 0
+
+        slots = timeline.slots(segments, project["duration"])
+        ranked = {i: matcher.rank(info, settings["aspect"], slots[i][1] - slots[i][0]) for i, info in found.items()}
+
+        # The project may have been edited while the model was working: apply to the newest version.
+        project = store.get_project(project["id"])
+        if not project:
+            store.finish_job(job["id"], "canceled")
+            return
+        keywords = project.get("keywords") or [None] * len(segments)
+        keywords = (keywords + [None] * len(segments))[:len(segments)]
+        for i, info in found.items():
+            keywords[i] = info
+        store.save_suggestions(project["id"], ranked, replace_all=wanted is None)
+
+        clips = project.get("timeline")
+        if not clips:
+            picks = matcher.pick(ranked, len(segments), {})
+            clips = timeline.build(segments, project["duration"], picks)
+        else:
+            # Hand-picked clips stay (unless replace_manual); the other clips of their segment get a
+            # different video. Segments outside this refresh keep what they have.
+            avoid: dict[int, set[int]] = {}
+            if not replace_manual:
+                for c in clips:
+                    if c.get("manual") and c.get("segment") is not None:
+                        avoid.setdefault(c["segment"], set()).add(c["video_id"])
+            current = {c["segment"]: c["video_id"] for c in clips if c.get("segment") is not None}
+            prior = {i: v for i, v in current.items() if wanted is not None and i not in wanted}
+            picks = matcher.pick(ranked, len(segments), prior, avoid)
+            for c in clips:
+                seg = c.get("segment")
+                if seg is None or seg not in picks or (wanted is not None and seg not in wanted):
+                    continue
+                if c.get("manual") and not replace_manual:
+                    continue
+                c["video_id"], c["in_point"], c["manual"] = picks[seg], 0.0, False
+            clips = timeline.normalize(clips, project["duration"])
+        empty = [i for i in found if not ranked.get(i)]
+        note = (f"No library footage matched {len(empty)} of {len(segments)} segments: search the library for them."
+                if empty else None)
+        store.update_project(project["id"], {"keywords": keywords, "timeline": clips, "stage": "ready", "note": note})
+        store.finish_job(job["id"], "done")
+        log.info("footage suggested for reel %s (%d segments)", project["id"], len(found))
+
+    # ---------- export ----------
+
+    def _export(self, job: dict) -> None:
+        project = store.get_project(job["project_id"])
+        if not project:
+            store.finish_job(job["id"], "canceled")
+            return
+        params = job.get("params") or {}
+        folder = Path(params.get("folder") or "").expanduser()
+        name = params.get("name") or project["name"]
+        before = project["stage"] if project["stage"] not in ("exporting", "failed") else "ready"
+        self._set_stage(project["id"], "exporting")
+        started = time.time()
+        out = render.free_name(folder, name)
+
+        last = [0.0]
+
+        def report(fraction: float, step: str) -> None:
+            now = time.time()
+            if now - last[0] < 0.5 and fraction < 1:
+                return
+            last[0] = now
+            elapsed = now - started
+            eta = elapsed / fraction * (1 - fraction) if fraction > 0.02 else None
+            store.update_job(job["id"], progress=round(fraction, 4), eta=eta, step=step)
+
+        try:
+            path = render.export(project, out, report, self._cancel)
+        except render.Canceled:
+            store.finish_job(job["id"], "canceled")
+            self._set_stage(project["id"], "ready" if before == "exported" else before)
+            log.info("export of reel %s canceled", project["id"])
+            return
+        except render.RenderError as e:
+            store.finish_job(job["id"], "failed", str(e))
+            self._set_stage(project["id"], before if before != "exported" else "ready")
+            return
+        store.finish_job(job["id"], "done", output_path=str(path))
+        try:
+            store.update_project(project["id"], {"stage": "exported", "note": None, "last_export_path": str(path)})
+        except KeyError:
+            pass
+        log.info("exported reel %s to %s in %.0fs", project["id"], path, time.time() - started)

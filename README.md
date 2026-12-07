@@ -267,6 +267,8 @@ Copy [`.env.example`](.env.example) to `.env` and change what you need. The most
 | `MAX_ATTEMPTS` | `3` | Automatic retries per video |
 | `KEEP_AWAKE` | `1` | Keep the Mac awake while the queue runs |
 | `EXPORT_DIR` | `~/Movies/Footage Analyzer Export` | Default export folder |
+| `REEL_EXPORT_DIR` | `~/Movies/Reel Generator` | Reel Generator's first export folder (after that it remembers the last one you chose) |
+| `REEL_FFMPEG` | *(found by itself)* | The ffmpeg Reel Generator exports with; it must have the `ass` (libass) filter |
 
 ---
 
@@ -336,6 +338,7 @@ home page are both built from one list.
 | `/` | Home: a card for every tool |
 | `/footage-analyzer` | Footage Analyzer |
 | `/download` | Download Any Content: Facebook and Instagram reels, TikTok and YouTube videos and Pinterest pins into folders you choose |
+| `/reel-generator` | Reel Generator: a narration plus footage from your analyzed library, with animated subtitles, exported as an MP4 |
 
 ```
 app/static/
@@ -349,7 +352,8 @@ app/static/
 └── tools/
     ├── registry.js          ← THE list of tools
     ├── footage-analyzer/    index.html, app.js, styles.css
-    └── download/            index.html, download.js, download.css
+    ├── download/            index.html, download.js, download.css
+    └── reel-generator/      index.html, reel.js, editor.js, preview.js, common.js, reel.css
 ```
 
 **To add a tool:**
@@ -457,6 +461,78 @@ Each site is one module in `app/downloader/` (`facebook.py`, `instagram.py`, `ti
 listed in `platforms.py`, which says what
 a module provides. Adding a site is a new module plus one line there.
 
+
+### Reel Generator
+
+Turns a narration into a reel: it transcribes the narration, suggests footage from the videos you already analyzed
+in Footage Analyzer, and puts both in an editor with animated subtitles. You check it, change what you like, and
+export an MP4. Everything runs on this Mac, with the same speech and AI models as Footage Analyzer.
+
+**1. Add narrations.** Drop audio or video files on the page (MP3, M4A, WAV, AAC, FLAC, OGG, MP4, MOV…) or press
+**Choose files…**. Each file becomes its own reel; only its sound is used. Other files are skipped with a message.
+
+**2. Transcription.** Each narration is transcribed in full (`WHISPER_MAX_SECONDS` doesn't apply here) with the
+time of every word: large-v3-turbo for most languages, the slower large-v3 for Bangla. Reels are worked on one at
+a time, in the order they were added. A file with no speech (music only) is marked **No speech found**: you can
+still open it, pick footage and write the subtitles yourself.
+
+**3. Footage suggestions.** The AI model reads each sentence and writes English keywords and a category, whatever
+the language of the narration. The app then ranks your analyzed videos by their tags, objects, category, scene and
+description (videos whose file is missing are left out), keeps the best 12 per sentence and puts one on the
+timeline, avoiding the clips of the three sentences before. If Ollama isn't running, the reel shows
+*Waiting for the AI model* and tries again by itself.
+
+**4. Edit.** Press **Open** on a reel.
+
+- **Preview**: the narration plays; footage is always silent. <kbd>Space</kbd> plays and pauses, <kbd>←</kbd>
+  <kbd>→</kbd> step a second (with <kbd>⇧</kbd>, five seconds).
+- **Timeline**: the narration's waveform, the footage clips and the subtitle sentences. Click to jump there; drag
+  the white line between two clips to move the cut; drag a clip sideways to choose which part of its video plays.
+  <kbd>S</kbd> splits the clip at the playhead, <kbd>Delete</kbd> removes it (the clip before fills the gap). The
+  **Zoom** slider widens the timeline.
+- **Footage** tab: the selected clip (where it plays from, **Split**, **◀ Move** and **Move ▶**, **Remove**), the
+  suggestions for its sentence (**Use** puts one in that clip, **Add** inserts it at the playhead), **Refresh**
+  (this sentence) and **Refresh all**, and a search of the whole library with a category filter. Hover a thumbnail
+  to preview it.
+  Clips you chose yourself have a dot and are kept when you refresh. A clip shorter than its time on screen is
+  slowed down to 60% at most, and looped after that; the timeline says which.
+- **Transcript** tab: correct the text (word timings are kept while the number of words stays the same, and spread
+  evenly over the sentence otherwise), change start and end times, split a sentence at the cursor, merge it with
+  the next, delete it, or **Add text at playhead**. **Transcribe again** asks first if you corrected anything.
+  **SRT**, **Word SRT** and **TXT** download the transcript with your corrections.
+- **Look** tab: size (vertical 9:16, square 1:1, landscape 16:9), **Fill (crop)** or **Fit + blur** (the whole
+  clip over a blurred copy of itself), colour look (None, Warm, Cool, Vivid, Black and white), **Gentle zoom**,
+  **Cut** or **Crossfade** between clips, and the subtitles: font (*Automatic* uses Kohinoor Bangla for Bangla and
+  Geeza Pro for Arabic, Urdu and Persian), text colour, spoken-word colour, position, size, distance from the edge,
+  outline, words at once and the pop of the spoken word. **Use these settings for new reels** makes them the
+  starting point for reels you add later.
+- Changes save by themselves; <kbd>⌘</kbd> <kbd>Z</kbd> and <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>Z</kbd> undo and redo.
+  While footage suggestions are being made, editing waits. If the reel was changed somewhere else (another tab), a
+  notice asks you to reload instead of overwriting it. On a narrow window or a phone the preview, timeline and
+  panels are stacked.
+
+**5. Export.** Press **Export** in the editor or on the list, check the name and pick a folder (the first time
+`~/Movies/Reel Generator`; after that the last folder you used). You get an MP4 (H.264 video, AAC audio, 30 fps,
+1080×1920, 1080×1080 or 1920×1080) whose only sound is the narration, with the subtitles burned in exactly as the
+preview shows them. A name that exists already gets ` (2)`. The list and the editor show the progress and the time
+left, **Cancel** stops it and deletes the unfinished file, and several exports wait in line. When it's done,
+**Show in Finder** opens the folder. Before starting, the app checks that every clip's file is still there and names
+the ones that aren't.
+
+Exporting needs the full ffmpeg build, which has the libass library for the subtitles: `brew install ffmpeg-full`.
+The page says so (*Animated subtitles need the full ffmpeg build. Install it with: brew install ffmpeg-full*) until
+it finds one. It looks in `/opt/homebrew/opt/ffmpeg-full/bin`, then `/usr/local/opt/ffmpeg-full/bin`, then the
+`ffmpeg` on your PATH, and uses the first that has the `ass` filter; `REEL_FFMPEG` in `.env` points it at another
+build.
+
+Speech and AI work takes turns with Footage Analyzer's queue, so a reel waits while a video is being analyzed and
+the other way round.
+
+Reels are kept apart from the library: `data/reels.db` holds the reels (transcripts, timelines, settings, footage
+suggestions and the job queue), and `data/reels/<id>/` holds each reel's uploaded narration and its waveform.
+Deleting a reel removes those two; your library videos and the reels you exported are never touched. The code is
+in `app/reelgen/` and `app/static/tools/reel-generator/`.
+
 ---
 
 ## 🛠 Troubleshooting
@@ -471,6 +547,8 @@ a module provides. Adding a site is a new module plus one line there.
 | Mac gets hot or loud on long runs | Normal under sustained AI load, and the Mac protects itself. To keep it cooler: leave the heat guard on and set a **rest between videos** (sidebar → *Mac temperature*), switch on **Low Power** mode (System Settings → Energy), keep the space around the Mac free, or use the 2B model |
 | Out of memory / very slow on 8 GB | `./scripts/setup.sh --small` (2B model) |
 | Spotlight doesn't find exported keywords | Use the Finder tags instead; Spotlight ignores keywords inside video files |
+| Reel Generator: *Animated subtitles need the full ffmpeg build* | `brew install ffmpeg-full`, then reload the page |
+| Reel Generator: *Waiting for the AI model* | Start Ollama (`brew services start ollama`); the footage suggestions carry on by themselves |
 
 ---
 

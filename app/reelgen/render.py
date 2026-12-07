@@ -1,0 +1,219 @@
+"""Export a reel to MP4 with the ffmpeg that has libass (config.ffmpeg_libass()).
+
+Stage 1: every clip becomes a short silent H.264 file at the output size and 30 fps, with its in-point,
+         slow-down or loop, fit, zoom and colour look applied.
+Stage 2: the clips are joined (cut: concat; crossfade: an xfade chain), the subtitles are burned in and the
+         narration is the only sound.
+
+Doing clips one by one keeps each ffmpeg run small, gives real progress, and names the clip that failed.
+"""
+
+import math
+import shutil
+import subprocess
+import tempfile
+import threading
+from collections.abc import Callable
+from pathlib import Path
+
+from .. import config, db, media
+from . import effects, store, subtitles, timeline
+
+FPS = 30
+CLIP_SHARE = 0.7  # of the progress bar: stage 1; the rest is stage 2
+
+
+class RenderError(RuntimeError):
+    pass
+
+
+class Canceled(RuntimeError):
+    pass
+
+
+def sources(clips: list[dict]) -> dict[int, dict]:
+    """Library rows for the clips' videos (read only)."""
+    out = {}
+    for vid in {c["video_id"] for c in clips}:
+        v = db.get_video(vid)
+        if v:
+            out[vid] = v
+    return out
+
+
+def preflight(project: dict) -> tuple[str, list[dict], dict[int, dict]]:
+    """Check everything an export needs before starting. Returns (ffmpeg, clips, library rows)."""
+    ffmpeg = config.ffmpeg_libass()
+    if not ffmpeg:
+        raise RenderError(config.FFMPEG_HINT)
+    if not Path(project["audio_path"]).exists():
+        raise RenderError("The narration file of this project is missing. Upload it again as a new project.")
+    clips = timeline.normalize(project.get("timeline"), project["duration"])
+    if not clips:
+        raise RenderError("There is no footage on the timeline yet. Pick clips for the segments first.")
+    rows = sources(clips)
+    missing = sorted({(rows.get(c["video_id"]) or {}).get("file_name") or f"video #{c['video_id']}"
+                      for c in clips if c["video_id"] not in rows or not Path(rows[c["video_id"]]["file_path"]).exists()})
+    if missing:
+        shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
+        raise RenderError(f"Some clips are missing (is the drive connected?): {shown}. "
+                          "Reconnect the drive or swap those clips.")
+    return ffmpeg, clips, rows
+
+
+def free_name(folder: Path, name: str) -> Path:
+    """`name`.mp4 in folder, or `name (2)`.mp4 and so on: an existing file is never overwritten."""
+    safe = "".join(ch if ch not in '/\\:\x00' else "_" for ch in name).strip().strip(".") or "Reel"
+    path = folder / f"{safe}.mp4"
+    n = 2
+    while path.exists() or path.with_name(path.stem + ".part.mp4").exists():
+        path = folder / f"{safe} ({n}).mp4"
+        n += 1
+    return path
+
+
+def _clip_filter(settings: dict, speed: float, length: float) -> str:
+    w, h = effects.size_of(settings)
+    steps = []
+    if speed < 1:
+        steps.append(f"setpts=PTS/{speed:.4f}")
+    steps.append(f"fps={FPS}")
+    if settings["fit"] == "blur":
+        fit = (f"split[a][b];[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=24:4[bg];"
+               f"[b]scale={w}:{h}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2")
+    else:
+        fit = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
+    steps.append(fit)
+    if settings["motion"] == "zoom":
+        frames = max(1, math.ceil(length * FPS))
+        amount = effects.MOTIONS["zoom"]["amount"]
+        # Work on a larger picture so the slow zoom doesn't shake on whole pixels.
+        steps.append(f"scale={w * 3 // 2}:{h * 3 // 2},zoompan=z='1+{amount}*on/{frames}':"
+                     f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={w}x{h}:fps={FPS}")
+    look = effects.LOOKS[settings["look"]]["ff"]
+    if look:
+        steps.append(look)
+    steps.append("setsar=1,format=yuv420p")
+    return "[0:v]" + ",".join(steps) + "[v]"
+
+
+class Runner:
+    """Runs ffmpeg with -progress, reporting how far it got and stopping when the export is canceled."""
+
+    def __init__(self, cancel: threading.Event) -> None:
+        self.cancel = cancel
+
+    def run(self, args: list[str], seconds: float, on_fraction: Callable[[float], None], cwd: Path) -> None:
+        with tempfile.TemporaryFile(mode="w+") as err:
+            proc = subprocess.Popen([*args[:1], "-nostdin", "-hide_banner", "-v", "error", "-progress", "pipe:1",
+                                     "-nostats", *args[1:]], stdout=subprocess.PIPE, stderr=err, text=True, cwd=cwd)
+            try:
+                for line in proc.stdout:
+                    if self.cancel.is_set():
+                        proc.kill()
+                        proc.wait()
+                        raise Canceled()
+                    key, _, value = line.strip().partition("=")
+                    if key == "out_time_us" and value.isdigit() and seconds > 0:
+                        on_fraction(min(1.0, int(value) / 1e6 / seconds))
+                code = proc.wait()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+            if self.cancel.is_set():
+                raise Canceled()
+            if code != 0:
+                err.seek(0)
+                raise RenderError(f"ffmpeg failed: {err.read().strip()[-400:]}")
+
+
+def export(project: dict, out_path: Path, report: Callable[[float, str], None], cancel: threading.Event) -> Path:
+    """Render the project to out_path (written as .part.mp4 first, renamed when complete)."""
+    ffmpeg, clips, rows = preflight(project)
+    settings = effects.clean_settings(project.get("settings"))
+    w, h = effects.size_of(settings)
+    duration = project["duration"]
+    crossfade = settings["transition"] == "crossfade" and len(clips) > 1
+    fade = settings["transition_seconds"] if crossfade else 0.0
+    runner = Runner(cancel)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    part = out_path.with_name(out_path.stem + ".part.mp4")
+    work = Path(tempfile.mkdtemp(prefix="render-", dir=store.project_dir(project["id"])))
+    try:
+        # ---------- stage 1: clips ----------
+        total = sum(c["end"] - c["start"] for c in clips) or 1
+        done = 0.0
+        files = []
+        for i, clip in enumerate(clips):
+            src = rows[clip["video_id"]]
+            extra = fade if crossfade and i < len(clips) - 1 else 0.0
+            length = clip["end"] - clip["start"] + extra
+            source_len = src.get("duration_sec")
+            if not source_len:
+                try:
+                    source_len = media.probe(Path(src["file_path"]))["duration_sec"]
+                except media.MediaError:
+                    source_len = None
+            plan = timeline.playback(clip, source_len, extra)
+            in_point = clip["in_point"] if source_len is None or clip["in_point"] < source_len - 0.1 else 0.0
+            out = work / f"clip_{i:04d}.mp4"
+            args = [ffmpeg, "-y"]
+            if plan["loop"]:
+                args += ["-stream_loop", "-1"]
+            if in_point > 0:
+                args += ["-ss", f"{in_point:.3f}"]
+            args += ["-i", src["file_path"], "-an", "-sn", "-dn",
+                     "-filter_complex", _clip_filter(settings, plan["speed"], length), "-map", "[v]",
+                     "-t", f"{length:.3f}", "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "17",
+                     "-pix_fmt", "yuv420p", str(out)]
+            step = f"Preparing clip {i + 1} of {len(clips)}"
+            span = clip["end"] - clip["start"]
+            report(CLIP_SHARE * done / total, step)
+            try:
+                runner.run(args, length, lambda f, d=done, s=span, st=step: report(CLIP_SHARE * (d + f * s) / total, st),
+                           cwd=work)
+            except RenderError as e:
+                raise RenderError(f"Clip {i + 1} ({src['file_name']}): {e}") from e
+            files.append(out)
+            done += span
+
+        # ---------- stage 2: join, subtitles, narration ----------
+        lay = subtitles.layout(project.get("transcript"), settings)
+        subs = bool(lay["groups"])
+        if subs:
+            (work / "subs.ass").write_text(subtitles.to_ass(lay), encoding="utf-8")
+        args = [ffmpeg, "-y"]
+        if crossfade:
+            for f in files:
+                args += ["-i", f.name]
+            chain, prev, at = [], "[0:v]", 0.0
+            for k in range(1, len(files)):
+                at += clips[k - 1]["end"] - clips[k - 1]["start"]
+                label = f"[x{k}]"
+                chain.append(f"{prev}[{k}:v]xfade=transition=fade:duration={fade:.3f}:offset={at:.3f}{label}")
+                prev = label
+            graph = ";".join(chain) + f";{prev}" + ("ass=subs.ass" if subs else "null") + "[v]"
+            audio_index = len(files)
+        else:
+            (work / "clips.txt").write_text("".join(f"file '{f.name}'\n" for f in files), encoding="utf-8")
+            args += ["-f", "concat", "-safe", "0", "-i", "clips.txt"]
+            graph = "[0:v]" + ("ass=subs.ass" if subs else "null") + "[v]"
+            audio_index = 1
+        args += ["-i", str(Path(project["audio_path"]).resolve()),
+                 "-filter_complex", graph, "-map", "[v]", "-map", f"{audio_index}:a:0",
+                 "-t", f"{duration:.3f}", "-r", str(FPS), "-s", f"{w}x{h}",
+                 "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+                 "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(part.resolve())]
+        step = "Adding subtitles and narration" if subs else "Adding narration"
+        report(CLIP_SHARE, step)
+        runner.run(args, duration, lambda f: report(CLIP_SHARE + (1 - CLIP_SHARE) * f, step), cwd=work)
+        part.replace(out_path)
+        report(1.0, "Done")
+        return out_path
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)

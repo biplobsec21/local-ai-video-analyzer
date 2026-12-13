@@ -553,7 +553,9 @@ sentence and puts one on the timeline, not repeating a clip in the reel while ot
 - **What the sentence names comes first.** A mosque named in the line outranks any mood match.
 - In the footage panel the sentence's mood is the first chip, and each suggestion says why it is there
   ("mosque, devotional mood"). Reels made before this have no moods and rank as before: **Refresh all** asks the
-  AI again. To keep a reel to some kinds of footage (nature and religion only, say), use **Footage focus**. Footage with text over the picture is never suggested:
+  AI again. To keep a reel to some kinds of footage (nature and religion only, say), use **Footage focus**.
+  The mood and tone are kept with each sentence (`segments.mood`, `segments.tone`, `reels.db` version 7;
+  `reels.db.bak-v6` is the copy made before it). Footage with text over the picture is never suggested:
 videos set aside for text, and any video with one clearly readable line (4 or more letters or digits) in one of its
 frames, even if you moved it back to the library. These show a **Text** badge in the footage panel; you can still
 put one on the timeline yourself. Reels made before keep their clips; **Suggest again** replaces them. If Ollama isn't running, the reel shows

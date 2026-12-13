@@ -164,6 +164,14 @@ def seo_get(project_id: int) -> dict | None:
     return out
 
 
+def seo_titles(except_id: int | None = None) -> list[str]:
+    """The titles of the other reels' SEO, newest first (a new title should not repeat one)."""
+    with connect() as c:
+        rows = c.execute("SELECT title FROM reel_seo WHERE project_id IS NOT ? AND title IS NOT NULL AND title != '' "
+                         "ORDER BY updated_at DESC LIMIT 500", (except_id,)).fetchall()
+    return [r["title"] for r in rows]
+
+
 # The number Download Any Content puts in every file name: "[1066227280538925593].mp4".
 FILE_ID = re.compile(r"\[([A-Za-z0-9_-]{5,64})\]")
 

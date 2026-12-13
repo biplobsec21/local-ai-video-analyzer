@@ -632,7 +632,8 @@ def _seo_out(seo: dict | None, p: dict) -> dict:
     job = store.latest_job(p["id"], "seo")
     pending = job if job and job["status"] in ("queued", "running") else None
     t = store.thumbnail_get(p["id"])
-    out = {"seo": {**seo, "checks": reel_seo.checks(seo, p.get("duration"))} if seo else None, "has_text": has_text,
+    checks = reel_seo.checks(seo, p.get("duration"), store.seo_titles(p["id"]), reel_seo.brief(p)["text"]) if seo else None
+    out = {"seo": {**seo, "checks": checks} if seo else None, "has_text": has_text,
            "thumbnail": {"url": f"{API}/projects/{p['id']}/thumbnail.jpg?v={int(t['updated_at'])}",
                          "width": t["width"], "height": t["height"]} if t else None,
            "languages": reel_seo.LANGUAGES,

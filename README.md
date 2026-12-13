@@ -589,18 +589,44 @@ and hashtags written from what is said in the reel (the transcript, with your co
 
 1. **Plan.** The AI model on this Mac reads the transcript and works out the topic, why people would watch
    (learn, how-to, inspiration, reminder, story, news, entertainment), who it is for, the vibe, the main phrase people
-   search, related phrases, the names in it (people, places, prayers) and the questions it answers.
+   search, related phrases, the names in it (people, places, prayers) and the questions it answers. It is given
+   only what is said: the footage is stock video under the narration, and its labels ("mosque", "storm") used to
+   end up as tags. A named thing the narration never says is left out, and so is a related phrase that brings in
+   another occasion (a word of the plan counts as the video's subject only when it is said, is in the main phrase or
+   comes up in two of the plan's phrases).
 2. **Research.** With **Look up what people search on YouTube and Google** on, it asks YouTube's and Google's public
    search suggestions what people type for those phrases right now and ranks them by how often they come up and how
    close they are to what is said. Only short search phrases leave the Mac, never the transcript. Turn it off to work
-   offline. Click a search to add it as a tag.
+   offline. Click a search to add it as a tag. A long phrase nobody types has no suggestions, so it is tried again
+   with its first three, then two, words. Then the **main phrase is settled**: when a real search says the same
+   thing as the AI's guess (three quarters of the words in common: "trust allah everything" → "trust allah for
+   everything") the real one becomes the main phrase, and the panel marks it *a real search*. If nothing matches,
+   it stays *the AI's guess* and the best real search that fits is given to the writer and shown to you.
 3. **Write.** Three titles (headline case, the main phrase within the first 40 characters, 70 characters or fewer),
    a description whose first line answers the viewer's question (what search results and AI answers show), then the
-   key points and a closing line, 8-18 tags within YouTube's 500 characters, and 3-5 specific hashtags.
+   key points and a closing line, 8-15 tags within YouTube's 500 characters, and 3-5 hashtags of one to three words
+   (a hashtag is a topic page: a whole sentence joined together leads to an empty one). The title used is the option
+   that best meets the rules (main phrase early, 20-70 characters, a real search in it, no hype words, not another
+   reel's title), not the one written first. One-word tags stay only when the word is in the main phrase or a
+   real search. YouTube says tags matter little and mostly help with other spellings, so those come first.
+   - **Arabic, Urdu, Bangla and Hindi narrations are quoted, not retold.** When the description is in the
+     narration's own language and the narration is 900 characters or less, the description is the AI's first line,
+     then the narration exactly as transcribed, then the AI's closing question. The small model makes spelling
+     mistakes when it types these scripts again (in tests "تشرح صدورنا" came out as "تشرف صدورنا"), and a dua must not
+     be misquoted. Vowel marks the AI adds are removed (the transcript has none, and nobody searches with them).
+     Correct the transcript and write the SEO again to correct the quote. Asking for something in the box above the
+     description ("shorter") turns this off for that rewrite.
+   - **Other reels' titles.** The AI is shown the titles your other reels already have on the same subject and told
+     not to repeat one.
+   - **One repair.** After writing, the result is checked like the checklist does. If the title lacks the main
+     phrase or is too long or repeated, or the description's first line or length fails, that part is written once
+     more with exactly that asked for, and kept only if it then passes. Nothing extra runs when the first result is
+     fine.
    - **Chapters.** A reel of 30 seconds or more gets 3-6 chapter timestamps at the end of the description, following
      YouTube's rules (the first at 0:00, at least 3, each 10 seconds or longer). The times come from the transcript:
      a chapter starts with a sentence when one starts close to the even spot. The AI names each chapter from what is
-     said in it. Shorter reels get none. YouTube doesn't say it shows chapters on Shorts, so on a vertical reel
+     said in it. A name in English under an Arabic description is asked again, and no chapters are written if it
+     stays that way. Shorter reels get none. YouTube doesn't say it shows chapters on Shorts, so on a vertical reel
      under 3 minutes they may not appear.
    - **One message.** The main search phrase is in the title, the first line of the description and the first
      tag; the hashtags repeat the main phrase and the strongest tags. A tag is kept only when its words come from
@@ -608,7 +634,8 @@ and hashtags written from what is said in the reel (the transcript, with your co
      may be added), so a real search about another prayer, month or person ("isha prayer dua" for a Fajr dua) is
      left out, and so is a year the narration doesn't say. Rewriting one part shows the AI the others, so it stays
      consistent with them.
-4. **Check.** A checklist scores it: title length, the main phrase early in the title, a first line that answers,
+4. **Check.** A checklist scores it: title length, the main phrase early in the title, whether the title differs
+   from your other reels', whether the main phrase is a search people really type, a first line that answers,
    description length, tags, hashtags, whether a real search phrase is used, the chapters (YouTube's rules, also
    after you edit them), whether title, description and tags share the main phrase, whether every tag is about the
    video, whether the hashtags repeat its main words, and whether it is free of filler.
@@ -616,7 +643,8 @@ and hashtags written from what is said in the reel (the transcript, with your co
      sentence, and no hype or filler: no "perfect for…", "journey", "unlock", "powerful", "life-changing", "in this
      video", emojis, or generic calls like "like and subscribe". The description ends with one specific question
      viewers can answer in a comment. What still slips through is removed: emojis, short sentences that are only
-     filler, and sentences said twice. A title without hype words is put first. A check names any filler left
+     filler, sentences said twice, a line that is only a list of keywords, and a long line that repeats the
+     lines above it. A title without hype words is put first. A check names any filler left
      (also after your edits) and warns when the main phrase is repeated more than 3 times.
 
 Not happy with a part? Type what you want in the box above it (*shorter*, *more emotional*, *add a hadith

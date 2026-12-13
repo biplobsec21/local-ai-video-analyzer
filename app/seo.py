@@ -146,15 +146,17 @@ def write(analysis: dict, model: str | None = None, speech: dict | None = None) 
     return captions, metrics
 
 
-def _chat(model: str, prompt: str, schema: dict, temperature: float, num_predict: int) -> tuple[dict, dict]:
-    """One JSON-constrained request to Ollama, with one retry if the JSON comes back broken."""
+def _chat(model: str, prompt: str, schema: dict, temperature: float, num_predict: int,
+          num_ctx: int = 4096) -> tuple[dict, dict]:
+    """One JSON-constrained request to Ollama, with one retry if the JSON comes back broken. `num_ctx` must hold the
+    prompt and the answer: Ollama cuts the start of a prompt that doesn't fit, without saying so."""
     payload = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "format": schema,
         "stream": False,
         "keep_alive": "15m",
-        "options": {"temperature": temperature, "num_ctx": 4096, "num_predict": num_predict},
+        "options": {"temperature": temperature, "num_ctx": num_ctx, "num_predict": num_predict},
     }
     error = ""
     for attempt in (1, 2):

@@ -205,7 +205,7 @@ function planHtml(s) {
       <dt>Intent</dt><dd><span class="seo-pill">${esc(INTENT[s.intent] || s.intent)}</span></dd>
       <dt>Audience</dt><dd>${esc(s.audience)}</dd>
       <dt>Vibe</dt><dd>${esc(s.vibe)}</dd>
-      <dt>Main search</dt><dd><b class="seo-kw">${esc(s.primary_keyword)}</b></dd>
+      <dt>Main search</dt><dd><b class="seo-kw">${esc(s.primary_keyword)}</b>${kwNote(s)}</dd>
     </dl>
     ${s.secondary_keywords?.length ? `<p class="seo-sub">Related searches</p><div class="seo-chips">${chips(s.secondary_keywords)}</div>` : ''}
     ${s.entities?.length ? `<p class="seo-sub">Named in it</p><div class="seo-chips">${chips(s.entities)}</div>` : ''}
@@ -213,9 +213,19 @@ function planHtml(s) {
   </div>`;
 }
 
+/* Is the main search phrase one people type? (settle_keyword on the server compares it with the suggestions) */
+function kwNote(s) {
+  if (s.keyword_source === 'search') return '<small class="seo-kw-note ok" title="YouTube or Google suggests this phrase">a real search</small>';
+  if (s.keyword_source === 'model') {
+    return `<small class="seo-kw-note" title="YouTube and Google suggest nothing for this phrase">the AI's guess${s.keyword_alt ? ` · a real one: ${esc(s.keyword_alt)}` : ''}</small>`;
+  }
+  return '';
+}
+
 function searchesHtml(r) {
   if (!r) return `<div class="seo-card"><h3>What people search</h3><p class="muted small">Not looked up. Turn on the search lookup above, then write again.</p></div>`;
   if (!r.ok) return `<div class="seo-card"><h3>What people search</h3><p class="muted small">YouTube and Google couldn't be reached. Is this Mac online?</p></div>`;
+  if (!r.queries.length) return `<div class="seo-card"><h3>What people search</h3><p class="muted small">YouTube and Google suggest nothing for these phrases: ${esc((r.seeds || []).join(', '))}.</p></div>`;
   const tags = new Set(st.seo?.tags || []);
   return `<div class="seo-card">
     <h3>What people search <small class="muted">click to add as a tag</small></h3>

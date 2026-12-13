@@ -143,6 +143,19 @@
 .signed-in { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 4px; font-size: 13px; color: var(--muted); }
 .signed-in .ic { width: 15px; height: 15px; flex: none; }
 .signed-in b { color: var(--ink-2); font-weight: 600; overflow-wrap: anywhere; }
+.signed-in.ok { color: var(--accent); margin-top: 2px; }
+.lasts {
+  flex-basis: 100%; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border-radius: 12px;
+  background: var(--soft); border: 1px solid var(--line);
+}
+.lasts > .ic { width: 20px; height: 20px; flex: none; color: var(--muted); }
+.lasts .grow { flex: 1 1 320px; }
+.lasts b { font-weight: 650; font-size: 13.5px; }
+.lasts p { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); max-width: 720px; }
+.lasts p b { font-size: inherit; color: var(--ink-2); font-weight: 600; }
+.lasts-acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.lasts.soon { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+.lasts.soon > .ic, .lasts.soon > .grow > b { color: var(--warn); }
 .find { display: grid; gap: 14px; border-color: color-mix(in srgb, var(--yt) 30%, var(--line)); }
 #yt-find:empty { display: none; }
 .find-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }

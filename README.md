@@ -611,6 +611,10 @@ own, so uploads go straight from this Mac to your channel. The Platforms page wa
 - You can connect **several channels**: press **Add channel** and choose another Google account or brand channel in
   Google's list. Each channel has its own sign-in, uploads and recent videos; click a channel in the list to switch.
   The channel whose address you entered is marked as the main one.
+- Each channel shows when Google will end its sign-in. While your consent screen is in **Testing**, sign-ins end
+  after 7 days and the channel card says on which day, with a **Publish the app** link; publish it (Audience →
+  Publish app), then **Sign in again** and the card says **Stays signed in: no end date**. (Channels connected before
+  this was added show nothing until their next sign-in.)
 - Each channel shows the email of the Google account that signed in for it (Google sends it when you connect; the app
   also asks for "your email address" on Google's page). Channels connected before this was added show **Sign in again
   to show it**.

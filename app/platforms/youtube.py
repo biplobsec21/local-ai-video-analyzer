@@ -216,6 +216,9 @@ def finish_sign_in(state: str, code: str) -> dict:
     with _lock:
         _tokens[info["account_id"]] = (tok["access_token"], time.time() + int(tok.get("expires_in", 3600)) - 60)
     pk = store.save_account(PLATFORM, info)
+    # Google sends refresh_token_expires_in only for sign-ins that end on a date (apps in "Testing": 7 days)
+    lasts = tok.get("refresh_token_expires_in")
+    store.set_sign_in(pk, time.time() + float(lasts) if isinstance(lasts, (int, float)) and lasts > 0 else None)
     return store.get_account(pk)
 
 

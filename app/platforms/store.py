@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     video_count   INTEGER,
     uploads_list  TEXT,                    -- YouTube: the channel's uploads playlist
     email         TEXT,                    -- the Google account that signed in for this channel
+    signed_in_at  REAL,                    -- the last sign-in (unknown for channels connected before this was kept)
+    sign_in_ends  REAL,                    -- when Google ends that sign-in (apps in "Testing": 7 days); NULL = no end
     status        TEXT NOT NULL DEFAULT 'connected',  -- connected | expired (sign in again)
     status_note   TEXT,
     connected_at  REAL NOT NULL,
@@ -90,8 +92,10 @@ def init() -> None:
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     with connect() as c:
         c.executescript(SCHEMA)
-        if "email" not in {r["name"] for r in c.execute("PRAGMA table_info(accounts)")}:
-            c.execute("ALTER TABLE accounts ADD COLUMN email TEXT")
+        have = {r["name"] for r in c.execute("PRAGMA table_info(accounts)")}
+        for col, kind in (("email", "TEXT"), ("signed_in_at", "REAL"), ("sign_in_ends", "REAL")):
+            if col not in have:
+                c.execute(f"ALTER TABLE accounts ADD COLUMN {col} {kind}")
         # an upload cut off by quitting the app carries on from where the platform says it got to
         c.execute("UPDATE uploads SET status='queued' WHERE status='uploading'")
 
@@ -147,6 +151,12 @@ def get_account(account_pk: int) -> dict | None:
     with connect() as c:
         row = c.execute("SELECT * FROM accounts WHERE id=?", (account_pk,)).fetchone()
     return dict(row) if row else None
+
+
+def set_sign_in(account_pk: int, ends_at: float | None) -> None:
+    """A fresh sign-in, and when Google said it ends (None: it doesn't)."""
+    with connect() as c:
+        c.execute("UPDATE accounts SET signed_in_at=?, sign_in_ends=? WHERE id=?", (time.time(), ends_at, account_pk))
 
 
 def set_account_status(account_pk: int, status: str, note: str | None = None) -> None:

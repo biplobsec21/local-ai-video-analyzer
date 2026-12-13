@@ -57,6 +57,7 @@ const I = {
   folder: '<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',
   reel: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 9.5h18M7.5 5l2 4.5M13 5l2 4.5M10 13v3.5l3.2-1.75z"/>',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7l8.5 6 8.5-6"/>',
   unplug: '<path d="M7 17l-3 3M17 7l3-3M9 11l-2 2a3 3 0 004 4l2-2M15 13l2-2a3 3 0 00-4-4l-2 2M4 4l16 16"/>',
 };
@@ -262,17 +263,34 @@ const avatar = (a, cls = 'avatar') => (a.thumbnail
   : `<span class="${cls} mark" data-site="youtube">${glyph('youtube')}</span>`);
 
 /* The channel list: one chip per connected channel, and "Add channel" (or the wait for the browser sign-in). */
+/* When Google ends a channel's sign-in: apps whose consent screen is in "Testing" get 7-day sign-ins.
+   null = not known (connected before this was kept), 0 = no end date, else days left (may be fractional). */
+function signInLeft(a) {
+  if (!a.signed_in_at) return null;
+  if (!a.sign_in_ends) return 0;
+  return (a.sign_in_ends * 1000 - Date.now()) / 86400000;
+}
+const day = (t) => new Date(t * 1000).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+function inDays(d) {
+  if (d <= 0) return 'now';
+  if (d < 1) return `in ${Math.max(1, Math.round(d * 24))} h`;
+  return `in ${Math.floor(d)} day${Math.floor(d) === 1 ? '' : 's'}`;
+}
+
 function renderAccounts() {
   const el = $('#yt-accounts');
   if (!el) return;
   const w = state.waiting;
   el.innerHTML = state.accounts.map((a) => {
     const on = a.id === state.account.id;
+    const left = signInLeft(a);
+    const ending = left > 0 && left <= 2;
     return `<button class="acct ${on ? 'on' : ''}" type="button" data-account="${a.id}" aria-pressed="${on}"
-        title="${esc([a.handle || a.title, a.email ? `Signed in as ${a.email}` : ''].filter(Boolean).join(' · '))}">
+        title="${esc([a.handle || a.title, a.email ? `Signed in as ${a.email}` : '', left > 0 ? `Sign-in ends ${day(a.sign_in_ends)}` : ''].filter(Boolean).join(' · '))}">
       ${avatar(a, 'acct-pic')}
       <span class="acct-text"><b>${esc(a.title || a.handle || 'Channel')}${a.matches ? ` <i class="main" title="Main channel">${icon('check')}</i>` : ''}</b>
-        <small>${a.status === 'connected' ? esc(a.handle || '') : '<i class="dot warn"></i>Sign in again'}</small></span>
+        <small>${a.status !== 'connected' ? '<i class="dot warn"></i>Sign in again'
+          : ending ? `<i class="dot warn"></i>Sign-in ends ${inDays(left)}` : esc(a.handle || '')}</small></span>
     </button>`;
   }).join('') + (w
     ? `<div class="acct waiting-chip"><span class="spin" aria-hidden="true"></span>
@@ -379,6 +397,7 @@ function renderChannel() {
         ? `<span>Connected with <b>${esc(a.email)}</b></span>`
         : `<span>Google account not known yet.</span> <button id="yt-email" class="link" type="button"
             title="Sign in again with the same account and pick this channel">Sign in again to show it</button>`}</p>
+      ${a.status === 'connected' && signInLeft(a) === 0 ? `<p class="signed-in ok">${icon('check')}<span>Stays signed in: no end date</span></p>` : ''}
     </div>
     <dl class="stats">
       <div><dt>Subscribers</dt><dd>${count(a.followers)}</dd></div>
@@ -389,12 +408,28 @@ function renderChannel() {
       ${ext(a.url, 'Channel')}
       ${ext('https://studio.youtube.com/', 'Studio')}
       <button id="yt-disconnect" class="icon-btn" type="button" title="Disconnect this channel" aria-label="Disconnect ${esc(a.handle || a.title || 'this channel')}">${icon('unplug')}</button>
-    </div>`;
+    </div>
+    ${a.status === 'connected' && signInLeft(a) > 0 ? lastsNote(a) : ''}`;
   const banner = $('#yt-banner');
   banner.innerHTML = a.status !== 'connected'
     ? `<div class="banner warn">${icon('warn')}<span>${esc(a.status_note || 'The sign-in stopped working.')}</span>
         <button id="yt-reconnect" class="btn small primary" type="button">Connect again</button></div>`
     : '';
+}
+
+/* A sign-in that Google will end: say when, and how to make it last. */
+function lastsNote(a) {
+  const left = signInLeft(a);
+  return `<div class="lasts ${left <= 2 ? 'soon' : ''}">
+    ${icon('clock')}
+    <div class="grow"><b>Sign-in ends ${day(a.sign_in_ends)} (${inDays(left)})</b>
+      <p>Your Google app is in <b>Testing</b>, so Google ends sign-ins after 7 days. Publish the app (Audience → <b>Publish
+      app</b>), then sign in again here: the new sign-in has no end date.</p></div>
+    <div class="lasts-acts">
+      ${ext('https://console.cloud.google.com/auth/audience', 'Publish the app')}
+      <button id="yt-resign" class="btn small primary" type="button">Sign in again</button>
+    </div>
+  </div>`;
 }
 
 /* ---------- upload panel ----------
@@ -927,7 +962,7 @@ function bind() {
     }
     if (t.classList.contains('up-open')) { openUpload(); return; }
     switch (t.id) {
-      case 'yt-connect': case 'yt-reconnect': case 'find-connect': case 'yt-email': connect(); break;
+      case 'yt-connect': case 'yt-reconnect': case 'find-connect': case 'yt-email': case 'yt-resign': connect(); break;
       case 'find-hide': localStorage.setItem('pfFindHidden', state.data.platforms[0].expected || ''); renderFind(); break;
       case 'yt-stop': state.waiting = null; renderPanel(); break;
       case 'yt-disconnect': disconnect(); break;

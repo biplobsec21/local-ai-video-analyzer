@@ -606,7 +606,7 @@ own, so uploads go straight from this Mac to your channel. The Platforms page wa
 - The default quota allows about 100 uploads a day; it resets at midnight Pacific time.
 - The client secret and the sign-in (refresh token) are kept in the macOS **Keychain** (service
   "Footage Analyzer platforms"). They are never written to a database, a log or the page, and Google's one-time
-  sign-in code is left out of the server log.
+  sign-in code and the address of an unfinished upload are left out of the server log.
 - Uploads are resumable: a lost connection or quitting the app carries on from what YouTube already has.
 - You can connect **several channels**: press **Add channel** and choose another Google account or brand channel in
   Google's list. Each channel has its own sign-in, uploads and recent videos; click a channel in the list to switch.

@@ -22,13 +22,28 @@ class _HideSignInCode(logging.Filter):
         return True
 
 
+class _HideUploadAddress(logging.Filter):
+    """httpx logs every request's address; an unfinished YouTube upload's address (upload_id=…) works like a key to
+    that upload, so only its path is logged."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 2 and "upload_id=" in str(args[1]):
+            record.args = (args[0], str(args[1]).split("?")[0] + "?…", *args[2:])
+        return True
+
+
 _filter = _HideSignInCode()
+_upload_filter = _HideUploadAddress()
 
 
 def start() -> None:
     access = logging.getLogger("uvicorn.access")
     if _filter not in access.filters:
         access.addFilter(_filter)
+    httpx_log = logging.getLogger("httpx")
+    if _upload_filter not in httpx_log.filters:
+        httpx_log.addFilter(_upload_filter)
     store.init()
     worker.start()
 

@@ -150,7 +150,8 @@ function card(p) {
   let note = p.note ? esc(p.note) : '';
   if (!note && exportJob?.status === 'failed') note = `Export failed: ${esc(exportJob.error || '')}`;
   if (!note && p.jobs?.seo?.status === 'failed' && !p.has_seo) note = `SEO not written: ${esc(p.jobs.seo.error || '')}`;
-  if (p.has_seo) meta.push('<span class="seo-done" title="YouTube SEO written: open the reel and press SEO">SEO ✓</span>');
+  if (p.has_seo && p.seo_old) meta.push('<span class="seo-done old" title="Written before the latest SEO fixes: open the reel, press SEO, then Write everything again (or use Write SEO for all reels)">SEO ↻</span>');
+  else if (p.has_seo) meta.push('<span class="seo-done" title="YouTube SEO written: open the reel and press SEO">SEO ✓</span>');
   const ups = (state.where[p.id] || []).filter((u) => u.status !== 'failed');
   if (ups.length) {
     const where = [...new Set(ups.map((u) => `${u.account || u.platform}${u.status === 'done' ? '' : ' (uploading)'}`))];
@@ -250,16 +251,26 @@ function openSeoBulk() {
   const dlg = $('#seob');
   const overwrite = $('#seob-overwrite');
   const research = $('#seob-research');
+  // SEO written before the latest fixes (and not edited by hand) can be written again without touching the rest
+  const old = reels.filter((p) => p.has_seo && p.seo_old && !p.seo_edited && !noSpeech(p)).length;
+  const oldEdited = reels.filter((p) => p.has_seo && p.seo_old && p.seo_edited).length;
+  const outdated = $('#seob-outdated');
+  $('#seob-outdated-row').hidden = !old;
+  outdated.checked = old > 0;
+  $('#seob-outdated-text').innerHTML = `Write it again for the ${old} written before the latest SEO fixes
+    <small class="muted">Their tags may still have footage words, and the main phrase was never checked against real searches.${oldEdited ? ` ${oldEdited} more you edited by hand ${oldEdited === 1 ? 'is' : 'are'} left alone.` : ''}</small>`;
   overwrite.checked = false;
   research.checked = localStorage.getItem(SEO_RESEARCH) !== '0';
   $('#seob-title').textContent = state.batch ? 'Write YouTube SEO for this batch' : 'Write YouTube SEO for all reels';
   $('#seob-text').textContent = 'Each reel gets a title, description, tags and hashtags written from what is said in it, '
     + 'in the narration\'s language. They are written one after another in the background: you can keep working.';
   const update = () => {
-    const todo = reels.filter((p) => !noSpeech(p) && (overwrite.checked || !p.has_seo)).length;
+    const again = (p) => outdated.checked && p.seo_old && !p.seo_edited;
+    const todo = reels.filter((p) => !noSpeech(p) && (overwrite.checked || !p.has_seo || again(p))).length;
+    const kept = reels.filter((p) => p.has_seo && !again(p)).length;
     $('#seob-counts').innerHTML = [
       `<li><b>${todo}</b> reel${todo === 1 ? '' : 's'} to write</li>`,
-      had && !overwrite.checked ? `<li>${had} already ha${had === 1 ? 's' : 've'} SEO: left as ${had === 1 ? 'it is' : 'they are'}</li>` : '',
+      kept && !overwrite.checked ? `<li>${kept} already ha${kept === 1 ? 's' : 've'} SEO: left as ${kept === 1 ? 'it is' : 'they are'}</li>` : '',
       silent ? `<li>${silent} without speech: left out</li>` : '',
       busy.size && all.some((p) => busy.has(p.id)) ? `<li>${all.filter((p) => busy.has(p.id)).length} already being written</li>` : '',
     ].join('');
@@ -268,6 +279,7 @@ function openSeoBulk() {
     $('#seob-go').textContent = todo ? `Write SEO for ${todo} reel${todo === 1 ? '' : 's'}` : 'Nothing to write';
   };
   overwrite.onchange = update;
+  outdated.onchange = update;
   update();
   const finish = () => { dlg.close(); $('#seob-form').onsubmit = null; };
   $('#seob-cancel').onclick = finish;
@@ -277,7 +289,7 @@ function openSeoBulk() {
     const ids = reels.filter((p) => !noSpeech(p)).map((p) => p.id);
     finish();
     try {
-      const r = await send('/seo/bulk', 'POST', { project_ids: ids, overwrite: overwrite.checked, research: research.checked });
+      const r = await send('/seo/bulk', 'POST', { project_ids: ids, overwrite: overwrite.checked, outdated: outdated.checked, research: research.checked });
       toast(r.queued ? `Writing SEO for ${r.queued} reel${r.queued === 1 ? '' : 's'} in the background` : 'Every reel already has SEO');
     } catch (err) { toast(err.message, { bad: true }); }
     refresh();

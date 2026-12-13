@@ -847,6 +847,7 @@ textarea.seo-input { resize: vertical; min-height: 150px; }
 .seo-progress > span:not(.spin) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 42ch; }
 .seo-progress .spin { width: 12px; height: 12px; flex: none; }
 .seo-done { color: var(--accent); font-weight: 600; }
+.seo-done.old { color: var(--warn); }
 .seob .check { align-items: flex-start; gap: 8px; margin: 10px 0; font-size: 13px; color: var(--ink); cursor: pointer; }
 .seob .check input { margin-top: 3px; }
 .seob .check small { display: block; font-weight: 400; font-size: 12px; }

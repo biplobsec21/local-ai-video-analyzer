@@ -150,6 +150,11 @@ def made_from(paths: list[str], fingerprints: list[str] = ()) -> dict[str, int]:
 # ---------- YouTube SEO ----------
 
 SEO_JSON = ("tags", "hashtags", "titles", "descriptions", "strategy", "research")
+# The version of the SEO rules (reelgen/seo.py), saved with each result as strategy.rules. Raise it when a fix makes
+# results written before it worth writing again: the panel, the reel list and the bulk dialog then say so.
+#   1  before the audit of December 2026 (docs/seo-audit.md)
+#   2  footage words kept out, main phrase checked against real searches, non-Latin narrations quoted
+SEO_RULES = 2
 
 
 def seo_get(project_id: int) -> dict | None:
@@ -310,7 +315,10 @@ LIST_COLUMNS = ("id, name, source_name, duration, language, language_name, stage
                 "(SELECT COUNT(*) FROM segments s WHERE s.project_id = projects.id) AS segments, "
                 "(SELECT COUNT(*) FROM clips c WHERE c.project_id = projects.id) AS clips, "
                 "(SELECT video_id FROM clips c WHERE c.project_id = projects.id ORDER BY position LIMIT 1) AS cover, "
-                "EXISTS(SELECT 1 FROM reel_seo s WHERE s.project_id = projects.id AND s.title <> '') AS has_seo")
+                "EXISTS(SELECT 1 FROM reel_seo s WHERE s.project_id = projects.id AND s.title <> '') AS has_seo, "
+                "EXISTS(SELECT 1 FROM reel_seo s WHERE s.project_id = projects.id AND s.title <> '' AND "
+                f"COALESCE(json_extract(s.strategy_json, '$.rules'), 1) < {SEO_RULES}) AS seo_old, "
+                "EXISTS(SELECT 1 FROM reel_seo s WHERE s.project_id = projects.id AND s.edited = 1) AS seo_edited")
 
 
 def list_projects() -> list[dict]:

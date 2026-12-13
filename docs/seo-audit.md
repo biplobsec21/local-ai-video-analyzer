@@ -102,6 +102,19 @@ saved nothing. **Your saved SEO is unchanged.**
 The old checklist passed 12 of 12 while the results had an invented main phrase and English chapter names under
 Arabic text. It could not see those problems. The two new checks cover the main phrase and repeated titles.
 
+## Guardrails added afterwards
+
+So these faults can't come back unnoticed:
+
+| Guard | What it does |
+|---|---|
+| `tests/test_reel_seo.py` | 43 tests, one group per finding above, using the bad answers the model really gave. No model, no network, under a second: `uv run python -m unittest discover -s tests`. |
+| `bench/seo_check.py` | Writes SEO with the real model for five sample narrations (English, Arabic, Urdu) and lists every fault. For use after a prompt change and before a model change. 10 of 10 results were clean over two runs on `qwen3-vl:4b-instruct`. |
+| Rules version | Each result is saved with the version of the rules (`store.SEO_RULES`, now 2). Older results show **SEO ↻** on the reel list and can be written again in one go; hand-edited SEO is left alone. |
+| Occasions | A month, prayer, weekday or feast counts as the subject only when the narration says it, in any script. The tests found that the "two mentions" rule of finding 3 let a twice-repeated wrong month through; this closes it. The main phrase is checked the same way. |
+| Spelling | Chapter names and thumbnail texts typed by the model in Arabic, Urdu, Bangla or Hindi are kept only when every word is in the narration. Otherwise the narration's own words are used, or no chapters are written. |
+| Faults the check itself found | Its Urdu sample showed three more: the first line repeated the whole narration ("۔" was not treated as a sentence end); a title carried a Hindi-script word inside Urdu text; and when the repeated first line was removed nothing replaced it. All three are fixed and tested: the main phrase now leads a quoted description, and words in a third script are removed. |
+
 ## What is still weak
 
 - **The model is small.** A 4-billion-parameter vision model is doing the writing. It is the main limit on
@@ -119,8 +132,9 @@ Arabic text. It could not see those problems. The two new checks cover the main 
 ## What was not tested
 
 - **The effect on views or ranking.** Nothing here can measure it. Only published reels can.
-- **Urdu, Bangla and Hindi narrations end to end.** I measured Urdu prompt size and tested the lookup in Urdu and
-  Bangla. The quoting rule applies to them, but I ran full generations only in English and Arabic.
+- **Bangla and Hindi narrations end to end.** Urdu is now covered by one sample in `bench/seo_check.py` (clean in
+  both runs, though its titles read like strings of keywords). Bangla and Hindi follow the same rules but were not
+  run.
 - **The repair pass with the real model.** It never triggered in the real runs, because nothing failed. I tested it
   with a stand-in writer: it rewrites the failing part, keeps a result that passes, and keeps the first result
   when the rewrite is no better.

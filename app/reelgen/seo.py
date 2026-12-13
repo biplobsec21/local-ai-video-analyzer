@@ -142,7 +142,9 @@ def chapter_slots(segments: list[dict], duration: float) -> list[dict]:
             ends = [*cuts[1:], duration]
             spans = [(float(s["start"]), float(s.get("end") or s["start"]), " ".join(s["text"].split())) for s in segs]
             return [{"start": a, "end": round(b, 1),  # the sentences heard in it, even partly
-                     "text": " ".join(t for s0, s1, t in spans if s0 < b and max(s1, s0 + 0.1) > a)[:400]}
+                     "text": " ".join(t for s0, s1, t in spans if s0 < b and max(s1, s0 + 0.1) > a)[:400],
+                     # the sentence that starts in it (within a second of its start counts), for a name in its words
+                     "opens": next((t for s0, _, t in spans if a - 1 <= s0 < b), "")}
                     for a, b in zip(cuts, ends, strict=True)]
         k -= 1
     return []
@@ -301,6 +303,9 @@ def strategy(b: dict, lang_name: str, same_language: bool = True) -> dict:
     }
     if not MARKS.search(b["text"]):  # the transcript has no vowel marks: nobody searches with the model's guesses
         s = {k: [unmarked(x) for x in v] if isinstance(v, list) else unmarked(v) for k, v in s.items()}
+    for key in ("primary_keyword", "secondary_keywords", "search_seeds", "entities"):  # no word in a third script
+        s[key] = ([x for x in (own_letters(t, lang_name).strip() for t in s[key]) if x] if isinstance(s[key], list)
+                  else own_letters(s[key], lang_name).strip())
     if same_language:
         said = _words(b["text"])
         unsaid = [e for e in s["entities"] if not grounded(e, said)]
@@ -315,6 +320,18 @@ def strategy(b: dict, lang_name: str, same_language: bool = True) -> dict:
         if off:
             log.info("SEO plan: %s left out as off-topic: %s", key, off)
             s[key] = [x for x in s[key] if x not in off]
+    # The main phrase itself must not name an occasion the narration doesn't say ("dua after fajr" for a dua said
+    # at no stated time): everything else is built on it.
+    stray = {w for w in _words(s["primary_keyword"]) if w in OCCASION and w not in known}
+    if stray:
+        kept = " ".join(w for w in s["primary_keyword"].split() if not _words(w) & stray)
+        while kept.split() and kept.split()[-1].lower() in HASHTAG_SKIP:  # "dua after fajr" -> "dua after" -> "dua"
+            kept = " ".join(kept.split()[:-1])
+        new = next(iter(s["secondary_keywords"]), "") or (kept if len(kept.split()) >= 2 else "")
+        if new:
+            log.info("SEO plan: main phrase %r names an occasion that isn't said; using %r", s["primary_keyword"], new)
+            s["secondary_keywords"] = [x for x in s["secondary_keywords"] if x != new]
+            s["primary_keyword"] = new
     return s
 
 
@@ -370,6 +387,19 @@ FORMAT_WORDS = _words("english arabic bangla bengali urdu hindi indonesian malay
                       "how what why when which best daily").union(_words(" ".join(LANGUAGES.values())))
 
 
+# Words that name one occasion among several: a month, a prayer, a weekday, a feast. Each group is one of them in its
+# spellings and scripts. A video is about one only when the narration says it: the model's plan can't add it, however
+# often it repeats it ("… in Ramadan" on a reel about Muharram, "isha prayer dua" on a dua after Fajr).
+OCCASIONS = [_words(x) for x in (
+    "muharram moharram muharam محرم", "rajab رجب", "shaban shaaban شعبان", "ramadan ramadhan ramzan ramazan رمضان",
+    "shawwal شوال", "hajj haj حج", "umrah umra عمرة", "eid عيد", "ashura عاشوراء", "arafah arafat عرفة",
+    "fajr fajar subh الفجر الصبح", "dhuhr zuhr zohar الظهر", "asr العصر", "maghrib المغرب", "isha esha العشاء",
+    "tahajjud التهجد", "witr الوتر", "jumuah jummah jumma juma friday الجمعة", "monday الاثنين", "tuesday الثلاثاء",
+    "wednesday الأربعاء", "thursday الخميس", "saturday السبت", "sunday الأحد",
+)]
+OCCASION = {w: group for group in OCCASIONS for w in group}
+
+
 def _script(w: str) -> str:
     """The writing system of a word: LATIN, ARABIC, BENGALI, DEVANAGARI…"""
     ch = next((c for c in w if c.isalpha()), "")
@@ -391,7 +421,8 @@ def topic_words(b: dict, s: dict, *texts: str) -> set[str]:
     (a reel about the first Friday of Muharram got "… in Ramadan" as a related search, and Ramadan tags followed).
     So a plan word in the narration's own script counts only when it is said (in some form), is part of the main
     phrase, or comes up in two or more of the plan's phrases. Words in another script are translations or
-    transliterations and can't be compared; a year counts only when it is said."""
+    transliterations and can't be compared; a year counts only when it is said, and so does a month, a prayer, a
+    weekday or a feast (OCCASIONS, in any of its spellings or scripts)."""
     said = _words(b.get("text") or "")
     scripts = {_script(w) for w in said}
     phrases = [s.get("topic") or "", s.get("primary_keyword") or "", *(s.get("secondary_keywords") or []),
@@ -402,6 +433,8 @@ def topic_words(b: dict, s: dict, *texts: str) -> set[str]:
     def supported(w: str) -> bool:
         if YEAR.fullmatch(w):
             return w in said
+        if said and w in OCCASION:
+            return bool(OCCASION[w] & said) or _near(w, said)
         if not said or _script(w) not in scripts:
             return True
         return w in main or times[w] >= 2 or _near(w, said)
@@ -585,6 +618,18 @@ def name_chapters(slots: list[dict], lang_name: str, kw: str) -> list[str]:
 
 
 OTHER_SCRIPT = {"Arabic", "Urdu", "Bangla", "Hindi"}  # LANGUAGES not written in Latin letters
+SCRIPT_OF = {"Arabic": "ARABIC", "Urdu": "ARABIC", "Bangla": "BENGALI", "Hindi": "DEVANAGARI"}
+
+
+def own_letters(text: str, lang_name: str) -> str:
+    """The text without words in a third script: the model sometimes drops a Hindi word into Urdu ("دلوں کو سکون
+    دुआ"). In Arabic, Urdu, Bangla and Hindi a word must be in that language's letters or in Latin ones (a name, a
+    transliteration); other languages are left as they are."""
+    script = SCRIPT_OF.get(lang_name)
+    if not script:
+        return text
+    keep = [w for w in text.split(" ") if all(_script(ch) in ("", "LATIN", script) for ch in w)]
+    return " ".join(keep)
 
 
 def wrong_script(title: str, lang_name: str) -> bool:
@@ -593,21 +638,30 @@ def wrong_script(title: str, lang_name: str) -> bool:
     return lang_name in OTHER_SCRIPT and bool(letters) and all(ch.isascii() for ch in letters)
 
 
-def chapter_names(slots: list[dict], titles: list[str], lang_name: str, kw: str) -> list[str]:
-    """Good chapter names for the slots: the model's, with any that are empty, copied narration or in the wrong
-    language asked again. One that is still in the wrong language is left empty, so no chapters are written
-    (with_chapters needs them all): none is better than English lines in an Arabic description."""
+def chapter_names(slots: list[dict], titles: list[str], lang_name: str, kw: str, b: dict | None = None) -> list[str]:
+    """Good chapter names for the slots: the model's, with any that are empty, copied narration, in the wrong
+    language or (in the narration's own non-Latin script, `b` given) misspelled asked again. One that is still wrong
+    becomes the opening words of that part, taken from the transcript; if that isn't possible it is left empty, so
+    no chapters are written (with_chapters needs them all): none is better than English lines or a misspelled dua
+    in an Arabic description."""
+    def wrong(t: str) -> bool:
+        return wrong_script(t, lang_name) or (b is not None and not typed_right(t, b, lang_name, kw))
+
     titles = [chapter_title(t) for t in titles][:len(slots)]
     titles += [""] * (len(slots) - len(titles))
-    bad = [i for i, (t, c) in enumerate(zip(titles, slots, strict=True))
-           if not t or quoted(t, c["text"]) or wrong_script(t, lang_name)]
+    bad = [i for i, (t, c) in enumerate(zip(titles, slots, strict=True)) if not t or quoted(t, c["text"]) or wrong(t)]
     if bad:
         again = [chapter_title(unmarked(t)) for t in name_chapters(slots, lang_name, kw)]
         for i in bad:
-            if i < len(again) and again[i] and not quoted(again[i], slots[i]["text"]) and not wrong_script(again[i], lang_name):
+            if i < len(again) and again[i] and not quoted(again[i], slots[i]["text"]) and not wrong(again[i]):
                 titles[i] = again[i]
-        log.info("chapter names asked again: %d of %d were empty, copied or in the wrong language", len(bad), len(slots))
-    return ["" if wrong_script(t, lang_name) else t for t in titles]
+        log.info("chapter names asked again: %d of %d were empty, copied, misspelled or in the wrong language",
+                 len(bad), len(slots))
+    for i, t in enumerate(titles):
+        if wrong(t):
+            opening = chapter_title(slots[i].get("opens") or "")
+            titles[i] = opening if opening and opening not in titles else ""
+    return titles
 
 WRITE_PROMPT = """You write YouTube SEO for a short vertical video. Everything must come from what is said in it.
 
@@ -644,23 +698,47 @@ def _searches_text(r: dict | None, known: set[str]) -> str:
 QUOTE_MAX = 900  # a narration up to this long is quoted whole in the description
 
 
+def own_script(b: dict, lang_name: str) -> bool:
+    """Written in the narration's language, and that language isn't in Latin letters: the model is typing Arabic,
+    Urdu, Bangla or Hindi that the transcript already has, and it makes spelling mistakes when it does."""
+    return LANGUAGES.get(b.get("language") or "") == lang_name and lang_name in OTHER_SCRIPT
+
+
+def typed_right(text: str, b: dict, lang_name: str, *allowed: str) -> bool:
+    """For a short text the model typed (a chapter name, a thumbnail text): is every word of it one the narration
+    (or the allowed texts) has? "وستجابة لكل دعاء" for "واستجابة لكل دعاء" is not. Always yes for Latin-script
+    languages and for translations, where there is nothing to compare with."""
+    if not own_script(b, lang_name):
+        return True
+    return {w for w in _words(text) if not w.isascii()} <= _words(" ".join([b.get("text") or "", *allowed]))
+
+
 def quotes_narration(b: dict, lang_name: str, instruction: str) -> bool:
     """Should the description carry the narration's own words instead of the model's retelling? Yes when it is
     written in the narration's language, that language isn't in Latin letters, and the narration is short. The
     model (a small one) makes mistakes when it types Arabic again: in tests it turned "تشرح صدورنا" into "تشرف
     صدورنا", "تشير صدورنا" and "صدرانا", and added vowel marks that were wrong. A dua must not be misquoted, and
     people search for its words, so the transcript is used as it is. Not when the creator asked for something else."""
-    same = LANGUAGES.get(b.get("language") or "") == lang_name
-    return same and lang_name in OTHER_SCRIPT and not instruction and 0 < len(b.get("text") or "") <= QUOTE_MAX
+    return own_script(b, lang_name) and not instruction and 0 < len(b.get("text") or "") <= QUOTE_MAX
 
 
-def quoted_description(desc: str, b: dict) -> str:
+def retells(line: str, narration: str) -> bool:
+    """A long line made of the narration's own words: the model typing the narration out again."""
+    words = _words(line)
+    return len(line.split()) >= 8 and len(words & _words(narration)) / max(1, len(words)) >= 0.8
+
+
+def quoted_description(desc: str, b: dict, kw: str = "") -> str:
     """The model's first line (the answer, with the main phrase), the narration as it was said, and the model's
-    closing question."""
+    closing question. When the model's first line was only the narration typed again, the main phrase stands
+    in for it, so the description still opens with what people search."""
     lines = [ln.strip() for ln in desc.split("\n") if ln.strip() and not TIMESTAMP_LINE.match(ln)]
     first = SENTENCE_END.split(lines[0])[0] if lines else ""
     if ":" in first and _squash(first.split(":", 1)[1]) in _squash(b["text"]):  # "…: <the opening words again>"
         first = first.split(":", 1)[0].strip() + "."
+    if retells(first, b["text"]):  # the narration typed out again as the "first line": it follows anyway
+        first = ""
+    first = first or kw
     ask = next((ln for ln in reversed(lines[1:]) if re.search(r"[?؟]\s*$", ln)), "")
     ask = SENTENCE_END.split(ask)[-1] if ask else ""
     return "\n\n".join(x for x in (first, b["text"], ask) if x)
@@ -742,12 +820,16 @@ def write(b: dict, s: dict, r: dict | None, lang_name: str, parts: list[str], cu
     if plain:  # and nobody types them into a search box
         out = {k: [unmarked(x) for x in v] if isinstance(v, list) else unmarked(v) for k, v in out.items()}
         raw = {**raw, "chapters": [unmarked(str(x)) for x in raw.get("chapters") or []]}
+    for key in ("titles", "tags", "hashtags"):  # no word in a third script (Hindi letters in an Urdu title)
+        if key in out:
+            out[key] = [x for x in dict.fromkeys(own_letters(t, lang_name).strip(" -–—:|") for t in out[key]) if x]
     if out.get("titles"):
         out["titles"] = rank_titles(list(dict.fromkeys(out["titles"])), s, r, taken)
     if out.get("description") and quotes_narration(b, lang_name, instruction if by_creator else ""):
-        out["description"] = quoted_description(out["description"], b)
+        out["description"] = quoted_description(out["description"], b, s.get("primary_keyword") or "")
     if "description" in out:
-        names = chapter_names(slots, raw.get("chapters") or [], lang_name, s.get("primary_keyword") or "") if slots else []
+        names = chapter_names(slots, raw.get("chapters") or [], lang_name, s.get("primary_keyword") or "",
+                              b if own_script(b, lang_name) else None) if slots else []
         out["description"] = with_chapters(out["description"], slots, names)[:DESC_MAX]
     if "tags" in out:  # drop tags about something else (another prayer, month or person)
         cur = current or {}
@@ -920,7 +1002,7 @@ def clean_hashtags(items) -> list[str]:
     return out[:HASHTAGS[1]]
 
 
-SENTENCE_END = re.compile(r"(?<=[.!?؟।])\s+")
+SENTENCE_END = re.compile(r"(?<=[.!?؟।۔])\s+")  # also the Hindi / Bangla danda and the Urdu full stop
 
 
 HASHTAG_LINE = re.compile(r"^(#[^\s#]+\s*)+$")
@@ -1013,7 +1095,8 @@ def checks(seo: dict, duration: float | None = None, others: list[str] | None = 
          "label": "Main search phrase early in the title", "tip": f"“{kw}” in the first {TITLE_FRONT} characters, before it is cut."},
         {"id": "desc_first", "ok": bool(kw) and _has_phrase(first[:200], kw) and len(first) <= 200,
          "label": "Description opens with the answer", "tip": "The first line uses the main phrase and says what the video gives."},
-        {"id": "desc_len", "ok": 150 <= len(desc) <= 1500,
+        # a short narration quoted whole is complete as it is: there is nothing more to say without inventing it
+        {"id": "desc_len", "ok": 150 <= len(desc) <= 1500 or bool(narration and narration in desc and len(desc) <= 1500),
          "label": f"Description is {len(desc)} characters", "tip": "150-1,500 is enough for a short video."},
         {"id": "tags", "ok": TAGS_FEW <= len(tags) and tags_length(tags) <= TAGS_MAX,
          "label": f"{len(tags)} tags, {tags_length(tags)} of {TAGS_MAX} characters",
@@ -1022,6 +1105,10 @@ def checks(seo: dict, duration: float | None = None, others: list[str] | None = 
         {"id": "hashtags", "ok": HASHTAGS[0] <= len(hashtags) <= HASHTAGS[1],
          "label": f"{len(hashtags)} hashtags", "tip": "3-5 specific hashtags; YouTube shows up to 3 of them by the title."},
     ]
+    if outdated(seo):
+        out.insert(0, {"id": "rules", "ok": False, "label": "Written before the latest SEO fixes",
+                       "tip": "Press Write everything again: the rules now keep footage words out of the tags, check "
+                              "the main phrase against real searches and quote Arabic narrations exactly."})
     source = s.get("keyword_source")
     if kw and source in ("search", "model"):  # the searches were looked up
         alt = s.get("keyword_alt") or ""
@@ -1093,10 +1180,27 @@ def thumbnail_texts(p: dict, language: str = "auto") -> list[str]:
               "required": ["texts"]}
     with gpu.model_lock:
         raw = _ask(prompt, schema, temperature=0.8, num_predict=200)
-    out = []
-    for t in raw.get("texts") or []:
+    return thumbnail_clean(raw.get("texts") or [], b, lang_name, seo)
+
+
+def thumbnail_clean(texts: list, b: dict, lang_name: str, seo: dict) -> list[str]:
+    """The model's thumbnail texts, cleaned. In the narration's own non-Latin script a text is kept only when every
+    word of it is in the narration, the title or the plan's phrases (the model misspells Arabic it types); the main
+    search phrase and the narration's opening words are offered too, since those are spelled right. In any language
+    the main search phrase fills in when the model gave fewer than two usable texts."""
+    plan = seo.get("strategy") or {}
+    kw = plan.get("primary_keyword") or ""
+    allowed = [seo.get("title") or "", kw, *(plan.get("secondary_keywords") or [])]
+    plain = not MARKS.search(b["text"])
+    out: list[str] = []
+    for t in texts:
         t = " ".join(EMOJI.sub("", re.sub(r"#\S+", "", _plain(t))).split()).strip(" .\"'“”")
-        if t and 1 <= len(t.split()) <= 7 and t not in out and not slop_found(t):
+        t = unmarked(t) if plain else t
+        if t and 1 <= len(t.split()) <= 7 and t not in out and not slop_found(t) and typed_right(t, b, lang_name, *allowed):
+            out.append(t[:60])
+    own = own_script(b, lang_name)
+    for t in (kw if 2 <= len(kw.split()) <= 5 else "", chapter_title(b["text"]) if own else ""):
+        if t and t not in out and (own or len(out) < 2):  # also when the model gave nothing usable
             out.append(t[:60])
     return out[:4]
 
@@ -1105,6 +1209,12 @@ def thumbnail_texts(p: dict, language: str = "auto") -> list[str]:
 
 class NoTranscript(ValueError):
     pass
+
+
+def outdated(seo: dict | None) -> bool:
+    """Was this SEO written with older rules than today's (store.SEO_RULES)? Then it may still have what later
+    fixes removed, and is worth writing again."""
+    return bool(seo and seo.get("title")) and ((seo.get("strategy") or {}).get("rules") or 1) < store.SEO_RULES
 
 
 ASK_FIRST_LINE = ('The first line must contain "{kw}" and state the core message in under 150 characters, as one '
@@ -1159,6 +1269,15 @@ def repair(b: dict, plan: dict, found: dict | None, lang_name: str, seo: dict, o
     return seo
 
 
+def plan_and_research(b: dict, code: str, lang_name: str, research_on: bool = True) -> tuple[dict, dict | None]:
+    """Steps 1 and 2: the plan, the real searches, and the main phrase settled against them. The plan carries the
+    version of the rules it was made with. (bench/seo_check.py uses this too, so it checks what the app does.)"""
+    with gpu.model_lock:
+        plan = strategy(b, lang_name, same_language=code == b["language"])
+    found = research(plan, b, code if code in LANGUAGES else "en") if research_on else None
+    return {**settle_keyword(plan, found, b), "rules": store.SEO_RULES}, found
+
+
 def run(p: dict, part: str = "all", instruction: str = "", language: str = "auto", research_on: bool = True) -> dict:
     """Write the reel's SEO ("all": plan, research, then title, description and tags), or one part again, and save
     it. Raises NoTranscript, analyzer.EngineUnavailable (Ollama isn't running) or AnalysisError."""
@@ -1170,10 +1289,7 @@ def run(p: dict, part: str = "all", instruction: str = "", language: str = "auto
     whole = part == "all" or not current.get("strategy") or current.get("language") != code
     started = time.time()
     if whole:
-        with gpu.model_lock:
-            plan = strategy(b, lang_name, same_language=code == b["language"])
-        found = research(plan, b, code if code in LANGUAGES else "en") if research_on else None
-        plan = settle_keyword(plan, found, b)
+        plan, found = plan_and_research(b, code, lang_name, research_on)
     else:
         plan, found = current["strategy"], current.get("research")
     # the other reels' titles closest to this one's subject: the writer is told not to repeat them

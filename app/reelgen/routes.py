@@ -672,6 +672,7 @@ def seo_write(project_id: int, body: SeoBody):
 class SeoBulkBody(BaseModel):
     project_ids: list[int] = Field(..., min_length=1, max_length=1000)
     overwrite: bool = False  # also replace SEO already written (hand edits included)
+    outdated: bool = False  # also replace SEO written with older rules, unless it was edited by hand
     language: str = Field("auto", max_length=8)
     research: bool = True
 
@@ -679,7 +680,8 @@ class SeoBulkBody(BaseModel):
 @router.post("/seo/bulk")
 def seo_bulk(body: SeoBulkBody):
     """Write the YouTube SEO of many reels in the background, one after another (reels still being transcribed
-    wait for it). Reels without speech are left out; so are reels that have SEO, unless overwrite."""
+    wait for it). Reels without speech are left out; so are reels that have SEO, unless overwrite, or outdated
+    and the SEO was written with older rules (store.SEO_RULES) and never edited by hand."""
     queued = had = no_text = 0
     params = {"language": body.language, "research": body.research, "overwrite": body.overwrite}
     for pid in dict.fromkeys(body.project_ids):
@@ -691,10 +693,11 @@ def seo_bulk(body: SeoBulkBody):
             no_text += 1
             continue
         current = store.seo_get(pid)
-        if current and current.get("title") and not body.overwrite:
+        again = body.outdated and reel_seo.outdated(current) and not (current or {}).get("edited")
+        if current and current.get("title") and not body.overwrite and not again:
             had += 1
             continue
-        store.add_job(pid, "seo", params)
+        store.add_job(pid, "seo", {**params, "overwrite": True} if again else params)
         queued += 1
     worker.wake()
     return {"queued": queued, "had_seo": had, "no_text": no_text}

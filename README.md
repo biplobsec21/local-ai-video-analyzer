@@ -654,6 +654,35 @@ stay under **Other options**, and the description each rewrite replaces stays un
 on the clipboard with the hashtags at the end of the description. **Write in** chooses the language (the narration's
 by default). **Write everything again** plans and researches again and replaces your edits.
 
+**When the SEO rules improve.** Each result is saved with the version of the rules it was written with
+(`store.SEO_RULES`). After a fix that makes earlier results worth writing again, those reels show **SEO ↻** instead
+of **SEO ✓** on the list, their checklist opens with *Written before the latest SEO fixes*, and **Write SEO for all
+reels…** offers to write them again in one go. SEO you edited by hand is never replaced unless you tick the box for
+it.
+
+**Keeping the SEO right** (for whoever changes `app/reelgen/seo.py`). Two checks guard what the audit in
+[docs/seo-audit.md](docs/seo-audit.md) found:
+
+```bash
+uv run python -m unittest discover -s tests    # 43 tests, under a second, no model and no network
+```
+
+```bash
+uv run python -m bench.seo_check               # the real model on five sample narrations, about 90 seconds
+```
+
+- The tests pin each fault with the bad answer the model really gave: footage words as tags, a main phrase nobody
+  searches, another month or prayer than the one said, a misspelled Arabic quote, a whole sentence as a hashtag.
+- `bench.seo_check` writes SEO for sample narrations in English, Arabic and Urdu and lists every fault in the result.
+  Run it after changing a prompt, and before switching models: `--model qwen3:8b` tries another installed model,
+  `--runs 3` repeats each narration (the model varies from run to run). The report goes to
+  `bench/results/seo-check.md`. Nothing is saved to your library.
+- A month, a prayer, a weekday or a feast (Ramadan, Fajr, Friday, Eid…, in any spelling or script) counts as the
+  video's subject only when the narration says it, however often the AI's plan repeats it.
+- A chapter name or a thumbnail text the AI types in Arabic, Urdu, Bangla or Hindi is kept only when every word of it
+  is in the narration; otherwise the narration's own words are used.
+- Raise `SEO_RULES` in `app/reelgen/store.py` when a fix makes earlier results worth writing again.
+
 **SEO for many reels at once.** On the reel list, **Write SEO for all reels…** (or **…for this batch** when a batch
 is selected) writes the SEO of every reel, one after another in the background, about 15 seconds each. Reels that
 already have SEO are left as they are unless you tick **Also write it again**; reels without speech are left out.

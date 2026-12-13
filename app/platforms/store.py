@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     followers     INTEGER,
     video_count   INTEGER,
     uploads_list  TEXT,                    -- YouTube: the channel's uploads playlist
+    email         TEXT,                    -- the Google account that signed in for this channel
     status        TEXT NOT NULL DEFAULT 'connected',  -- connected | expired (sign in again)
     status_note   TEXT,
     connected_at  REAL NOT NULL,
@@ -89,6 +90,8 @@ def init() -> None:
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     with connect() as c:
         c.executescript(SCHEMA)
+        if "email" not in {r["name"] for r in c.execute("PRAGMA table_info(accounts)")}:
+            c.execute("ALTER TABLE accounts ADD COLUMN email TEXT")
         # an upload cut off by quitting the app carries on from where the platform says it got to
         c.execute("UPDATE uploads SET status='queued' WHERE status='uploading'")
 
@@ -118,13 +121,14 @@ def save_account(platform: str, info: dict) -> int:
     with connect() as c:
         c.execute(
             """INSERT INTO accounts(platform, account_id, handle, title, thumbnail, followers, video_count, uploads_list,
-                                    status, status_note, connected_at, checked_at)
-               VALUES(?,?,?,?,?,?,?,?, 'connected', NULL, ?, ?)
+                                    email, status, status_note, connected_at, checked_at)
+               VALUES(?,?,?,?,?,?,?,?,?, 'connected', NULL, ?, ?)
                ON CONFLICT(platform, account_id) DO UPDATE SET handle=excluded.handle, title=excluded.title,
                  thumbnail=excluded.thumbnail, followers=excluded.followers, video_count=excluded.video_count,
-                 uploads_list=excluded.uploads_list, status='connected', status_note=NULL, checked_at=excluded.checked_at""",
+                 uploads_list=excluded.uploads_list,
+                 email=COALESCE(excluded.email, accounts.email), status='connected', status_note=NULL, checked_at=excluded.checked_at""",
             (platform, info["account_id"], info.get("handle"), info.get("title"), info.get("thumbnail"),
-             info.get("followers"), info.get("video_count"), info.get("uploads_list"), now, now),
+             info.get("followers"), info.get("video_count"), info.get("uploads_list"), info.get("email"), now, now),
         )
         return c.execute("SELECT id FROM accounts WHERE platform=? AND account_id=?",
                          (platform, info["account_id"])).fetchone()["id"]

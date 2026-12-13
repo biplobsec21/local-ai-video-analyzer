@@ -56,6 +56,7 @@ const I = {
   folder: '<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',
   reel: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 9.5h18M7.5 5l2 4.5M13 5l2 4.5M10 13v3.5l3.2-1.75z"/>',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7l8.5 6 8.5-6"/>',
   unplug: '<path d="M7 17l-3 3M17 7l3-3M9 11l-2 2a3 3 0 004 4l2-2M15 13l2-2a3 3 0 00-4-4l-2 2M4 4l16 16"/>',
 };
 const icon = (n) => svg(I[n] || '');
@@ -272,7 +273,7 @@ function renderAccounts() {
   el.innerHTML = state.accounts.map((a) => {
     const on = a.id === state.account.id;
     return `<button class="acct ${on ? 'on' : ''}" type="button" data-account="${a.id}" aria-pressed="${on}"
-        title="${esc(a.handle || a.title || '')}">
+        title="${esc([a.handle || a.title, a.email ? `Signed in as ${a.email}` : ''].filter(Boolean).join(' · '))}">
       ${avatar(a, 'acct-pic')}
       <span class="acct-text"><b>${esc(a.title || a.handle || 'Channel')}${a.matches ? ` <i class="main" title="Main channel">${icon('check')}</i>` : ''}</b>
         <small>${a.status === 'connected' ? esc(a.handle || '') : '<i class="dot warn"></i>Sign in again'}</small></span>
@@ -378,6 +379,10 @@ function renderChannel() {
     <div class="who">
       <h2>${esc(a.title || 'YouTube channel')} ${match}</h2>
       <p class="muted">${a.handle ? esc(a.handle) : esc(a.account_id)}</p>
+      <p class="signed-in">${icon('mail')}${a.email
+        ? `<span>Connected with <b>${esc(a.email)}</b></span>`
+        : `<span>Google account not known yet.</span> <button id="yt-email" class="link" type="button"
+            title="Sign in again with the same account and pick this channel">Sign in again to show it</button>`}</p>
     </div>
     <dl class="stats">
       <div><dt>Subscribers</dt><dd>${count(a.followers)}</dd></div>
@@ -795,7 +800,7 @@ function bind() {
       return;
     }
     switch (t.id) {
-      case 'yt-connect': case 'yt-reconnect': case 'find-connect': connect(); break;
+      case 'yt-connect': case 'yt-reconnect': case 'find-connect': case 'yt-email': connect(); break;
       case 'find-hide': localStorage.setItem('pfFindHidden', state.data.platforms[0].expected || ''); renderFind(); break;
       case 'yt-stop': state.waiting = null; renderPanel(); break;
       case 'yt-disconnect': disconnect(); break;

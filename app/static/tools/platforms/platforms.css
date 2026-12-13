@@ -141,6 +141,9 @@
 .msg { color: var(--bad); background: var(--bad-soft); padding: 9px 12px; border-radius: 10px; font-size: 13px; margin: 0; }
 
 /* ---------- connected: channel ---------- */
+.signed-in { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 4px; font-size: 13px; color: var(--muted); }
+.signed-in .ic { width: 15px; height: 15px; flex: none; }
+.signed-in b { color: var(--ink-2); font-weight: 600; overflow-wrap: anywhere; }
 .find { display: grid; gap: 14px; border-color: color-mix(in srgb, var(--yt) 30%, var(--line)); }
 #yt-find:empty { display: none; }
 .find-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }

@@ -611,6 +611,9 @@ own, so uploads go straight from this Mac to your channel. The Platforms page wa
 - You can connect **several channels**: press **Add channel** and choose another Google account or brand channel in
   Google's list. Each channel has its own sign-in, uploads and recent videos; click a channel in the list to switch.
   The channel whose address you entered is marked as the main one.
+- Each channel shows the email of the Google account that signed in for it (Google sends it when you connect; the app
+  also asks for "your email address" on Google's page). Channels connected before this was added show **Sign in again
+  to show it**.
 - While the main channel isn't connected, the page shows it (looked up by its address) with the steps to find the
   Google account that owns it: Google never tells an app which account owns a channel, but YouTube's account
   switcher lists every channel under its email. Access given only in YouTube Studio → Settings → Permissions doesn't

@@ -41,6 +41,8 @@ REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 API = "https://www.googleapis.com/youtube/v3"
 UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
 SCOPES = ("https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.readonly")
+# also asked for, not required: the email of the Google account that signs in, shown next to its channel
+IDENTITY_SCOPES = ("openid", "email")
 CLIENT_KEY = "youtube-client"
 CALLBACK_PATH = "/api/platforms/youtube/callback"
 EXPECTED_KEY = "youtube_expected"
@@ -173,7 +175,7 @@ def start_sign_in(redirect_uri: str) -> str:
         "client_id": c["client_id"],
         "redirect_uri": redirect_uri,
         "response_type": "code",
-        "scope": " ".join(SCOPES),
+        "scope": " ".join(SCOPES + IDENTITY_SCOPES),
         "access_type": "offline",
         "prompt": "consent select_account",
         "include_granted_scopes": "true",
@@ -209,11 +211,24 @@ def finish_sign_in(state: str, code: str) -> dict:
         raise YouTubeError("Google didn't give a lasting sign-in. Remove this app's access at "
                            "myaccount.google.com/permissions, then press Connect again.")
     info = fetch_channel(tok["access_token"])
+    info["email"] = _signed_in_email(tok.get("id_token"))
     keychain.put(_token_key(info["account_id"]), {"refresh_token": tok["refresh_token"]})
     with _lock:
         _tokens[info["account_id"]] = (tok["access_token"], time.time() + int(tok.get("expires_in", 3600)) - 60)
     pk = store.save_account(PLATFORM, info)
     return store.get_account(pk)
+
+
+def _signed_in_email(id_token: str | None) -> str | None:
+    """The Google account's email from the ID token. It came straight from Google's token endpoint over HTTPS, so
+    (as Google's docs say) its signature doesn't need checking here."""
+    try:
+        payload = id_token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except (AttributeError, IndexError, ValueError):
+        return None
+    email = claims.get("email")
+    return email if isinstance(email, str) and "@" in email else None
 
 
 def _token_key(channel_id: str) -> str:

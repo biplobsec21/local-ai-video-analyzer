@@ -1,0 +1,710 @@
+/* Platforms: connect YouTube (Facebook, TikTok and Instagram come later), see the channel, upload videos.
+
+   YouTube goes through three states: set up (add the Google OAuth client file), connect (sign in in the browser),
+   connected (channel, upload form, uploads, recent videos). Secrets never reach this page. */
+import { esc } from '../../shared/html.js';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const API = '/api/platforms';
+
+const state = {
+  data: null,
+  tab: 'youtube',
+  account: null,
+  videos: null, // null = loading, [] = none
+  videosError: '',
+  uploads: [],
+  uploading: null,
+  reels: [],
+  waiting: null, // { url, since } while the user signs in in the browser
+  form: blankForm(),
+  drawn: '', // which YouTube view is on screen, to avoid redrawing the form while typing
+};
+
+function blankForm() {
+  return {
+    file: null, // { path, name, size, reel_export_id }
+    title: '',
+    description: '',
+    tags: '',
+    privacy: 'private',
+    made_for_kids: localStorage.getItem('pfKids') === null ? null : localStorage.getItem('pfKids') === '1',
+    category_id: localStorage.getItem('pfCategory') || '22',
+  };
+}
+
+/* ---------- icons ---------- */
+const svg = (d, cls = 'ic') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+const GLYPH = {
+  youtube: '<rect x="3" y="6" width="18" height="12" rx="4"/><path d="M10.5 9.5l4 2.5-4 2.5z"/>',
+  facebook: '<path d="M14.5 21v-7.5h2.6l.4-3.2h-3V8.4c0-.9.3-1.5 1.6-1.5h1.6V4.1A21 21 0 0015.4 4c-2.3 0-3.9 1.4-3.9 4v2.3H9v3.2h2.5V21"/>',
+  tiktok: '<path d="M14 4v10.5a3.5 3.5 0 11-3.5-3.5M14 4c.5 2.5 2.2 4 5 4.2"/>',
+  instagram: '<rect x="4" y="4" width="16" height="16" rx="5"/><circle cx="12" cy="12" r="3.6"/><circle cx="16.6" cy="7.4" r=".6"/>',
+};
+const I = {
+  ext: '<path d="M14 5h5v5M19 5l-8 8M17 14v4a1 1 0 01-1 1H6a1 1 0 01-1-1V8a1 1 0 011-1h4"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  warn: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>',
+  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>',
+  file: '<path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/>',
+  up: '<path d="M12 16V4m0 0l-4 4m4-4l4 4M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>',
+  refresh: '<path d="M20 11a8 8 0 00-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0014.6 4.5L20 16m0 4v-4h-4"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  folder: '<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',
+  reel: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 9.5h18M7.5 5l2 4.5M13 5l2 4.5M10 13v3.5l3.2-1.75z"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
+  unplug: '<path d="M7 17l-3 3M17 7l3-3M9 11l-2 2a3 3 0 004 4l2-2M15 13l2-2a3 3 0 00-4-4l-2 2M4 4l16 16"/>',
+};
+const icon = (n) => svg(I[n] || '');
+const glyph = (p) => svg(GLYPH[p] || '');
+
+/* ---------- helpers ---------- */
+async function api(path, opts = {}) {
+  const res = await fetch(API + path, opts);
+  let data = null;
+  try { data = await res.json(); } catch { /* empty */ }
+  if (!res.ok) throw new Error((data && typeof data.detail === 'string' && data.detail) || `${res.status} ${res.statusText}`);
+  return data;
+}
+const send = (path, method, body) => api(path, {
+  method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
+});
+
+function toast(text, bad = false) {
+  const t = $('#toast');
+  t.textContent = text;
+  t.classList.toggle('bad', bad);
+  t.classList.add('show');
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.remove('show'), bad ? 7000 : 3500);
+}
+
+function ask(title, text, yes) {
+  const d = $('#ask');
+  $('#ask-title').textContent = title;
+  $('#ask-text').textContent = text;
+  $('#ask-yes').textContent = yes;
+  d.showModal();
+  return new Promise((resolve) => {
+    const done = (v) => { d.close(); resolve(v); };
+    $('#ask-yes').onclick = () => done(true);
+    $('#ask-no').onclick = () => done(false);
+    d.oncancel = () => resolve(false);
+  });
+}
+
+const nf = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+const count = (n) => (n == null ? '—' : nf.format(n));
+function bytes(n) {
+  if (n == null) return '';
+  const u = ['B', 'KB', 'MB', 'GB'];
+  let i = 0;
+  while (n >= 1000 && i < u.length - 1) { n /= 1000; i += 1; }
+  return `${n.toFixed(n >= 100 || i === 0 ? 0 : 1)} ${u[i]}`;
+}
+function ago(when) {
+  const t = typeof when === 'number' ? when * 1000 : Date.parse(when);
+  if (!t) return '';
+  const s = (Date.now() - t) / 1000;
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  if (s < 86400 * 30) return `${Math.floor(s / 86400)} d ago`;
+  return new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+function secs(d) {
+  if (!d) return '';
+  const m = Math.floor(d / 60);
+  return `${m}:${String(Math.round(d % 60)).padStart(2, '0')}`;
+}
+const base = (p) => p.split('/').pop();
+/* Web pages open in the system browser through the server: the desktop app's window can't open them itself. */
+function openExternal(url) {
+  send('/open', 'POST', { url }).catch(() => window.open(url, '_blank', 'noopener'));
+}
+const ext = (url, label, cls = 'btn small') => `<a class="${cls}" href="${esc(url)}" data-ext>${label} ${icon('ext')}</a>`;
+
+/* ---------- platform tabs ---------- */
+function renderTabs() {
+  const list = state.data?.platforms || [];
+  $('#platforms').innerHTML = list.map((p) => {
+    const yt = p.id === 'youtube';
+    const acc = yt ? state.account : null;
+    const sub = p.soon ? 'Coming soon'
+      : acc ? (acc.status === 'connected' ? esc(acc.handle || acc.title) : 'Sign in again')
+        : p.client ? 'Ready to connect' : 'Not set up';
+    const dot = acc?.status === 'connected' ? 'ok' : acc ? 'warn' : '';
+    return `<button class="pf-tab ${p.id === state.tab ? 'on' : ''}" data-site="${p.id}" ${p.soon ? 'disabled aria-disabled="true"' : ''}
+        aria-pressed="${p.id === state.tab}">
+      <span class="mark">${glyph(p.id)}</span>
+      <span class="pf-tab-text"><b>${esc(p.name)}</b><small>${dot ? `<i class="dot ${dot}"></i>` : ''}${sub}</small></span>
+    </button>`;
+  }).join('');
+}
+
+/* ---------- YouTube panel ---------- */
+function renderPanel() {
+  const yt = state.data?.platforms.find((p) => p.id === 'youtube');
+  if (!yt) return;
+  const view = !yt.client ? 'setup' : !state.account ? 'connect' : 'connected';
+  if (view === 'connected') {
+    if (state.drawn !== `connected:${state.account.id}`) {
+      $('#panel').innerHTML = connectedView();
+      state.drawn = `connected:${state.account.id}`;
+      renderForm();
+      renderVideos();
+    }
+    renderChannel();
+    renderUploads();
+  } else {
+    $('#panel').innerHTML = view === 'setup' ? setupView(yt) : connectView(yt);
+    state.drawn = view;
+  }
+}
+
+const CONSOLE = 'https://console.cloud.google.com';
+function setupView(yt) {
+  const steps = [
+    ['Create a Google Cloud project', 'Any name works, for example “Footage Analyzer”. It’s free; no billing is needed.',
+      ext(`${CONSOLE}/projectcreate`, 'New project')],
+    ['Turn on YouTube Data API v3', 'With the new project selected at the top of the page, press <b>Enable</b>.',
+      ext(`${CONSOLE}/apis/library/youtube.googleapis.com`, 'YouTube Data API v3')],
+    ['Set up the sign-in screen', `Press <b>Get started</b>: app name “Footage Analyzer”, your email, audience
+      <b>External</b>. Then under <b>Audience</b> press <b>Publish app</b> (“In production”). Left in “Testing”, the
+      sign-in stops working after 7 days.`, ext(`${CONSOLE}/auth/overview`, 'Google Auth Platform')],
+    ['Make a Desktop app client', 'Under <b>Clients</b> press <b>Create client</b>, choose application type <b>Desktop app</b>, then <b>Create</b>.',
+      ext(`${CONSOLE}/auth/clients/create`, 'Create client')],
+    ['Download its JSON file', 'In the box that opens press <b>Download JSON</b> (or the download button next to the client in the list) and add it below.', ''],
+  ];
+  return `<div class="card setup">
+    <div class="card-head">
+      <span class="mark big" data-site="youtube">${glyph('youtube')}</span>
+      <div class="grow">
+        <h2>Set up YouTube access</h2>
+        <p class="muted">Once, about five minutes. You make your own Google sign-in for this app, so the uploads go
+          straight from this Mac to your channel; no other service is involved.</p>
+      </div>
+    </div>
+    <ol class="steps">
+      ${steps.map(([t, p, a], i) => `<li><span class="num">${i + 1}</span><div class="step-text"><b>${t}</b><p>${p}</p></div>${a}</li>`).join('')}
+    </ol>
+    <label id="client-drop" class="drop" tabindex="0">
+      ${svg(I.up, 'ic big')}
+      <b>Drop the client JSON file here</b>
+      <span class="muted">client_secret_….json · or <u>choose it</u></span>
+      <input id="client-file" type="file" accept=".json,application/json" hidden>
+    </label>
+    ${expectedField(yt)}
+    <p class="privacy">${icon('lock')}<span>The file holds your app’s client secret. It’s kept in this Mac’s Keychain,
+      never in the app’s database, its logs or this page.</span></p>
+  </div>`;
+}
+
+function expectedField(yt) {
+  return `<label class="field expected"><span>Your channel <span class="opt">so the app can check it connected the right one</span></span>
+    <input id="yt-expected" type="url" inputmode="url" spellcheck="false" autocomplete="off"
+      placeholder="https://www.youtube.com/@yourchannel" value="${esc(yt.expected ? `https://www.youtube.com/${yt.expected.startsWith('UC') ? `channel/${yt.expected}` : yt.expected}` : '')}">
+  </label>`;
+}
+
+function connectView(yt) {
+  const w = state.waiting;
+  return `<div class="card connect">
+    <span class="mark huge" data-site="youtube">${glyph('youtube')}</span>
+    <h2>Connect your YouTube channel</h2>
+    <p class="muted lead">Google opens in your browser. Sign in with the account that owns the channel and allow
+      both things it asks for. Then come back here.</p>
+    ${expectedField(yt)}
+    ${w ? `<div class="waiting"><span class="spin" aria-hidden="true"></span>
+        <div><b>Waiting for you to finish in the browser…</b>
+        <small class="muted">Didn’t open? <a href="${esc(w.url)}" data-ext-raw>Open Google’s sign-in page</a></small></div>
+        <button id="yt-stop" class="btn small" type="button">Cancel</button></div>`
+      : `<button id="yt-connect" class="btn primary big" type="button">${glyph('youtube')} Connect YouTube channel</button>`}
+    <ul class="tips">
+      <li>If the channel is a brand account, choose it in Google’s list of accounts and channels.</li>
+      <li>Google may say <i>“Google hasn’t verified this app”</i>. It’s your own app: choose <b>Advanced</b>, then
+        <b>Go to Footage Analyzer</b>.</li>
+      <li>Tick both boxes: manage your YouTube videos and view your YouTube account.</li>
+    </ul>
+    <p class="foot muted">Google Cloud project <b>${esc(yt.client.project_id || yt.client.client_hint)}</b> ·
+      <button id="yt-client-remove" class="link" type="button">use a different client file</button></p>
+  </div>`;
+}
+
+function connectedView() {
+  return `<div id="yt-banner"></div>
+    <div id="yt-channel" class="card channel"></div>
+    <div class="yt-grid">
+      <form id="yt-form" class="card upload" novalidate></form>
+      <div class="card queue">
+        <div class="card-title"><h3>Uploads</h3><span id="yt-up-sub" class="muted"></span></div>
+        <div id="yt-uploads" class="ups"></div>
+      </div>
+    </div>
+    <div class="card videos">
+      <div class="card-title"><h3>Recent videos</h3>
+        <button id="yt-videos-refresh" class="icon-btn" type="button" title="Refresh" aria-label="Refresh recent videos">${icon('refresh')}</button></div>
+      <div id="yt-videos" class="vgrid"></div>
+    </div>`;
+}
+
+function renderChannel() {
+  const a = state.account;
+  const el = $('#yt-channel');
+  if (!el) return;
+  const match = a.matches === true ? `<span class="chip ok">${icon('check')} Your channel</span>`
+    : a.matches === false ? `<span class="chip warn" title="Expected ${esc(state.data.platforms[0].expected)}">${icon('warn')} Not ${esc(state.data.platforms[0].expected)}</span>` : '';
+  el.innerHTML = `
+    ${a.thumbnail ? `<img class="avatar" src="${esc(a.thumbnail)}" alt="" referrerpolicy="no-referrer">` : `<span class="avatar mark" data-site="youtube">${glyph('youtube')}</span>`}
+    <div class="who">
+      <h2>${esc(a.title || 'YouTube channel')} ${match}</h2>
+      <p class="muted">${a.handle ? esc(a.handle) : esc(a.account_id)}</p>
+    </div>
+    <dl class="stats">
+      <div><dt>Subscribers</dt><dd>${count(a.followers)}</dd></div>
+      <div><dt>Videos</dt><dd>${count(a.video_count)}</dd></div>
+    </dl>
+    <div class="acts">
+      ${ext(a.url, 'Channel')}
+      ${ext('https://studio.youtube.com/', 'Studio')}
+      <button id="yt-disconnect" class="icon-btn" type="button" title="Disconnect" aria-label="Disconnect">${icon('unplug')}</button>
+    </div>`;
+  const banner = $('#yt-banner');
+  banner.innerHTML = a.status !== 'connected'
+    ? `<div class="banner warn">${icon('warn')}<span>${esc(a.status_note || 'The sign-in stopped working.')}</span>
+        <button id="yt-reconnect" class="btn small primary" type="button">Connect again</button></div>`
+    : a.matches === false
+      ? `<div class="banner warn">${icon('warn')}<span>This is <b>${esc(a.handle || a.title)}</b>, not
+          <b>${esc(state.data.platforms[0].expected)}</b>. Disconnect, then connect again and choose that channel in Google’s list.</span></div>`
+      : '';
+}
+
+/* ---------- upload form ---------- */
+const CATEGORIES = [['22', 'People & Blogs'], ['27', 'Education'], ['24', 'Entertainment'], ['29', 'Nonprofits & Activism'],
+  ['26', 'Howto & Style'], ['25', 'News & Politics'], ['1', 'Film & Animation'], ['10', 'Music'], ['19', 'Travel & Events']];
+
+function renderForm() {
+  const f = state.form;
+  const el = $('#yt-form');
+  if (!el) return;
+  const reels = state.reels.slice(0, 6);
+  el.innerHTML = `
+    <div class="card-title"><h3>New upload</h3></div>
+    ${f.file ? `<div class="chosen">
+        <video src="${API}/preview?path=${encodeURIComponent(f.file.path)}" preload="metadata" muted playsinline controls></video>
+        <div class="chosen-text">
+          <b title="${esc(f.file.path)}">${esc(f.file.name)}</b>
+          <small class="muted">${[f.file.reel_export_id ? 'From Reel Generator' : '', bytes(f.file.size), f.file.duration ? secs(f.file.duration) : ''].filter(Boolean).join(' · ')}</small>
+          <button id="f-change" class="btn small" type="button">Change video</button>
+        </div>
+      </div>`
+      : `<div class="choose">
+        <p class="lbl">Video</p>
+        ${reels.length ? `<div class="reels">${reels.map((r) => `<button type="button" class="reel" data-reel="${r.id}">
+            ${icon('reel')}<span><b>${esc(r.project_name || r.file_name)}</b>
+            <small class="muted">${[secs(r.duration), bytes(r.size_bytes), ago(r.created_at)].filter(Boolean).join(' · ')}</small></span></button>`).join('')}</div>`
+          : '<p class="muted small-note">Reels you export in the Reel Generator show up here.</p>'}
+        <button id="f-pick" class="btn" type="button">${icon('folder')} Choose a file…</button>
+      </div>`}
+    <label class="field"><span>Title <span class="count" id="c-title"></span></span>
+      <input id="f-title" type="text" maxlength="100" value="${esc(f.title)}" placeholder="What the video is about" required></label>
+    <label class="field"><span>Description <span class="count" id="c-desc"></span></span>
+      <textarea id="f-desc" rows="4" placeholder="Say more about the video. Hashtags go here too.">${esc(f.description)}</textarea></label>
+    <label class="field"><span>Tags <span class="opt">comma between tags</span> <span class="count" id="c-tags"></span></span>
+      <input id="f-tags" type="text" value="${esc(f.tags)}" placeholder="islam, dua, reminder" autocomplete="off"></label>
+    <div class="row2">
+      <fieldset class="field"><legend>Visibility</legend>
+        <div class="seg" role="radiogroup">
+          ${['private', 'unlisted', 'public'].map((p) => `<label><input type="radio" name="privacy" value="${p}" ${f.privacy === p ? 'checked' : ''}><span>${p[0].toUpperCase() + p.slice(1)}</span></label>`).join('')}
+        </div>
+      </fieldset>
+      <label class="field"><span>Category</span>
+        <select id="f-cat">${CATEGORIES.map(([id, n]) => `<option value="${id}" ${f.category_id === id ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+    </div>
+    <p class="note">${icon('lock')}<span>Until Google audits your API project, YouTube keeps videos uploaded through it
+      <b>private</b>, whatever you choose here. ${ext('https://support.google.com/youtube/contact/yt_api_form', 'Request the audit', 'link')}</span></p>
+    <fieldset class="field"><legend>Made for kids? <span class="opt">YouTube requires an answer</span></legend>
+      <div class="seg" role="radiogroup">
+        <label><input type="radio" name="kids" value="0" ${f.made_for_kids === false ? 'checked' : ''}><span>No, it’s not made for kids</span></label>
+        <label><input type="radio" name="kids" value="1" ${f.made_for_kids === true ? 'checked' : ''}><span>Yes, it’s made for kids</span></label>
+      </div>
+    </fieldset>
+    <p id="f-msg" class="msg" role="alert" hidden></p>
+    <div class="form-foot">
+      <button id="f-clear" class="btn ghost" type="button">Clear</button>
+      <button id="f-go" class="btn primary" type="submit">${icon('up')} Upload to YouTube</button>
+    </div>`;
+  counts();
+}
+
+function counts() {
+  const t = $('#f-title'); const d = $('#f-desc'); const g = $('#f-tags');
+  if (!t) return;
+  const tl = t.value.length;
+  const dl = new TextEncoder().encode(d.value).length;
+  const tags = splitTags(g.value);
+  const gl = tags.reduce((s, x) => s + x.length + (x.includes(' ') ? 2 : 0), 0) + Math.max(0, tags.length - 1);
+  const set = (id, n, max) => { const el = $(id); el.textContent = `${n}/${max}`; el.classList.toggle('over', n > max); };
+  set('#c-title', tl, 100);
+  set('#c-desc', dl, 5000);
+  set('#c-tags', gl, 500);
+}
+const splitTags = (s) => s.split(',').map((x) => x.trim().replace(/^#/, '')).filter(Boolean);
+
+function readForm() {
+  const f = state.form;
+  f.title = $('#f-title')?.value ?? f.title;
+  f.description = $('#f-desc')?.value ?? f.description;
+  f.tags = $('#f-tags')?.value ?? f.tags;
+  f.privacy = $('input[name=privacy]:checked')?.value || 'private';
+  const kids = $('input[name=kids]:checked')?.value;
+  f.made_for_kids = kids == null ? null : kids === '1';
+  f.category_id = $('#f-cat')?.value || '22';
+}
+
+function formMsg(text) {
+  const m = $('#f-msg');
+  m.textContent = text || '';
+  m.hidden = !text;
+}
+
+function chooseReel(id) {
+  const r = state.reels.find((x) => String(x.id) === String(id));
+  if (!r) return;
+  readForm();
+  const f = state.form;
+  f.file = { path: r.file_path, name: r.file_name, size: r.size_bytes, duration: r.duration, reel_export_id: r.id };
+  if (!f.title.trim()) f.title = (r.project_name || r.file_name.replace(/\.[^.]+$/, '')).slice(0, 100);
+  if (!f.description.trim() && r.text) f.description = r.text.slice(0, 4500);
+  renderForm();
+}
+
+async function submitUpload(e) {
+  e.preventDefault();
+  readForm();
+  const f = state.form;
+  if (!f.file) return formMsg('Choose a video first.');
+  if (!f.title.trim()) { $('#f-title').focus(); return formMsg('Give the video a title.'); }
+  if (f.made_for_kids === null) return formMsg('Say whether the video is made for kids: YouTube requires an answer.');
+  formMsg('');
+  const btn = $('#f-go');
+  btn.disabled = true;
+  try {
+    await send(`/youtube/accounts/${state.account.id}/uploads`, 'POST', {
+      file_path: f.file.path, title: f.title, description: f.description, tags: splitTags(f.tags),
+      privacy: f.privacy, category_id: f.category_id, made_for_kids: f.made_for_kids, reel_export_id: f.file.reel_export_id || null,
+    });
+    localStorage.setItem('pfKids', f.made_for_kids ? '1' : '0');
+    localStorage.setItem('pfCategory', f.category_id);
+    state.form = blankForm();
+    renderForm();
+    toast('Added to uploads');
+    tick(); // poll quickly while it uploads
+  } catch (err) {
+    formMsg(err.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* ---------- uploads ---------- */
+const STATUS = {
+  queued: ['Waiting', ''], uploading: ['Uploading', 'info'], done: ['Uploaded', 'ok'], failed: ['Failed', 'bad'], canceled: ['Canceled', ''],
+};
+
+function renderUploads() {
+  const el = $('#yt-uploads');
+  if (!el) return;
+  const items = state.uploads;
+  $('#yt-up-sub').textContent = items.length ? `${items.length}` : '';
+  if (!items.length) {
+    el.innerHTML = `<div class="empty">${icon('up')}<p class="muted">Nothing uploaded from here yet. Choose a reel and
+      press <b>Upload to YouTube</b>; it carries on even if you leave this page.</p></div>`;
+    return;
+  }
+  el.innerHTML = items.map((u) => {
+    const [label, tone] = STATUS[u.status] || [u.status, ''];
+    const pct = u.file_size ? Math.min(100, Math.round((u.bytes_sent / u.file_size) * 100)) : 0;
+    const busy = u.status === 'uploading' || u.status === 'queued';
+    return `<article class="up ${u.status}" data-id="${u.id}">
+      <div class="up-top">
+        <b class="up-title" title="${esc(u.file_path)}">${esc(u.title)}</b>
+        <span class="badge ${tone}">${u.status === 'uploading' ? '<i class="dot"></i>' : ''}${label}</span>
+      </div>
+      <small class="muted">${esc(u.file_name)} · ${bytes(u.file_size)} · ${u.privacy} · ${ago(u.finished_at || u.created_at)}</small>
+      ${busy ? `<div class="bar"><span style="width:${pct}%"></span></div>
+        <small class="muted tnum">${u.status === 'queued' ? (u.bytes_sent ? `Paused at ${pct}%` : 'Starts after the one before it') : `${pct}% · ${bytes(u.bytes_sent)} of ${bytes(u.file_size)}`}</small>` : ''}
+      ${u.error ? `<p class="up-err">${esc(u.error)}</p>` : ''}
+      <div class="up-acts">
+        ${u.url ? ext(u.url, 'Watch') : ''}
+        ${u.studio_url ? ext(u.studio_url, 'Edit in Studio') : ''}
+        ${busy ? '<button class="btn small" data-act="cancel" type="button">Cancel</button>' : ''}
+        ${['failed', 'canceled'].includes(u.status) ? '<button class="btn small" data-act="retry" type="button">Try again</button>' : ''}
+        ${busy ? '' : `<button class="icon-btn" data-act="remove" type="button" title="Remove from this list" aria-label="Remove ${esc(u.title)} from this list">${icon('x')}</button>`}
+      </div>
+    </article>`;
+  }).join('');
+}
+
+async function uploadAction(btn) {
+  const id = btn.closest('[data-id]').dataset.id;
+  const act = btn.dataset.act;
+  try {
+    if (act === 'cancel') {
+      if (!(await ask('Cancel this upload?', 'What was sent so far is dropped. You can start it again later.', 'Cancel upload'))) return;
+      await send(`/uploads/${id}/cancel`, 'POST');
+    } else if (act === 'retry') {
+      await send(`/uploads/${id}/retry`, 'POST');
+      tick();
+      return;
+    } else if (act === 'remove') {
+      await api(`/uploads/${id}`, { method: 'DELETE' });
+    }
+    await loadUploads();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/* ---------- recent videos ---------- */
+function renderVideos() {
+  const el = $('#yt-videos');
+  if (!el) return;
+  if (state.videosError) { el.innerHTML = `<p class="muted pad">${esc(state.videosError)}</p>`; return; }
+  if (state.videos === null) { el.innerHTML = Array.from({ length: 3 }, () => '<div class="v skel"><div class="thumb"></div><p></p></div>').join(''); return; }
+  if (!state.videos.length) { el.innerHTML = '<p class="muted pad">No videos on this channel yet.</p>'; return; }
+  el.innerHTML = state.videos.map((v) => `<a class="v" href="${esc(v.url)}" data-ext title="${esc(v.title)}">
+      <div class="thumb">${v.thumbnail ? `<img src="${esc(v.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
+        ${v.privacy && v.privacy !== 'public' ? `<span class="pv">${icon('lock')}${esc(v.privacy)}</span>` : ''}</div>
+      <b>${esc(v.title)}</b>
+      <small class="muted">${icon('eye')}${count(v.views)} · ${ago(v.published_at)}</small>
+    </a>`).join('');
+}
+
+/* ---------- loading ---------- */
+async function load() {
+  try {
+    state.data = await api('');
+  } catch (err) {
+    $('#panel').innerHTML = `<div class="card"><p class="msg">${esc(err.message)}</p></div>`;
+    return;
+  }
+  const yt = state.data.platforms.find((p) => p.id === 'youtube');
+  const before = state.account?.id;
+  state.account = yt.accounts[0] || null;
+  if (state.account && state.waiting) {
+    state.waiting = null;
+    toast(`Connected ${state.account.handle || state.account.title}`);
+  }
+  renderTabs();
+  renderPanel();
+  if (state.account && state.account.id !== before) {
+    loadVideos();
+    loadUploads();
+    loadReels();
+  }
+}
+
+async function loadVideos() {
+  if (!state.account || state.account.status !== 'connected') return;
+  state.videos = null;
+  state.videosError = '';
+  renderVideos();
+  try {
+    state.videos = (await api(`/youtube/accounts/${state.account.id}/videos`)).items;
+  } catch (err) {
+    state.videosError = err.message;
+  }
+  renderVideos();
+}
+
+async function loadUploads() {
+  if (!state.account) return;
+  try {
+    const d = await api(`/uploads?account_id=${state.account.id}`);
+    const was = new Map(state.uploads.map((u) => [u.id, u.status]));
+    state.uploads = d.items;
+    state.uploading = d.uploading;
+    for (const u of d.items) {
+      if (was.get(u.id) && was.get(u.id) !== u.status) {
+        if (u.status === 'done') { toast(`Uploaded “${u.title}”`); loadVideos(); }
+        if (u.status === 'failed') toast(`Upload failed: ${u.error}`, true);
+      }
+    }
+    renderUploads();
+  } catch { /* next poll */ }
+}
+
+async function loadReels() {
+  try {
+    state.reels = (await api('/reels')).items;
+  } catch { state.reels = []; }
+  const want = new URLSearchParams(location.search).get('file');
+  if (want && !state.form.file) {
+    const r = state.reels.find((x) => x.file_path === want);
+    if (r) chooseReel(r.id);
+    else state.form.file = { path: want, name: base(want) };
+    history.replaceState(null, '', location.pathname);
+  }
+  if (!state.form.file || $('#yt-form .choose')) { readForm(); renderForm(); }
+}
+
+/* Poll: quickly while waiting for a sign-in or uploading, slowly otherwise. */
+async function tick() {
+  let wait = 10000;
+  try {
+    if (state.waiting) {
+      await load();
+      wait = state.waiting && Date.now() - state.waiting.since < 15 * 60 * 1000 ? 2000 : 10000;
+      if (state.waiting && wait === 10000) { state.waiting = null; renderPanel(); }
+    } else if (state.account) {
+      await loadUploads();
+      if (state.uploads.some((u) => u.status === 'uploading' || u.status === 'queued')) wait = 1500;
+    }
+  } finally {
+    clearTimeout(tick.timer);
+    tick.timer = setTimeout(tick, document.hidden ? Math.max(wait, 10000) : wait);
+  }
+}
+
+/* ---------- file picker ---------- */
+const picker = { path: '', parent: '' };
+async function browse(path) {
+  try {
+    const d = await api(`/files?path=${encodeURIComponent(path)}`);
+    picker.path = d.path;
+    picker.parent = d.parent;
+    $('#pk-path').value = d.path;
+    $('#pk-up').disabled = !d.path;
+    const rows = [
+      ...d.dirs.map((x) => `<button type="button" class="pk-item" data-dir="${esc(x.path)}"><span class="pk-ic" aria-hidden="true">${x.kind === 'drive' ? '⛁' : x.kind === 'home' ? '⌂' : '▸'}</span>${esc(x.name)}</button>`),
+      ...d.files.map((x) => `<button type="button" class="pk-item file" data-file="${esc(x.path)}" data-size="${x.size}">${icon('file')}<span class="grow">${esc(x.name)}</span><small class="muted">${bytes(x.size)}</small></button>`),
+    ];
+    $('#pk-list').innerHTML = rows.join('') || '<p class="muted pk-empty">No folders or videos in here.</p>';
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function openPicker() {
+  readForm();
+  $('#picker').showModal();
+  browse(picker.path || (state.reels[0] ? state.reels[0].file_path.replace(/\/[^/]+$/, '') : ''));
+}
+
+/* ---------- set up and connect ---------- */
+async function addClient(file) {
+  if (!file) return;
+  if (file.size > 20000) { toast('That file is too big to be a Google client file.', true); return; }
+  try {
+    await send('/youtube/client', 'POST', { text: await file.text() });
+    toast('Client added. Now connect your channel.');
+    await load();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function saveExpected(input) {
+  try {
+    const d = await send('/youtube/expected', 'PUT', { address: input.value });
+    state.data.platforms[0].expected = d.expected;
+    input.classList.remove('bad');
+    if (state.account) renderChannel();
+  } catch (err) {
+    input.classList.add('bad');
+    toast(err.message, true);
+  }
+}
+
+async function connect() {
+  try {
+    const d = await send('/youtube/connect', 'POST');
+    state.waiting = { url: d.url, since: Date.now() };
+    if (!d.opened) window.open(d.url, '_blank', 'noopener');
+    renderPanel();
+    tick();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function disconnect() {
+  const a = state.account;
+  if (!(await ask(`Disconnect ${a.handle || a.title}?`, 'Google is told to end this app’s access and the sign-in is removed from this Mac. Videos on YouTube and the upload list stay.', 'Disconnect'))) return;
+  try {
+    await send(`/youtube/accounts/${a.id}/disconnect`, 'POST');
+    state.account = null;
+    state.videos = null;
+    state.uploads = [];
+    state.drawn = '';
+    toast('Disconnected');
+    await load();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/* ---------- events ---------- */
+function bind() {
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-ext], a[data-ext-raw]');
+    if (a) { e.preventDefault(); openExternal(a.href); return; }
+    const t = e.target.closest('button');
+    if (!t) return;
+    if (t.closest('#platforms')) { state.tab = t.dataset.site; renderTabs(); return; }
+    if (t.dataset.act) { uploadAction(t); return; }
+    if (t.dataset.reel) { chooseReel(t.dataset.reel); return; }
+    if (t.dataset.dir !== undefined) { browse(t.dataset.dir); return; }
+    if (t.dataset.file) {
+      state.form.file = { path: t.dataset.file, name: base(t.dataset.file), size: Number(t.dataset.size) };
+      if (!state.form.title.trim()) state.form.title = base(t.dataset.file).replace(/\.[^.]+$/, '').slice(0, 100);
+      $('#picker').close();
+      renderForm();
+      return;
+    }
+    switch (t.id) {
+      case 'yt-connect': case 'yt-reconnect': connect(); break;
+      case 'yt-stop': state.waiting = null; renderPanel(); break;
+      case 'yt-disconnect': disconnect(); break;
+      case 'yt-videos-refresh': loadVideos(); api(`/youtube/accounts/${state.account.id}?refresh=1`).then((a) => { state.account = a; renderChannel(); }).catch(() => {}); break;
+      case 'yt-client-remove':
+        ask('Use a different client file?', 'The saved Google client is removed from the Keychain. You then add a new JSON file.', 'Remove')
+          .then((ok) => ok && api('/youtube/client', { method: 'DELETE' }).then(load));
+        break;
+      case 'f-pick': case 'f-change': openPicker(); break;
+      case 'f-clear': state.form = blankForm(); renderForm(); break;
+      case 'pk-up': browse(picker.parent || ''); break;
+      case 'pk-places': browse(''); break;
+      case 'pk-cancel': $('#picker').close(); break;
+      default: break;
+    }
+  });
+  document.addEventListener('submit', (e) => { if (e.target.id === 'yt-form') submitUpload(e); });
+  document.addEventListener('input', (e) => { if (e.target.closest('#yt-form')) counts(); });
+  document.addEventListener('change', (e) => {
+    if (e.target.id === 'client-file') addClient(e.target.files[0]);
+    if (e.target.id === 'yt-expected') saveExpected(e.target);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.target.id === 'client-drop' && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); $('#client-file').click(); }
+    if (e.target.id === 'pk-path' && e.key === 'Enter') { e.preventDefault(); browse(e.target.value.trim()); }
+  });
+  // drop the client file on the drop box (or anywhere while setting up)
+  document.addEventListener('dragover', (e) => {
+    if (!$('#client-drop')) return;
+    e.preventDefault();
+    $('#client-drop').classList.add('over');
+  });
+  document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) $('#client-drop')?.classList.remove('over'); });
+  document.addEventListener('drop', (e) => {
+    if (!$('#client-drop')) return;
+    e.preventDefault();
+    $('#client-drop').classList.remove('over');
+    addClient(e.dataTransfer.files[0]);
+  });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+}
+
+bind();
+load().then(tick);

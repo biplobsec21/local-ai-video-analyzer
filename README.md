@@ -339,6 +339,7 @@ home page are both built from one list.
 | `/footage-analyzer` | Footage Analyzer |
 | `/download` | Download Any Content: Facebook and Instagram reels, TikTok and YouTube videos and Pinterest pins into folders you choose |
 | `/reel-generator` | Reel Generator: a narration plus footage from your analyzed library, with animated subtitles, exported as an MP4 |
+| `/platforms` | Platforms: connect your YouTube channel (Facebook, TikTok and Instagram coming) and upload videos and reels to it |
 
 ```
 app/static/
@@ -580,6 +581,41 @@ the old database is first copied to `data/reels.db.bak-v1`, and exports made bef
 there are recorded (marked `backfilled`, with the reel's content at upgrade time). If the upgrade fails, the
 database is left as it was and the Reel Generator page says why. To go back, quit the app, replace `reels.db` with
 `reels.db.bak-v1` and run the earlier version. The backup is never deleted by the app.
+
+### Platforms
+
+Connect your channels and upload to them from this Mac. YouTube works now; Facebook, TikTok and Instagram are listed
+as coming soon.
+
+**Setting up YouTube (once).** The app uses the official YouTube Data API v3 through a Google sign-in that *you*
+own, so uploads go straight from this Mac to your channel. The Platforms page walks you through it with links:
+
+1. Create a Google Cloud project (free, no billing).
+2. Turn on **YouTube Data API v3** in it.
+3. Set up the sign-in screen (Google Auth Platform): audience **External**, then **Publish app** so it is
+   "In production". Left in "Testing", Google ends the sign-in after 7 days.
+4. Create an OAuth client of type **Desktop app** and download its JSON file.
+5. Drop the JSON file on the Platforms page, enter your channel's address, and press **Connect YouTube channel**.
+   Google opens in your browser; sign in with the account that owns the channel (pick the brand account if it is
+   one). Google may say it hasn't verified the app: it is your own app, so choose *Advanced → Go to …*.
+
+**What to know.**
+
+- Until Google audits your API project, YouTube keeps videos uploaded through it **private**. You can ask for the
+  audit with [Google's form](https://support.google.com/youtube/contact/yt_api_form).
+- The default quota allows about 100 uploads a day; it resets at midnight Pacific time.
+- The client secret and the sign-in (refresh token) are kept in the macOS **Keychain** (service
+  "Footage Analyzer platforms"). They are never written to a database, a log or the page, and Google's one-time
+  sign-in code is left out of the server log.
+- Uploads are resumable: a lost connection or quitting the app carries on from what YouTube already has.
+- **Disconnect** tells Google to end the app's access and removes the sign-in from the Keychain; the upload list stays.
+
+The Reel Generator's reel list has an **Upload** button that opens Platforms with the exported file chosen
+(`/platforms?file=<path>`).
+
+`data/platforms.db` holds `accounts` (connected channels: id, @handle, title, subscribers, status), `uploads` (every
+file sent: title, description, tags, privacy, progress, the YouTube video id, and `reel_export_id` linking to
+`reels.db` exports) and `settings` (the channel address you expect).
 
 ---
 

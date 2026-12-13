@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Platforms</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232f7d5b'/><g stroke='white' stroke-width='2.2' fill='none'><circle cx='10' cy='16' r='3'/><circle cx='22' cy='9' r='3'/><circle cx='22' cy='23' r='3'/><path d='M12.7 14.6l6.6-4M12.7 17.4l6.6 4'/></g></svg>">
+  <script src="/static/shared/boot.js"></script>
+  <link rel="stylesheet" href="/static/shared/theme.css">
+  <link rel="stylesheet" href="/static/shared/shell.css">
+  <link rel="stylesheet" href="/static/tools/platforms/platforms.css">
+</head>
+<body class="with-rail" data-tool="platforms">
+  <nav id="rail" class="rail" aria-label="Tools"></nav>
+
+  <main class="page pf">
+    <header class="page-head">
+      <span class="tile"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.8l7.6-3.6M8.2 13.2l7.6 3.6"/></svg></span>
+      <div>
+        <h1>Platforms</h1>
+        <p>Connect your channels and pages, then upload your reels to them from here.</p>
+      </div>
+    </header>
+
+    <!-- One card per platform; the chosen one opens below -->
+    <nav id="platforms" class="pf-tabs" aria-label="Platforms"></nav>
+
+    <section id="panel" class="pf-panel" aria-live="polite"></section>
+  </main>
+
+  <!-- File picker: folders and video files -->
+  <dialog id="picker" class="picker" aria-labelledby="picker-title">
+    <div class="picker-head">
+      <h2 id="picker-title">Choose a video</h2>
+      <div class="picker-path">
+        <button id="pk-up" class="btn small" type="button" title="Up one folder">↑ Up</button>
+        <button id="pk-places" class="btn small" type="button">Places</button>
+        <input id="pk-path" type="text" spellcheck="false" aria-label="Folder path (type or paste, then press Return)" placeholder="Type or paste a folder path">
+      </div>
+    </div>
+    <div id="pk-list" class="pk-list"></div>
+    <div class="picker-foot">
+      <button id="pk-cancel" class="btn" type="button">Cancel</button>
+    </div>
+  </dialog>
+
+  <!-- Question box -->
+  <dialog id="ask" class="ask">
+    <h2 id="ask-title"></h2>
+    <p id="ask-text" class="muted"></p>
+    <div class="actions">
+      <button id="ask-no" class="btn" type="button">Cancel</button>
+      <button id="ask-yes" class="btn danger-solid" type="button"></button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/static/tools/platforms/platforms.js"></script>
+  <script type="module" src="/static/shared/shell.js"></script>
+</body>
+</html>

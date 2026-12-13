@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import analyzer, config, db, downloader, from_downloads, heat, media, reelgen, transcribe
+from . import analyzer, config, db, downloader, from_downloads, heat, media, platforms, reelgen, transcribe
 from .exporter import ExportBusy, Exporter, ExportError
 from .folders import places as folder_places
 from .importer import Importer, ImportBusy
@@ -40,12 +40,14 @@ async def lifespan(_app: FastAPI):
     worker.start()
     downloader.start()
     reelgen.start()
+    platforms.start()
     watcher = threading.Thread(target=_watch_gone_files, name="gone-files", daemon=True)
     watcher.start()
     yield
     _stop_watch.set()
     downloader.stop()
     reelgen.stop()
+    platforms.stop()
     worker.stop()
 
 
@@ -54,6 +56,7 @@ STATIC_DIR = config.APP_DIR / "static"
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 app.include_router(downloader.router)  # Download Any Content: /api/download/...
 app.include_router(reelgen.router)  # Reel Generator: /api/reel-generator/...
+app.include_router(platforms.router)  # Platforms: /api/platforms/...
 
 FRAME_NAME = re.compile(r"^frame_\d+\.jpg$")
 

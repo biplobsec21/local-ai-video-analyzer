@@ -148,6 +148,7 @@ function card(p) {
     <div class="proj-actions">
       ${p.stage === 'failed' ? '<button class="btn small" data-act="retry">Try again</button>' : ''}
       ${p.last_export_path ? '<button class="btn small" data-act="reveal">Show in Finder</button>' : ''}
+      ${p.last_export_path ? `<a class="btn small" href="/platforms?file=${encodeURIComponent(p.last_export_path)}" title="Upload the exported reel to YouTube">Upload</a>` : ''}
       ${['ready', 'exported'].includes(p.stage) ? '<button class="btn small" data-act="export">Export</button>' : ''}
       ${canOpen ? `<a class="btn small ${['ready', 'exported'].includes(p.stage) ? 'primary' : ''}" href="#/p/${p.id}">Open</a>` : ''}
       <button class="icon-btn" data-act="rename" aria-label="Rename ${esc(p.name)}" title="Rename">

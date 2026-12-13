@@ -33,6 +33,12 @@ export const TOOLS = [
     description: 'Turn a narration into a reel: transcribe it, match footage from your analyzed library, add animated subtitles and export.',
     icon: 'reel',
   },
+  {
+    id: 'platforms',
+    name: 'Platforms',
+    description: 'Connect your YouTube, Facebook, TikTok and Instagram accounts and upload your reels to them.',
+    icon: 'share',
+  },
 ];
 
 export const toolPath = (tool) => `/${tool.id}`;

@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from .. import analyzer, config, db, folders, media, transcribe
-from . import effects, matcher, store, subtitles, timeline
+from . import effects, fonts, matcher, store, subtitles, timeline
 from . import seo as reel_seo
 from . import transcript as tx
 from .worker import ReelWorker
@@ -844,6 +844,12 @@ def thumbnail_remove(project_id: int):
         f.unlink(missing_ok=True)
     store.thumbnail_delete(project_id)
     return _thumb_out(p)
+
+
+@router.get("/fonts")
+def fonts_list():
+    """The font families on this Mac, for the thumbnail editor: yours and the styled ones first."""
+    return {"fonts": fonts.catalog()}
 
 
 @router.post("/projects/{project_id}/thumbnail/text")

@@ -664,7 +664,7 @@ it.
 [docs/seo-audit.md](docs/seo-audit.md) found:
 
 ```bash
-uv run python -m unittest discover -s tests    # 47 tests, under a second, no model and no network
+uv run python -m unittest discover -s tests    # 53 tests, under a second, no model and no network
 ```
 
 ```bash
@@ -708,10 +708,16 @@ before it) and is deleted with the reel.
   language, no hype words) from what is said; the SEO title is offered too. Size, place (top, middle, bottom),
   font, colour (six quick colours or any colour), style (outline, shadow or box, and italic) and a shade behind
   the text so it reads on any picture. Arabic text is written right to left.
-- **Fonts:** the Mac's own typefaces: Clean, Impact, Avenir, Tall (condensed), Futura, Rounded, Slab, Serif,
-  Elegant (Didot), Typewriter, Marker, Chalk, Copperplate, and Arabic ones: Naskh (Geeza Pro), Thuluth, Kufi,
-  Mishafi, Farah, Baghdad, Damascus and Al Nile (listed first when the text is Arabic). A font that isn't on the
-  Mac isn't offered. Narrow calligraphy fonts are drawn larger so every font looks about the same size.
+- **Fonts:** every font on this Mac that can write the text. The picker shows your text in each font:
+  - **Styled** (shown first): the fonts you installed yourself (marked *yours*), then macOS's modern display faces
+    (Impact, Avenir Next, Futura, DIN Condensed…), elegant serifs (Didot, Bodoni 72, Baskerville…) and
+    handwritten and script faces (Marker Felt, SignPainter, Snell Roundhand…).
+  - **All**: every one, plain text fonts too (Arial, Times New Roman…). **Search fonts** finds one by name.
+  - For Arabic, Urdu, Bangla or Hindi text the fonts made for that script are offered (Diwan Thuluth, Mishafi,
+    Noto Nastaliq Urdu, Kohinoor Bangla…); with one word selected, the fonts for that word's script.
+  - A font installed while the app runs appears within ten minutes. Symbol fonts and fonts of other scripts are
+    left out, and so is a font the browser can't draw with. Fonts that draw small or large for their size are
+    scaled to look like the others. The list comes from fontconfig (`fc-list`, `app/reelgen/fonts.py`).
 - **Each word:** click a word on the picture (or its chip under **Words**) to give it its own font, colour, style,
   box colour and size; drag a word to move it anywhere (arrow keys nudge it, <kbd>⇧</kbd> for bigger steps). A
   word you changed has a dashed chip; **Reset word** or **Reset all words** puts it back. **All words** (or a click

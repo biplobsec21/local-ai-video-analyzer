@@ -13,33 +13,22 @@ const SHAPES = {
 const COLORS = ['#ffffff', '#ffd400', '#ff3b30', '#34c759', '#0a84ff', '#111111'];
 const BOX_COLORS = ['#000000', '#ffffff', '#ffd400', '#ff3b30', '#0a84ff', '#1f7a4d'];
 const STYLES = { outline: 'Outline', shadow: 'Shadow', box: 'Box' };
-/* Typefaces that come with macOS (the editor draws in the page, so the Mac's own fonts are used). A font that
-   isn't on this Mac is left out of the list. Arabic fonts are offered first when the text is Arabic. */
-const FONTS = {
-  system: { label: 'Clean', family: '-apple-system, "SF Pro Display", "Helvetica Neue"', weight: 800 },
-  impact: { label: 'Impact', family: 'Impact', weight: 400 },
-  avenir: { label: 'Avenir', family: '"Avenir Next"', weight: 800 },
-  tall: { label: 'Tall', family: '"Avenir Next Condensed"', weight: 800 },
-  futura: { label: 'Futura', family: 'Futura', weight: 700 },
-  rounded: { label: 'Rounded', family: '"Arial Rounded MT Bold"', weight: 400 },
-  slab: { label: 'Slab', family: 'Rockwell', weight: 700 },
-  serif: { label: 'Serif', family: 'Georgia', weight: 700 },
-  elegant: { label: 'Elegant', family: 'Didot', weight: 700 },
-  typewriter: { label: 'Typewriter', family: '"American Typewriter"', weight: 700 },
-  marker: { label: 'Marker', family: '"Marker Felt"', weight: 700 },
-  chalk: { label: 'Chalk', family: 'Chalkduster', weight: 400 },
-  copperplate: { label: 'Copperplate', family: 'Copperplate', weight: 700, boost: 1.25 },
-  naskh: { label: 'نسخ', name: 'Naskh (Geeza Pro)', family: '"Geeza Pro"', weight: 700, arabic: true },
-  thuluth: { label: 'ثلث', name: 'Thuluth calligraphy (Diwan Thuluth)', family: '"Diwan Thuluth"', weight: 400, arabic: true, boost: 1.5 },
-  kufi: { label: 'كوفي', name: 'Kufi (Diwan Kufi)', family: '"Diwan Kufi"', weight: 400, arabic: true, boost: 0.85 },
-  mishafi: { label: 'مصحفي', name: 'Mushaf style (Mishafi)', family: 'Mishafi', weight: 400, arabic: true, boost: 1.5 },
-  farah: { label: 'فرح', name: 'Farah', family: 'Farah', weight: 400, arabic: true },
-  baghdad: { label: 'بغداد', name: 'Baghdad', family: 'Baghdad', weight: 400, arabic: true },
-  damascus: { label: 'دمشق', name: 'Damascus', family: 'Damascus', weight: 700, arabic: true },
-  nile: { label: 'النيل', name: 'Al Nile', family: '"Al Nile"', weight: 700, arabic: true },
-};
+/* Fonts: every font family on this Mac (GET /fonts lists them: yours and the styled ones first). The editor draws
+   in the page, so a font is used by its family name; one the browser can't use is left out of the picker.
+   A text's font is 'system' (the clean default), a family name, or one of the short names thumbnails were saved
+   with before the full list (OLD_NAMES). */
+const SYSTEM_STACK = '-apple-system, "SF Pro Display", "Helvetica Neue"';
+const OLD_NAMES = { impact: 'Impact', avenir: 'Avenir Next', tall: 'Avenir Next Condensed', futura: 'Futura',
+  rounded: 'Arial Rounded MT Bold', slab: 'Rockwell', serif: 'Georgia', elegant: 'Didot', typewriter: 'American Typewriter',
+  marker: 'Marker Felt', chalk: 'Chalkduster', copperplate: 'Copperplate', naskh: 'Geeza Pro', thuluth: 'Diwan Thuluth',
+  kufi: 'Diwan Kufi', mishafi: 'Mishafi', farah: 'Farah', baghdad: 'Baghdad', damascus: 'Damascus', nile: 'Al Nile' };
+// Some typefaces draw small or large for their size and are scaled to look like the others: these by hand (narrow
+// Arabic calligraphy), Latin ones by the height of their capitals (boostOf).
+const BOOST = { 'Diwan Thuluth': 1.5, Mishafi: 1.5, 'Mishafi Gold': 1.5, 'Diwan Kufi': 0.85 };
+const GROUPS = { yours: 'Yours', modern: 'Modern', elegant: 'Elegant', hand: 'Handwritten and script', plain: 'More' };
+const SAMPLES = { latin: 'mmmmmmmmmmlliWWQ', arabic: 'بسم الله الرحمن الرحيم', urdu: 'بسم الله الرحمن الرحيم', bangla: 'আমার সোনার বাংলা', hindi: 'नमस्ते दुनिया' };
+const SHOW = { latin: 'Aa Bb Cc', arabic: 'أبجد هوز', bangla: 'অ আ ক খ', hindi: 'अ आ क ख' };
 const LATIN_FALLBACK = '"Geeza Pro", "Noto Naskh Arabic", Arial, sans-serif';
-// boost: some typefaces draw small (narrow calligraphy, small capitals) and are made bigger to look the same size
 const ARABIC_FALLBACK = '-apple-system, "Helvetica Neue", Arial, sans-serif';
 const RTL = /[֐-ࣿיִ-﷿ﹰ-ﻼ]/;
 const MAX_BYTES = 1.9 * 1024 * 1024;
@@ -85,28 +74,128 @@ function blankSpec(info) {
 
 /* ---------- fonts and words ---------- */
 
+let fontList = null; // the Mac's fonts, asked once per page
+const fontMap = new Map();
+const usableCache = new Map();
+const boostCache = new Map();
+let probe = null;
+const probeCtx = () => (probe ||= document.createElement('canvas').getContext('2d'));
+const quoted = (name) => `"${String(name).replace(/["\\]/g, '')}"`;
+
+function loadFonts() {
+  if (fontList) return;
+  fontList = [];
+  api('/fonts').then((r) => {
+    fontList = r.fonts || [];
+    for (const f of fontList) fontMap.set(f.name, f);
+    if (dlg?.open && st?.spec) render(); // weights and the picker are known now
+  }).catch(() => {});
+}
+
+/* Can the browser draw with this font? Text set in it is then a different width than in the fallback alone. */
+function usable(f) {
+  if (usableCache.has(f.name)) return usableCache.get(f.name);
+  const c = probeCtx();
+  const sample = SAMPLES[f.scripts.includes('latin') ? 'latin' : f.scripts[0]] || SAMPLES.latin;
+  const ok = ['monospace', 'serif'].some((fb) => {
+    c.font = `40px ${fb}`;
+    const plain = c.measureText(sample).width;
+    c.font = `40px ${quoted(f.name)}, ${fb}`;
+    return Math.abs(c.measureText(sample).width - plain) > 0.5;
+  });
+  usableCache.set(f.name, ok);
+  return ok;
+}
+
+/* How much bigger a font is drawn to look the size of the others: capitals as tall as the clean default's
+   (Copperplate's are small, a script face's lower still), within 0.85-1.5. */
+function boostOf(name, latin) {
+  if (BOOST[name]) return BOOST[name];
+  if (!latin) return 1;
+  if (boostCache.has(name)) return boostCache.get(name);
+  const c = probeCtx();
+  const cap = (family) => { c.font = `700 100px ${family}`; return c.measureText('H').actualBoundingBoxAscent || 70; };
+  const boost = Math.max(0.85, Math.min(1.5, Math.round((cap(SYSTEM_STACK) / cap(`${quoted(name)}, ${SYSTEM_STACK}`)) * 20) / 20));
+  boostCache.set(name, boost);
+  return boost;
+}
+
+function fontInfo(key) {
+  const name = OLD_NAMES[key] || key;
+  if (!name || name === 'system') return { name: 'system', family: SYSTEM_STACK, weight: 800, boost: 1, other: false };
+  const f = fontMap.get(name);
+  const latin = f ? f.scripts.includes('latin') : true;
+  return { name, family: quoted(name), weight: f?.weight || 700, boost: boostOf(name, latin), other: !latin };
+}
+
 function fontStack(key) {
-  const f = FONTS[key] || FONTS.system;
-  return `${f.family}, ${f.arabic ? ARABIC_FALLBACK : LATIN_FALLBACK}`;
+  const f = fontInfo(key);
+  return `${f.family}, ${f.other ? ARABIC_FALLBACK : LATIN_FALLBACK}`;
 }
 
 function fontStr(key, italic, px) {
-  return `${italic ? 'italic ' : ''}${(FONTS[key] || FONTS.system).weight} ${px}px ${fontStack(key)}`;
+  return `${italic ? 'italic ' : ''}${fontInfo(key).weight} ${px}px ${fontStack(key)}`;
 }
 
-let fontsHere = null;
-function availableFonts() { // a font is here when text drawn with it is a different width than with the fallback
-  if (fontsHere) return fontsHere;
-  const c = document.createElement('canvas').getContext('2d');
-  const differs = (family, sample) => ['monospace', 'serif'].some((fb) => {
-    c.font = `40px ${fb}`;
-    const plain = c.measureText(sample).width;
-    c.font = `40px ${family}, ${fb}`;
-    return Math.abs(c.measureText(sample).width - plain) > 0.5;
-  });
-  fontsHere = Object.keys(FONTS).filter((k) => k === 'system'
-    || differs(FONTS[k].family, FONTS[k].arabic ? 'بسم الله الرحمن الرحيم' : 'mmmmmmmmmmlliWWQ'));
-  return fontsHere;
+function scriptOf(text) {
+  if (/[\u0980-\u09FF]/.test(text)) return 'bangla';
+  if (/[\u0900-\u097F]/.test(text)) return 'hindi';
+  return RTL.test(text) ? 'arabic' : 'latin';
+}
+
+/* The fonts offered for a text: those that can write it. "Styled": yours, then the modern, elegant and handwritten
+   ones (for Arabic, Bangla and Hindi: the typefaces made for that script). "All": every one, plain ones too. */
+function fontChoices(text) {
+  const need = scriptOf(text);
+  const all = (fontList || []).filter((f) => f.scripts.includes(need) && usable(f));
+  const styled = all.filter((f) => (need === 'latin' ? f.kind !== 'plain' : !f.generic));
+  return { need, all, styled };
+}
+
+/* The text the look controls change: the selected word, or the whole text. Its script decides the fonts offered
+   (an English word in an Arabic text gets Latin fonts). */
+function lookText() {
+  const tok = st.sel != null ? tokens(st.spec.text)[st.sel] : null;
+  return tok ? tok.w : st.spec.text;
+}
+
+function fontButtons() {
+  const s = st.spec;
+  const tok = st.sel != null ? tokens(s.text)[st.sel] : null;
+  const current = fontInfo(currentLook().font).name;
+  const { need, all, styled } = fontChoices(lookText());
+  const q = (st.fontQ || '').trim().toLowerCase();
+  const shown = q ? all.filter((f) => `${f.name} ${f.native} ${f.latin}`.toLowerCase().includes(q)) : st.fontTab === 'all' ? all : styled;
+  const sample = ((tok ? tok.w : s.text.split('\n')[0]) || '').trim().slice(0, 16) || SHOW[need];
+  const one = (name, label, f) => {
+    const i = fontInfo(name);
+    return `<button type="button" data-font="${esc(name)}" class="${current === name ? 'on' : ''}" title="${esc(label)}">
+      <b dir="auto" style="font-family:${esc(fontStack(name))};font-weight:${i.weight};font-size:${Math.round(17 * Math.min(i.boost, 1.3))}px">${esc(sample)}</b>
+      <small>${esc(label)}${f?.own ? ' · yours' : ''}</small></button>`;
+  };
+  const label = (f) => (f.latin ? `${f.latin} (${f.name})` : f.native && scriptOf(f.native) === need ? `${f.name} · ${f.native}` : f.name);
+  let html = q ? '' : one('system', 'Clean (the default)');
+  let group = '';
+  for (const f of shown) {
+    const g = need !== 'latin' && f.kind !== 'yours' ? (f.generic ? 'plain' : 'script') : f.kind;
+    if (!q && g !== group) { group = g; html += `<h4 class="te-fgroup">${g === 'script' ? 'Made for this script' : GROUPS[g]}</h4>`; }
+    html += one(f.name, label(f), f);
+  }
+  if (!fontList?.length) html += '<p class="muted small te-fnone">Loading this Mac’s fonts…</p>';
+  else if (!shown.length) html += `<p class="muted small te-fnone">${q ? 'No font with that name can write this text.' : 'No other font on this Mac can write this text.'}</p>`;
+  return html;
+}
+
+function fontPicker() {
+  const { all, styled } = fontChoices(lookText());
+  const tab = st.fontTab === 'all' ? 'all' : 'styled';
+  return `<div class="te-fontbox">
+      <div class="te-fontbar">
+        <div class="te-seg sm"><button type="button" data-fonttab="styled" class="${tab === 'styled' ? 'on' : ''}">Styled ${styled.length || ''}</button><button type="button" data-fonttab="all" class="${tab === 'all' ? 'on' : ''}">All ${all.length || ''}</button></div>
+        <input type="search" id="te-fontq" placeholder="Search fonts" value="${esc(st.fontQ || '')}" aria-label="Search fonts" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="te-fonts" id="te-fonts">${fontButtons()}</div>
+    </div>`;
 }
 
 /* Every word of the text, numbered in order, with the line (paragraph) it was typed on. */
@@ -188,7 +277,8 @@ export async function openThumbEditor({ projectId, name = '', onSaved = null }) 
     wire();
   }
   st = { id: projectId, name, onSaved, info: null, spec: null, img: null, file: null, hadSource: false,
-    busy: 'load', ideas: [], ideasBusy: false, msg: '', dirty: false, sel: null, boxes: [] };
+    busy: 'load', ideas: [], ideasBusy: false, msg: '', dirty: false, sel: null, boxes: [], fontTab: 'styled', fontQ: '' };
+  loadFonts();
   render();
   dlg.showModal();
   try {
@@ -256,14 +346,14 @@ async function loadImage(src, file = null) {
 
 /* Words in lines: each word measured in its own font and size; a new line where the text has one or the line is full. */
 function layout(ctx, s, toks, px, maxW) {
-  const bpx = px * ((FONTS[s.font] || FONTS.system).boost || 1);
+  const bpx = px * fontInfo(s.font).boost;
   ctx.font = fontStr(s.font, s.italic, bpx);
   const space = Math.max(ctx.measureText(' ').width, bpx * 0.26); // calligraphy fonts have almost no space
   const lines = [];
   let line = null;
   for (const t of toks) {
     const k = wordLook(s, t.i, t.w);
-    const wpx = px * (k.scale || 1) * ((FONTS[k.font] || FONTS.system).boost || 1);
+    const wpx = px * (k.scale || 1) * fontInfo(k.font).boost;
     ctx.font = fontStr(k.font, k.italic, wpx);
     const width = ctx.measureText(t.w).width;
     if (!line || t.p !== line.p || line.width + space + width > maxW) {
@@ -430,8 +520,6 @@ function lookHtml() {
   const s = st.spec;
   const tok = st.sel != null ? tokens(s.text)[st.sel] : null;
   const k = currentLook();
-  const rtl = RTL.test(s.text);
-  const fonts = availableFonts().slice().sort((a, b) => (rtl ? 1 : -1) * ((FONTS[b].arabic ? 1 : 0) - (FONTS[a].arabic ? 1 : 0)));
   const custom = !COLORS.includes(k.color);
   return `<div class="te-row te-words-row"><span>Words</span><div class="te-words" id="te-words">${wordsHtml()}</div></div>
     ${tok ? `<div class="te-editing"><span>Changing <b dir="auto">${esc(tok.w)}</b> only</span>
@@ -442,7 +530,7 @@ function lookHtml() {
     ${tok ? `<label class="te-row"><span>Word size</span><input type="range" id="te-wsize" min="0.4" max="2.5" step="0.05" value="${k.scale || 1}"><output id="te-wsize-out">${Math.round((k.scale || 1) * 100)}%</output></label>`
       : `<label class="te-row"><span>Size</span><input type="range" id="te-size" min="8" max="32" step="0.5" value="${s.size}"></label>
     <div class="te-row"><span>Place</span><div class="te-seg sm">${['top', 'middle', 'bottom'].map((p) => `<button type="button" data-pos="${p}" class="${s.pos === p ? 'on' : ''}">${p[0].toUpperCase() + p.slice(1)}</button>`).join('')}</div></div>`}
-    <div class="te-row te-top"><span>Font</span><div class="te-fonts">${fonts.map((f) => `<button type="button" data-font="${f}" class="${k.font === f ? 'on' : ''}" title="${esc(FONTS[f].name || FONTS[f].label)}" style="font-family:${esc(fontStack(f))};font-weight:${FONTS[f].weight};font-size:${Math.round(15 * (FONTS[f].boost || 1))}px">${esc(FONTS[f].label)}</button>`).join('')}</div></div>
+    <div class="te-row te-top"><span>Font</span>${fontPicker()}</div>
     <div class="te-row"><span>Colour</span><div class="te-colors">${COLORS.map((c) => `<button type="button" data-color="${c}" class="${k.color === c ? 'on' : ''}" style="--c:${c}" aria-label="Text colour ${c}"></button>`).join('')}
       <label class="te-pick ${custom ? 'on' : ''}" title="Any colour" style="--c:${esc(k.color)}"><input type="color" id="te-color" value="${esc(/^#[0-9a-f]{6}$/i.test(k.color) ? k.color : '#ffffff')}"></label></div></div>
     <div class="te-row"><span>Style</span><div class="te-style"><div class="te-seg sm">${Object.entries(STYLES).map(([key, v]) => `<button type="button" data-style="${key}" class="${k.style === key ? 'on' : ''}">${v}</button>`).join('')}</div>
@@ -463,6 +551,7 @@ function render() {
   const cands = candidates(info);
   const hasExport = info.has_export;
   const scroll = dlg.querySelector('.te-side')?.scrollTop || 0; // keep the controls where they were
+  const fontScroll = dlg.querySelector('#te-fonts')?.scrollTop || 0;
   dlg.innerHTML = `<div class="te-wrap">
     <header class="te-head">
       <div class="grow"><h2>Thumbnail</h2><p class="muted small">${esc(st.name || info.title)}</p></div>
@@ -512,6 +601,8 @@ ${lookHtml()}
     </footer>
   </div>`;
   dlg.querySelector('.te-side').scrollTop = scroll;
+  const fl = dlg.querySelector('#te-fonts');
+  if (fl) fl.scrollTop = fontScroll;
   draw();
 }
 
@@ -615,6 +706,7 @@ function wire() {
     else if (d.te === 'italic') { setLook({ italic: !currentLook().italic }); render(); }
     else if (d.pos) { s.pos = d.pos; render(); }
     else if (d.font) { setLook({ font: d.font }); render(); }
+    else if (d.fonttab) { st.fontTab = d.fonttab; st.fontQ = ''; render(); }
     else if (d.color) { setLook({ color: d.color }); render(); }
     else if (d.box) { setLook({ boxColor: d.box }); render(); }
     else if (d.style) { setLook({ style: d.style }); render(); }
@@ -630,6 +722,10 @@ function wire() {
       if (st.sel != null && !sel) st.sel = null;
       const box = dlg.querySelector('#te-words');
       if (box) box.innerHTML = wordsHtml();
+    } else if (t.id === 'te-fontq') { // filter the fonts as you type: only the list changes, the box keeps focus
+      st.fontQ = t.value;
+      dlg.querySelector('#te-fonts').innerHTML = fontButtons();
+      return;
     } else if (t.id === 'te-size') s.size = Number(t.value);
     else if (t.id === 'te-wsize') {
       setWord(st.sel, { scale: Number(t.value) });

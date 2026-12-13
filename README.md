@@ -260,7 +260,11 @@ Use the [benchmark tool](bench/README.md) to compare them on your own videos.
 10. **Downloads**: the videos you saved with [Download Any Content](#download-any-content), one card per download
     with its covers, its site and how far its videos got (analyzed, in line, not analyzed, not added). **Add &
     analyze** puts a whole download in the library and in the queue; open a card to pick single videos (**Add only**
-    or **Add & analyze**), filter them, or open one that is already analyzed. Files stay where they were saved. The
+    or **Add & analyze**), filter them, or open one that is already analyzed. In an open download, **▶** on a video
+    plays it in a window with its post (title, author, views, likes, comments, caption); ← and → step through the
+    list. The **bucket** button on a video (on hover, in the player, or **Add to bucket** for selected videos) sets it
+    aside to make a reel of later; **Bucket** at the top shows how many are in it and opens Reel Generator's bulk
+    panel on them. Files stay where they were saved. The
     sidebar shows how many downloaded videos aren't in the library yet, and **Add videos → From downloads** does the
     same from the dialog. In the library, a downloaded video shows its site's badge and its post's title, and its
     details have an **Original post** part: author, date, caption, views, likes, comments, sound, hashtags and a link
@@ -504,6 +508,10 @@ the middle over footage darkened by a 55% black layer), **Boxed words** or **Cla
 **Dark overlay** (0–90%), **Subtitle position**, **Text size** (M, L, XL) and **Words at once**. The choice is
 remembered for the next batch, and any draft can still be changed in the editor, where **Dark overlay on the
 footage** is under **Look → Make the text stand out**.
+
+**Bucket** (top of the same panel) holds the videos you set aside in Footage Analyzer → Downloads. Select them like
+any list; with **Take them out of the bucket once drafted** on (the default), the ones that became drafts leave the
+bucket. The bucket is the `bucket` table in `reels.db` (version 4; `reels.db.bak-v3` is the copy made before it).
 
 **2. Transcription.** Each narration is transcribed in full (`WHISPER_MAX_SECONDS` doesn't apply here) with the
 time of every word: large-v3-turbo for most languages, the slower large-v3 for Bangla. Reels are worked on one at

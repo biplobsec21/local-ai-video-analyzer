@@ -201,11 +201,12 @@ class BulkItem(BaseModel):
 
 class BulkBody(BaseModel):
     name: str = Field("", max_length=120)
-    source_kind: str = Field("files", pattern="^(downloads|folder|files)$")
+    source_kind: str = Field("files", pattern="^(downloads|folder|files|bucket)$")
     source_ref: str | None = Field(None, max_length=2000)
     items: list[BulkItem] = Field(..., min_length=1, max_length=BULK_MAX)
     skip_made: bool = True
     settings: dict | None = None  # the look of every draft (cleaned over the default); None: the default
+    clear_bucket: bool = False  # take the videos that became drafts out of the bucket
 
 
 @router.post("/bulk")
@@ -248,6 +249,7 @@ def bulk(body: BulkBody):
                                            else time.strftime("Batch %d %b %H:%M"))
     batch_id = store.create_batch(name[:120], body.source_kind, body.source_ref)
     created = []
+    made_paths: list[str] = []
     for it, src, fp in todo:
         title = " ".join((it.title or "").split())[:120] or src.stem[:120] or "Reel"
         pid = store.create_project(title, src.name, 0, settings, batch_id=batch_id, source_path=str(src),
@@ -274,11 +276,65 @@ def bulk(body: BulkBody):
             skipped.append({"file": src.name, "reason": f"Unexpected error: {e}"})
             continue
         created.append(pid)
+        made_paths.append(str(src))
     if not created:
         store.delete_batch_if_empty(batch_id)
         batch_id = None
+    elif body.clear_bucket:
+        store.bucket_remove(made_paths)
     worker.wake()
     return {"batch_id": batch_id, "name": name, "created": created, "skipped": skipped}
+
+
+# ---------- the bucket: videos set aside to make reels of later ----------
+
+class BucketItem(BaseModel):
+    path: str = Field(..., max_length=4000)
+    title: str | None = Field(None, max_length=300)
+    download_file_id: int | None = None
+    cover_file_id: int | None = None
+    platform: str | None = Field(None, max_length=40)
+    username: str | None = Field(None, max_length=200)
+    duration: float | None = Field(None, ge=0)
+    size_bytes: int | None = Field(None, ge=0)
+
+
+class BucketAdd(BaseModel):
+    items: list[BucketItem] = Field(..., min_length=1, max_length=BULK_MAX)
+
+
+class BucketRemove(BaseModel):
+    paths: list[str] = Field(..., min_length=1, max_length=5000)
+
+
+@router.get("/bucket")
+def bucket():
+    """Everything in the bucket, with whether its file is still there and whether it already became a reel."""
+    items = store.bucket_list()
+    made = store.made_from([b["path"] for b in items])
+    for b in items:
+        b["found"] = os.path.isfile(b["path"])
+        b["reel_id"] = made.get(b["path"])
+    return {"items": items, "count": len(items)}
+
+
+@router.post("/bucket")
+def bucket_add(body: BucketAdd):
+    """Put videos in the bucket (adding one that is already there just refreshes its details)."""
+    items = []
+    for it in body.items:
+        p = Path(it.path).expanduser()
+        if p.suffix.lower() not in MEDIA_EXTENSIONS:
+            raise HTTPException(400, f"{p.name} isn't a video or audio file.")
+        items.append({**it.model_dump(), "path": str(p)})
+    count = store.bucket_add(items)
+    return {"count": count, "paths": store.bucket_paths()}
+
+
+@router.post("/bucket/remove")
+def bucket_remove(body: BucketRemove):
+    count = store.bucket_remove(body.paths)
+    return {"count": count, "paths": store.bucket_paths()}
 
 
 @router.get("/batches")

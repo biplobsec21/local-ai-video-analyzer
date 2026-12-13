@@ -146,6 +146,48 @@ def made_from(paths: list[str], fingerprints: list[str] = ()) -> dict[str, int]:
     return out
 
 
+# ---------- the bucket ----------
+
+BUCKET_FIELDS = ("path", "title", "download_file_id", "cover_file_id", "platform", "username", "duration", "size_bytes")
+
+
+def bucket_list() -> list[dict]:
+    """The bucket, oldest first (the order things were set aside)."""
+    with connect() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM bucket ORDER BY added_at, id")]
+
+
+def bucket_paths() -> list[str]:
+    with connect() as c:
+        return [r[0] for r in c.execute("SELECT path FROM bucket")]
+
+
+def bucket_add(items: list[dict]) -> int:
+    """Add videos (or refresh their details if already in). Returns how many are in the bucket now."""
+    now = time.time()
+    with connect() as c:
+        for it in items:
+            c.execute(
+                f"""INSERT INTO bucket({", ".join(BUCKET_FIELDS)}, added_at) VALUES({", ".join("?" * len(BUCKET_FIELDS))}, ?)
+                    ON CONFLICT(path) DO UPDATE SET title=COALESCE(excluded.title, title),
+                        download_file_id=COALESCE(excluded.download_file_id, download_file_id),
+                        cover_file_id=COALESCE(excluded.cover_file_id, cover_file_id),
+                        platform=COALESCE(excluded.platform, platform), username=COALESCE(excluded.username, username),
+                        duration=COALESCE(excluded.duration, duration), size_bytes=COALESCE(excluded.size_bytes, size_bytes)""",
+                [it.get(k) for k in BUCKET_FIELDS] + [now],
+            )
+        return c.execute("SELECT COUNT(*) FROM bucket").fetchone()[0]
+
+
+def bucket_remove(paths: list[str]) -> int:
+    """Take videos out of the bucket. Returns how many are left."""
+    with connect() as c:
+        for i in range(0, len(paths), 900):
+            part = paths[i:i + 900]
+            c.execute(f"DELETE FROM bucket WHERE path IN ({','.join('?' * len(part))})", part)
+        return c.execute("SELECT COUNT(*) FROM bucket").fetchone()[0]
+
+
 def set_audio(project_id: int, path: Path, duration: float) -> None:
     with connect() as c:
         c.execute("UPDATE projects SET audio_path=?, duration=? WHERE id=?", (str(path), duration, project_id))

@@ -43,6 +43,7 @@
     <symbol id="i-temp" viewBox="0 0 24 24"><path d="M14 14.8V5a2 2 0 10-4 0v9.8a4 4 0 104 0z"/><path d="M12 9v7"/></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></symbol>
     <symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M6.4 6.4l11.2 11.2"/></symbol>
+    <symbol id="i-bucket" viewBox="0 0 24 24"><path d="M4 8h16l-1.5 11.2a2 2 0 01-2 1.8H7.5a2 2 0 01-2-1.8z"/><path d="M8.5 8V6.5a3.5 3.5 0 017 0V8"/></symbol>
     <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 7V5h14v2M12 5v14M9 19h6"/></symbol>
     <symbol id="i-tick" viewBox="0 0 24 24"><path d="M5.5 12.5l4 4 9-9"/></symbol>
     <symbol id="i-copies" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/><path d="M11.5 14l1.8 1.8 3.2-3.6"/></symbol>
@@ -336,6 +337,11 @@
   </dialog>
 
   <!-- ===== Small question dialog (delete, replace transcript…) ===== -->
+  <!-- Downloads → a list → ▶: watch a downloaded video and read its post -->
+  <dialog id="play-dialog" class="dialog play" aria-labelledby="play-title">
+    <div class="play-body" id="play-body"></div>
+  </dialog>
+
   <dialog id="ask-dialog" class="dialog ask" aria-labelledby="ask-title">
     <div class="ask-body">
       <h2 id="ask-title"></h2>

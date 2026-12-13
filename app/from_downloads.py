@@ -185,6 +185,8 @@ def posts(batch_id: int) -> dict | None:
             "found": os.path.isfile(r["path"]),
             "cover": covers.get(r["media_ref"]),
             "title": m.get("title") or (m.get("description") or "").split("\n")[0][:140] or None,
+            "description": (m.get("description") or "")[:1500] or None,
+            "comment_count": m.get("comment_count"),
             "username": m.get("username"),
             "author_name": m.get("author_name"),
             "published_at": m.get("published_at"),

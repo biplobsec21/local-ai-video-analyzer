@@ -189,9 +189,13 @@ $('#batches').addEventListener('click', (e) => {
   render();
 });
 
-$('#bulk-open').addEventListener('click', () => openBulk({
-  onDone: (batchId) => { state.batch = batchId; state.cards = null; refresh(); },
-}));
+const bulkDone = (batchId) => { state.batch = batchId; state.cards = null; refresh(); };
+$('#bulk-open').addEventListener('click', () => openBulk({ onDone: bulkDone }));
+// Footage Analyzer → Downloads → "Bucket" links to /reel-generator#bucket: open the bulk panel on the bucket
+if (location.hash === '#bucket') {
+  history.replaceState(null, '', location.pathname);
+  openBulk({ onDone: bulkDone, view: 'bucket' });
+}
 
 function render() {
   const list = $('#projects');

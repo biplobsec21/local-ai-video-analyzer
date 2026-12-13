@@ -337,6 +337,15 @@ class FromDownloadsRequest(BaseModel):
     analyze: bool = True
 
 
+@app.get("/api/from-downloads/play/{file_id}")
+def from_downloads_play(file_id: int):
+    """Stream one downloaded video (Downloads → a list → ▶). Only files Download Any Content saved as videos."""
+    f = downloader.store.file_by_id(file_id)
+    if not f or f["kind"] != "video" or not Path(f["path"]).is_file():
+        raise HTTPException(404, "That video isn't where it was saved. Is the drive connected?")
+    return FileResponse(f["path"])
+
+
 @app.get("/api/from-downloads")
 def from_downloads_lists():
     """Each download list with saved videos, and how many of them are in the library and analyzed."""

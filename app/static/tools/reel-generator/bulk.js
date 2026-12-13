@@ -16,6 +16,7 @@ const I = {
   music: svg('<path d="M9 18V6l11-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>'),
   search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>'),
   spark: svg('<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"/>'),
+  bucket: svg('<path d="M4 8h16l-1.5 11.2a2 2 0 01-2 1.8H7.5a2 2 0 01-2-1.8z"/><path d="M8.5 8V6.5a3.5 3.5 0 017 0V8"/>'),
   eye: svg('<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>'),
 };
 const PLATFORM = { facebook: 'Facebook', instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube', pinterest: 'Pinterest' };
@@ -46,7 +47,9 @@ function loadLook() {
 
 const st = {
   lists: null, // Download Any Content lists
-  view: null, // { kind: 'list', id } | { kind: 'folder', path }
+  view: null, // { kind: 'list', id } | { kind: 'folder', path } | { kind: 'bucket' }
+  bucket: null, // the bucket: videos set aside (in Footage Analyzer → Downloads) to make reels of later
+  clearBucket: true, // take videos that became drafts out of the bucket
   items: [], // what the middle shows: { key, path, title, cover, video, audio, size, duration, views, reel_id, download_file_id, found }
   dirs: [],
   folder: null, // { path, parent }
@@ -77,12 +80,14 @@ function lookSettings() {
 function saveLook() { localStorage.setItem('rgBulkLook', JSON.stringify(st.look)); }
 
 /* ---------- open / close ---------- */
-export function openBulk({ onDone } = {}) {
+export function openBulk({ onDone, view } = {}) {
   st.onDone = onDone;
   const d = $('#bulk');
+  if (view === 'bucket') st.view = { kind: 'bucket' };
   render();
   d.showModal();
   document.documentElement.classList.add('drawer-open');
+  loadBucket(view === 'bucket');
   if (!st.lists) loadLists();
   if (!st.defaults) {
     api('/catalog').then((c) => { st.defaults = c.default_settings; renderTray(); }).catch(() => {});
@@ -92,6 +97,29 @@ export function openBulk({ onDone } = {}) {
 function close() { $('#bulk').close(); }
 
 /* ---------- loading ---------- */
+async function loadBucket(show = false) {
+  try {
+    const { items } = await api('/bucket');
+    st.bucket = items.map((b) => ({
+      key: b.path, path: b.path, title: b.title || stem(b.path), cover: b.cover_file_id, video: true, size: b.size_bytes,
+      duration: b.duration, found: b.found, reel_id: b.reel_id, download_file_id: b.download_file_id, by: b.username,
+      source: { kind: 'bucket', ref: null, name: 'Bucket' },
+    }));
+  } catch {
+    st.bucket = [];
+  }
+  renderNav();
+  if (show || st.view?.kind === 'bucket') openBucket();
+}
+
+function openBucket() {
+  st.view = { kind: 'bucket' };
+  st.query = '';
+  st.items = st.bucket;
+  renderNav();
+  renderMain();
+}
+
 async function loadLists() {
   try {
     st.lists = (await api(DL_API)).lists;
@@ -183,7 +211,14 @@ function renderNav() {
   if (!el) return;
   const v = st.view || {};
   const lists = st.lists;
+  const bucketN = st.bucket ? st.bucket.length : null;
+  const bucketPicked = [...st.picked.values()].filter((x) => x.source.kind === 'bucket').length;
   el.innerHTML = `
+    <button type="button" class="bk-src bk-src-bucket ${v.kind === 'bucket' ? 'on' : ''}" data-bucket>
+      <span class="bk-src-pic">${I.bucket}</span>
+      <span class="bk-src-text"><b>Bucket</b><small>${bucketN === null ? '…' : bucketN ? `${bucketN} video${bucketN === 1 ? '' : 's'} set aside` : 'Empty'}</small></span>
+      ${bucketPicked ? `<span class="bk-count">${bucketPicked}</span>` : ''}
+    </button>
     <p class="bk-label">${I.down} Download Any Content</p>
     ${lists === null ? '<p class="bk-empty-nav"><span class="spin"></span></p>'
       : lists.length ? lists.map((l) => {
@@ -217,7 +252,11 @@ function renderMain() {
   const made = all.filter((x) => x.reel_id).length;
   const pickable = shown.filter((x) => x.found !== false);
   const allOn = pickable.length && pickable.every((x) => st.picked.has(x.key));
-  const head = v.kind === 'list'
+  const head = v.kind === 'bucket'
+    ? `<div class="bk-title"><h3>${I.bucket} Bucket</h3>
+        <small class="muted">${all.length ? `${all.length} video${all.length === 1 ? '' : 's'} you set aside${made ? ` · ${made} already made into reels` : ''}`
+          : ''}</small></div>`
+    : v.kind === 'list'
     ? `<div class="bk-title"><h3>${esc(st.listInfo?.batch_id === v.id ? st.listInfo.name : (st.lists || []).find((l) => l.batch_id === v.id)?.name || 'Download list')}</h3>
         <small class="muted">${all.length} video${all.length === 1 ? '' : 's'}${made ? ` · ${made} already made into reels` : ''}</small></div>`
     : `<div class="bk-path">
@@ -237,6 +276,7 @@ function renderMain() {
     <div class="bk-grid" id="bk-grid">${st.items === null ? Array.from({ length: 8 }, () => '<div class="bk-card skel"><span class="bk-pic"></span><span class="bk-line"></span></div>').join('')
       : shown.length ? shown.map(cardHtml).join('')
         : `<div class="bk-none">${all.length ? 'Nothing matches. Clear the filter, or show the videos already made into reels.'
+          : v.kind === 'bucket' ? 'The bucket is empty. In Footage Analyzer → Downloads, open a list and click the bucket on any video to set it aside here.'
           : v.kind === 'folder' ? (st.folder?.path ? 'No audio or video files in this folder. Open a subfolder above.' : 'Pick a place above to start.')
             : 'This list has no saved videos.'}</div>`}</div>`;
   watchPreviews();
@@ -304,6 +344,8 @@ function renderTray() {
         <input id="bk-name" type="text" maxlength="120" value="${esc(st.name)}" placeholder="Shown above your reels" autocomplete="off"></label>
       <label class="bk-check"><input type="checkbox" id="bk-skip" ${st.skipMade ? 'checked' : ''}>
         <span>Skip videos that are already reels</span></label>
+      ${items.some((x) => x.source.kind === 'bucket' || (st.bucket || []).some((b) => b.path === x.path)) ? `<label class="bk-check"><input type="checkbox" id="bk-clear-bucket" ${st.clearBucket ? 'checked' : ''}>
+        <span>Take them out of the bucket once drafted</span></label>` : ''}
     </div>
     <div class="bk-go">
       <p class="muted small">${n ? `About ${Math.max(1, Math.round((secs * 0.6 + n * 20) / 60))} min on this Mac. You can keep working; drafts appear in your list as they're ready.` : 'Nothing selected yet.'}</p>
@@ -407,6 +449,7 @@ async function generate() {
       source_ref: one ? one.ref : null,
       skip_made: st.skipMade,
       settings: st.defaults ? lookSettings() : null,
+      clear_bucket: st.clearBucket,
       items: items.map((x) => ({ path: x.path, title: x.title, download_file_id: x.download_file_id || null })),
     });
     const made = r.created.length;
@@ -426,7 +469,8 @@ async function generate() {
     st.busy = false;
     renderTray();
     // the lists now know which videos became reels
-    if (st.view?.kind === 'list') openList(st.view.id); else if (st.view) openFolder(st.view.path);
+    loadBucket();
+    if (st.view?.kind === 'list') openList(st.view.id); else if (st.view?.kind === 'folder') openFolder(st.view.path);
   }
 }
 
@@ -436,6 +480,7 @@ dlg.addEventListener('click', (e) => {
   if (e.target === dlg) { close(); return; }
   const t = e.target.closest('button, input[type=checkbox]');
   if (!t) return;
+  if (t.dataset.bucket !== undefined) { openBucket(); return; }
   if (t.dataset.list) { openList(Number(t.dataset.list)); return; }
   if (t.dataset.folder !== undefined) { openFolder(t.dataset.folder); return; }
   if (t.dataset.dir !== undefined) { openFolder(t.dataset.dir); return; }
@@ -489,6 +534,7 @@ dlg.addEventListener('input', (e) => {
 });
 dlg.addEventListener('change', (e) => {
   if (e.target.id === 'bk-skip') st.skipMade = e.target.checked;
+  if (e.target.id === 'bk-clear-bucket') st.clearBucket = e.target.checked;
   if (e.target.dataset.tune === 'dim') { saveLook(); renderTray(); } // the preset card notes "Changed below"
 });
 dlg.addEventListener('keydown', (e) => {

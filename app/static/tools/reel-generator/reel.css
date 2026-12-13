@@ -681,3 +681,7 @@ dialog[open] { animation: pop .16s var(--ease); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
 }
+
+/* the bucket: videos set aside in Footage Analyzer → Downloads */
+.bk-src-bucket { margin-bottom: 6px; }
+.bk-title h3 .ic { width: 18px; height: 18px; vertical-align: -3px; margin-right: 4px; }

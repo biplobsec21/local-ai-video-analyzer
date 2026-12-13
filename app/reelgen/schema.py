@@ -7,6 +7,8 @@ transaction, so a failed upgrade leaves the database exactly as it was.
 3  bulk drafts: batches (one "Generate" of many narrations at once), and on each project where its narration came
    from (source_path, source_fingerprint, source_download_id = downloads.db files.id) and its batch; the view
    v_batches counts each batch's reels by stage. reels.db is copied to reels.db.bak-v2 first.
+4  the bucket: videos set aside to make reels of later (from Footage Analyzer's Downloads or the bulk panel).
+   reels.db is copied to reels.db.bak-v3 first.
 """
 
 import json
@@ -215,6 +217,24 @@ GROUP BY b.id;
 """
 
 
+# The bucket: videos set aside (in Footage Analyzer's Downloads, or here) to make reels of later.
+V4 = """
+CREATE TABLE bucket (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    path              TEXT NOT NULL UNIQUE,   -- the video or audio file
+    title             TEXT,
+    download_file_id  INTEGER,                -- downloads.db files.id of the video, when it was downloaded
+    cover_file_id     INTEGER,                -- downloads.db files.id of its thumbnail
+    platform          TEXT,
+    username          TEXT,
+    duration          REAL,                   -- seconds
+    size_bytes        INTEGER,
+    added_at          REAL NOT NULL
+);
+CREATE INDEX idx_bucket_added ON bucket(added_at);
+"""
+
+
 class MigrationError(RuntimeError):
     pass
 
@@ -275,8 +295,12 @@ def _v3(c: sqlite3.Connection) -> None:
     _run_sql(c, V3)
 
 
-MIGRATIONS = [(1, _v1), (2, _v2), (3, _v3)]
-BACKUPS = {2: "reels.db.bak-v1", 3: "reels.db.bak-v2"}  # copy of the database made before that migration
+def _v4(c: sqlite3.Connection) -> None:
+    _run_sql(c, V4)
+
+
+MIGRATIONS = [(1, _v1), (2, _v2), (3, _v3), (4, _v4)]
+BACKUPS = {2: "reels.db.bak-v1", 3: "reels.db.bak-v2", 4: "reels.db.bak-v3"}  # copy of the database made before that migration
 
 
 def version(db_path: Path) -> int:

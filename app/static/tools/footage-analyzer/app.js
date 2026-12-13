@@ -94,7 +94,7 @@ const state = {
   capTab: localStorage.getItem('capTab') || 'instagram',
   editing: null, // id of the video whose transcript is being edited
   // Downloads page: videos saved with Download Any Content
-  dl: { lists: null, totals: null, open: null, list: null, filter: 'all', picked: new Set(), newCount: 0 },
+  dl: { lists: null, totals: null, open: null, list: null, filter: 'all', picked: new Set(), newCount: 0, bucket: new Set(), playing: null },
 };
 const CAPTION_SECS = 6; // measured: ~6 s per video for captions
 
@@ -1022,7 +1022,8 @@ function showDownloads(batchId = null) {
 async function loadDownloads() {
   try {
     if (state.dl.open) {
-      state.dl.list = await api(`/api/from-downloads/${state.dl.open}`);
+      const [list] = await Promise.all([api(`/api/from-downloads/${state.dl.open}`), loadBucket()]);
+      state.dl.list = list;
     } else {
       const r = await api('/api/from-downloads');
       state.dl.lists = r.lists;
@@ -1194,10 +1195,136 @@ function dlPostHTML(p) {
       ${p.cover ? `<img loading="lazy" alt="" src="/api/download/files/${p.cover}" onerror="this.parentElement.classList.add('noimg')">` : ''}
       ${dlPickable(p) ? tickHTML(on, `data-dl-tick="${p.file_id}"`, 'Select video') : ''}
       <span class="pill ${st.cls}">${icon(st.icon)}${st.label}</span>
+      ${p.found ? `<button class="dl-play" data-dl-play="${p.file_id}" title="Play" aria-label="Play ${esc(title)}">${icon('play')}</button>
+      ${bucketBtn(p)}` : ''}
       ${p.duration_ms ? `<span class="dur">${fmtDur(p.duration_ms / 1000)}</span>` : ''}
     </div>
     <div class="body"><h3 title="${esc(p.title || p.file_name)}">${esc(title)}</h3><div class="tags-line">${esc(who)}</div>${info}</div>
   </article>`;
+}
+
+/* ---------- the bucket: videos set aside to make reels of later (Reel Generator → Select in bulk → Bucket) ---------- */
+const BUCKET_API = '/api/reel-generator/bucket';
+
+async function loadBucket() {
+  try {
+    const r = await api(BUCKET_API);
+    state.dl.bucket = new Set(r.items.map((b) => b.path));
+  } catch { /* Reel Generator not there: no bucket */ }
+}
+
+function bucketBtn(p, big = false) {
+  const on = state.dl.bucket.has(p.path);
+  const label = on ? 'In the bucket. Click to take it out' : 'Add to the bucket, to make a reel of it later';
+  return big
+    ? `<button class="btn ${on ? 'in-bucket' : 'primary'}" data-dl-bucket="${p.file_id}" aria-pressed="${on}">${icon(on ? 'check' : 'bucket')}${on ? 'In the bucket' : 'Add to bucket'}</button>`
+    : `<button class="dl-bucket${on ? ' on' : ''}" data-dl-bucket="${p.file_id}" aria-pressed="${on}" title="${label}" aria-label="${label}">${icon(on ? 'check' : 'bucket')}</button>`;
+}
+
+function bucketItem(p) {
+  return {
+    path: p.path, title: p.title ? postTitle(p.title).slice(0, 300) : null, download_file_id: p.file_id, cover_file_id: p.cover || null,
+    platform: state.dl.list?.platform || null, username: p.username || null,
+    duration: p.duration_ms ? p.duration_ms / 1000 : null, size_bytes: p.size_bytes || null,
+  };
+}
+
+async function toggleBucket(posts, add) {
+  if (!posts.length) return;
+  try {
+    const r = add
+      ? await postJSON(BUCKET_API, { items: posts.map(bucketItem) })
+      : await postJSON(`${BUCKET_API}/remove`, { paths: posts.map((p) => p.path) });
+    state.dl.bucket = new Set(r.paths);
+    const what = posts.length === 1 ? 'it' : plural(posts.length, 'video');
+    toast(add ? `Added ${what} to the bucket (${num(r.count)} in it). Make reels of them in Reel Generator → Select in bulk → Bucket.`
+      : `Took ${what} out of the bucket (${num(r.count)} left)`);
+  } catch (e) {
+    toast(e.message);
+    return;
+  }
+  if (state.page === 'downloads') { renderDownloads(); renderDlHeader(); }
+  if ($('#play-dialog').open) renderPlayer();
+}
+
+/* ---------- the player: watch a downloaded video and read its post ---------- */
+function playable() {
+  const L = state.dl.list;
+  return L ? L.posts.filter((p) => p.found) : [];
+}
+
+function openPlayer(fileId) {
+  state.dl.playing = fileId;
+  renderPlayer();
+  const d = $('#play-dialog');
+  if (!d.open) d.showModal();
+}
+
+function renderPlayer() {
+  const list = playable();
+  const i = list.findIndex((p) => p.file_id === state.dl.playing);
+  const p = list[i];
+  const box = $('#play-body');
+  if (!p) { $('#play-dialog').close(); return; }
+  const old = $('video', box);
+  const same = old && Number(old.dataset.id) === p.file_id;
+  const title = p.title ? postTitle(p.title) : p.file_name;
+  const who = [p.username ? `@${p.username}` : p.author_name, fmtDay(p.published_at)].filter(Boolean).join(' · ');
+  const stat = (ic, n, label) => (n != null ? `<span title="${label}">${icon(ic)}<b>${compact(n)}</b><small>${label}</small></span>` : '');
+  const info = `
+    <div class="play-top">
+      <span class="muted small">${num(i + 1)} of ${num(list.length)}</span>
+      <span class="spacer"></span>
+      <button class="icon-btn" data-play-step="-1" ${i > 0 ? '' : 'disabled'} title="Previous (←)" aria-label="Previous video">${icon('left')}</button>
+      <button class="icon-btn" data-play-step="1" ${i < list.length - 1 ? '' : 'disabled'} title="Next (→)" aria-label="Next video">${icon('right')}</button>
+      <button class="icon-btn" data-play-close title="Close (Esc)" aria-label="Close">${icon('x')}</button>
+    </div>
+    <h2 id="play-title">${esc(title)}</h2>
+    ${who ? `<p class="muted small">${esc(who)}</p>` : ''}
+    <div class="origin-stats">${stat('eye', p.view_count, 'views')}${stat('heart', p.like_count, 'likes')}${stat('chat', p.comment_count, 'comments')}</div>
+    ${p.description ? `<p class="play-text">${esc(p.description)}</p>` : ''}
+    <p class="play-state">${p.state === 'done' && p.category ? `${catDot(p.category)}<span><b>${esc(words(p.category))}</b>${p.subcategory ? ` · ${esc(words(p.subcategory))}` : ''}</span>` : esc(dlStateText(p))}</p>
+    <div class="play-actions">
+      ${bucketBtn(p, true)}
+      ${p.video_id ? `<button class="btn" data-play-open="${p.video_id}">Open its analysis</button>` : ''}
+    </div>
+    <p class="muted small play-hint">Videos in the bucket show up in Reel Generator → Select in bulk → Bucket, ready to make into reels.</p>`;
+  if (same) {
+    $('.play-info', box).innerHTML = info;
+    return;
+  }
+  box.innerHTML = `<div class="play-video"><video data-id="${p.file_id}" src="/api/from-downloads/play/${p.file_id}" controls autoplay playsinline
+      ${p.cover ? `poster="/api/download/files/${p.cover}"` : ''}></video></div>
+    <div class="play-info">${info}</div>`;
+}
+
+function stepPlayer(d) {
+  const list = playable();
+  const i = list.findIndex((p) => p.file_id === state.dl.playing);
+  const next = list[i + d];
+  if (next) { state.dl.playing = next.file_id; renderPlayer(); }
+}
+
+function onPlayerClick(e) {
+  const t = e.target;
+  if (t === $('#play-dialog')) { $('#play-dialog').close(); return; }
+  const s = t.closest('[data-play-step]');
+  if (s) { stepPlayer(Number(s.dataset.playStep)); return; }
+  if (t.closest('[data-play-close]')) { $('#play-dialog').close(); return; }
+  const b = t.closest('[data-dl-bucket]');
+  if (b) {
+    const p = state.dl.list.posts.find((x) => x.file_id === Number(b.dataset.dlBucket));
+    if (p) toggleBucket([p], !state.dl.bucket.has(p.path));
+    return;
+  }
+  const o = t.closest('[data-play-open]');
+  if (o) { $('#play-dialog').close(); openDetail(Number(o.dataset.playOpen)); }
+}
+
+function bucketLink() {
+  const n = state.dl.bucket.size;
+  return `<a class="btn small dl-bucket-link${n ? ' has' : ''}" href="/reel-generator#bucket" title="Make reels of the videos in the bucket">
+    ${icon('bucket')}Bucket${n ? ` <em>${num(n)}</em>` : ''}</a>`;
 }
 
 function renderDlList(box) {
@@ -1222,6 +1349,7 @@ function renderDlList(box) {
       <button class="btn small" data-dl-back>${icon('left')}All downloads</button>
       <span class="dl-path" title="${esc(L.folder)}">${icon('folder')}<span><bdi>${esc(L.folder)}</bdi></span></span>
       <span class="spacer"></span>
+      ${bucketLink()}
       <div class="seg dl-filter" role="group" aria-label="Show">${DL_FILTERS.map(([k, label]) =>
     `<button data-dl-filter="${k}" class="${state.dl.filter === k ? 'on' : ''}" ${counts[k] || k === 'all' ? '' : 'disabled'}>${label}<em>${num(counts[k])}</em></button>`).join('')}</div>
     </div>
@@ -1231,6 +1359,7 @@ function renderDlList(box) {
       <button class="bulk-x" data-dl-clear title="Clear selection (Esc)" aria-label="Clear selection">${icon('x')}</button>
       <b aria-live="polite">${num(n)} selected</b>
       ${n < pickable.size ? `<button class="btn small" data-dl-pickall>Select all ${num(pickable.size)}</button>` : ''}
+      <button class="btn small" data-dl-bucketsel>${icon('bucket')}Add to bucket</button>
       <button class="btn small" data-dl-addsel="0">Add only</button>
       <button class="btn small primary" data-dl-addsel="1">${icon('spark')}Add &amp; analyze</button>
     </div>`;
@@ -1278,6 +1407,20 @@ function onDownloadsClick(e) {
   if (t.closest('[data-dl-pickall]')) {
     state.dl.list.posts.filter(dlPickable).forEach((p) => state.dl.picked.add(p.file_id));
     renderDownloads();
+    return;
+  }
+  const play = t.closest('[data-dl-play]');
+  if (play) { openPlayer(Number(play.dataset.dlPlay)); return; }
+  const bk = t.closest('[data-dl-bucket]');
+  if (bk) {
+    const p = state.dl.list.posts.find((x) => x.file_id === Number(bk.dataset.dlBucket));
+    if (p) toggleBucket([p], !state.dl.bucket.has(p.path));
+    return;
+  }
+  if (t.closest('[data-dl-bucketsel]')) {
+    const posts = state.dl.list.posts.filter((p) => state.dl.picked.has(p.file_id));
+    state.dl.picked.clear();
+    toggleBucket(posts, true);
     return;
   }
   const sel = t.closest('[data-dl-addsel]');
@@ -2463,6 +2606,9 @@ function init() {
   });
 
   // Drawer
+  // Player (Downloads → a list → ▶)
+  $('#play-dialog').addEventListener('click', onPlayerClick);
+  $('#play-dialog').addEventListener('close', () => { $('#play-body').innerHTML = ''; state.dl.playing = null; });
   $('#drawer').addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (b && !b.disabled) onDrawerAction(b, e); });
   $('#drawer').addEventListener('input', (e) => { if (e.target.matches('.seg-text')) autosize(e.target); });
   $('#scrim').addEventListener('click', closeDetail);
@@ -2511,6 +2657,10 @@ function init() {
   // Keyboard
   document.addEventListener('keydown', (e) => {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
+    if ($('#play-dialog').open) {
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); stepPlayer(e.key === 'ArrowLeft' ? -1 : 1); }
+      return;
+    }
     if (e.key === '/' && !typing && !$('#add-dialog').open) { e.preventDefault(); $('#search').focus(); return; }
     if (e.key === 'Escape' && !state.open && state.selected.size && !document.querySelector('dialog[open]')) { clearSelection(); return; }
     if (e.key === 'Escape' && !state.open && state.page === 'downloads' && state.dl.picked.size && !document.querySelector('dialog[open]')) {

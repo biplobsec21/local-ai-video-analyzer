@@ -29,8 +29,9 @@ function blankForm() {
     file: null, // { path, name, size, reel_export_id }
     title: '',
     description: '',
-    tags: '',
+    tags: [],
     privacy: 'private',
+    account_id: null, // the channel it goes to (the one on screen by default)
     made_for_kids: localStorage.getItem('pfKids') === null ? null : localStorage.getItem('pfKids') === '1',
     category_id: localStorage.getItem('pfCategory') || '22',
   };
@@ -155,10 +156,8 @@ function renderPanel() {
   const view = !yt.client ? 'setup' : !state.account ? 'connect' : 'connected';
   if (view === 'connected') {
     if (state.drawn !== `connected:${state.account.id}`) {
-      if ($('#yt-form')) readForm(); // keep what was typed when switching channels
       $('#panel').innerHTML = connectedView();
       state.drawn = `connected:${state.account.id}`;
-      renderForm();
       renderVideos();
     }
     renderAccounts();
@@ -247,12 +246,9 @@ function connectedView() {
     <div id="yt-find"></div>
     <div id="yt-banner"></div>
     <div id="yt-channel" class="card channel"></div>
-    <div class="yt-grid">
-      <form id="yt-form" class="card upload" novalidate></form>
-      <div class="card queue">
-        <div class="card-title"><h3>Uploads</h3><span id="yt-up-sub" class="muted"></span></div>
-        <div id="yt-uploads" class="ups"></div>
-      </div>
+    <div class="card queue">
+      <div class="card-title"><h3>Uploads</h3><span id="yt-up-sub" class="muted"></span></div>
+      <div id="yt-uploads" class="ups"></div>
     </div>
     <div class="card videos">
       <div class="card-title"><h3>Recent videos</h3>
@@ -389,6 +385,7 @@ function renderChannel() {
       <div><dt>Videos</dt><dd>${count(a.video_count)}</dd></div>
     </dl>
     <div class="acts">
+      <button class="btn primary up-open" type="button" ${a.status !== 'connected' ? 'disabled' : ''}>${icon('up')} ${hasDraft() ? 'Continue upload' : 'New upload'}</button>
       ${ext(a.url, 'Channel')}
       ${ext('https://studio.youtube.com/', 'Studio')}
       <button id="yt-disconnect" class="icon-btn" type="button" title="Disconnect this channel" aria-label="Disconnect ${esc(a.handle || a.title || 'this channel')}">${icon('unplug')}</button>
@@ -400,126 +397,250 @@ function renderChannel() {
     : '';
 }
 
-/* ---------- upload form ---------- */
+/* ---------- upload panel ----------
+   "New upload" opens a panel from the right: the video on the left, its details on the right, and a footer that says
+   what's still missing. Closing it keeps the draft; Esc or a click outside closes it. */
 const CATEGORIES = [['22', 'People & Blogs'], ['27', 'Education'], ['24', 'Entertainment'], ['29', 'Nonprofits & Activism'],
   ['26', 'Howto & Style'], ['25', 'News & Politics'], ['1', 'Film & Animation'], ['10', 'Music'], ['19', 'Travel & Events']];
+const PRIVACY = [
+  ['private', 'Private', 'Only you, and people you invite'],
+  ['unlisted', 'Unlisted', 'Anyone with the link'],
+  ['public', 'Public', 'Everyone on YouTube'],
+];
+const hasDraft = () => Boolean(state.form.file || state.form.title.trim() || state.form.description.trim() || state.form.tags.length);
+const target = () => state.accounts.find((a) => a.id === state.form.account_id) || state.account;
+
+function openUpload() {
+  const d = $('#upload');
+  if (!d || !state.account) return;
+  const ok = state.accounts.filter((a) => a.status === 'connected');
+  if (!ok.some((a) => a.id === state.form.account_id)) state.form.account_id = (state.account.status === 'connected' ? state.account : ok[0] || state.account).id;
+  renderForm();
+  if (!d.open) d.showModal();
+  document.documentElement.classList.add('drawer-open');
+  (state.form.file ? $('#f-title') : $('[data-reel], #f-pick'))?.focus();
+}
+
+function closeUpload() {
+  const d = $('#upload');
+  if (!d?.open) return;
+  readForm();
+  d.close();
+}
 
 function renderForm() {
-  const f = state.form;
   const el = $('#yt-form');
   if (!el) return;
-  const reels = state.reels.slice(0, 6);
+  const f = state.form;
+  const to = target();
+  const ok = state.accounts.filter((a) => a.status === 'connected');
   el.innerHTML = `
-    <div class="card-title"><h3>New upload</h3></div>
-    ${f.file ? `<div class="chosen">
-        <video src="${API}/preview?path=${encodeURIComponent(f.file.path)}" preload="metadata" muted playsinline controls></video>
-        <div class="chosen-text">
-          <b title="${esc(f.file.path)}">${esc(f.file.name)}</b>
-          <small class="muted">${[f.file.reel_export_id ? 'From Reel Generator' : '', bytes(f.file.size), f.file.duration ? secs(f.file.duration) : ''].filter(Boolean).join(' · ')}</small>
-          <button id="f-change" class="btn small" type="button">Change video</button>
-        </div>
-      </div>`
-      : `<div class="choose">
-        <p class="lbl">Video</p>
-        ${reels.length ? `<div class="reels">${reels.map((r) => `<button type="button" class="reel" data-reel="${r.id}">
-            ${icon('reel')}<span><b>${esc(r.project_name || r.file_name)}</b>
-            <small class="muted">${[secs(r.duration), bytes(r.size_bytes), ago(r.created_at)].filter(Boolean).join(' · ')}</small></span></button>`).join('')}</div>`
-          : '<p class="muted small-note">Reels you export in the Reel Generator show up here.</p>'}
-        <button id="f-pick" class="btn" type="button">${icon('folder')} Choose a file…</button>
-      </div>`}
-    <label class="field"><span>Title <span class="count" id="c-title"></span></span>
-      <input id="f-title" type="text" maxlength="100" value="${esc(f.title)}" placeholder="What the video is about" required></label>
-    <label class="field"><span>Description <span class="count" id="c-desc"></span></span>
-      <textarea id="f-desc" rows="4" placeholder="Say more about the video. Hashtags go here too.">${esc(f.description)}</textarea></label>
-    <label class="field"><span>Tags <span class="opt">comma between tags</span> <span class="count" id="c-tags"></span></span>
-      <input id="f-tags" type="text" value="${esc(f.tags)}" placeholder="islam, dua, reminder" autocomplete="off"></label>
-    <div class="row2">
-      <fieldset class="field"><legend>Visibility</legend>
-        <div class="seg" role="radiogroup">
-          ${['private', 'unlisted', 'public'].map((p) => `<label><input type="radio" name="privacy" value="${p}" ${f.privacy === p ? 'checked' : ''}><span>${p[0].toUpperCase() + p.slice(1)}</span></label>`).join('')}
-        </div>
-      </fieldset>
-      <label class="field"><span>Category</span>
-        <select id="f-cat">${CATEGORIES.map(([id, n]) => `<option value="${id}" ${f.category_id === id ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-    </div>
-    <p class="note">${icon('lock')}<span>Until Google audits your API project, YouTube keeps videos uploaded through it
-      <b>private</b>, whatever you choose here. ${ext('https://support.google.com/youtube/contact/yt_api_form', 'Request the audit', 'link')}</span></p>
-    <fieldset class="field"><legend>Made for kids? <span class="opt">YouTube requires an answer</span></legend>
-      <div class="seg" role="radiogroup">
-        <label><input type="radio" name="kids" value="0" ${f.made_for_kids === false ? 'checked' : ''}><span>No, it’s not made for kids</span></label>
-        <label><input type="radio" name="kids" value="1" ${f.made_for_kids === true ? 'checked' : ''}><span>Yes, it’s made for kids</span></label>
+    <header class="dr-head">
+      <div class="dr-title">
+        <h2 id="upload-title">New upload</h2>
+        <label class="to">${to ? avatar(to, 'to-pic') : ''}<span class="sr">Upload to</span>
+          <select id="f-account" aria-label="Channel to upload to">${ok.map((a) => `<option value="${a.id}" ${a.id === to?.id ? 'selected' : ''}>${esc(a.title || a.handle)}${a.handle ? ` · ${esc(a.handle)}` : ''}</option>`).join('')}</select>
+        </label>
       </div>
-    </fieldset>
-    <p id="f-msg" class="msg" role="alert" hidden></p>
-    <div class="form-foot">
-      <button id="f-clear" class="btn ghost" type="button">Clear</button>
-      <button id="f-go" class="btn primary" type="submit">${icon('up')} Upload to YouTube</button>
-    </div>`;
+      <button id="up-close" class="icon-btn" type="button" title="Close (Esc). Your draft is kept." aria-label="Close">${icon('x')}</button>
+    </header>
+
+    <div class="dr-body">
+      <section class="dr-video" aria-labelledby="h-video">
+        <h3 id="h-video" class="sec"><span class="num">1</span>Video</h3>
+        <div id="f-video">${videoPane()}</div>
+      </section>
+
+      <section class="dr-details" aria-labelledby="h-details">
+        <h3 id="h-details" class="sec"><span class="num">2</span>Details</h3>
+        <label class="field"><span>Title <b class="req" aria-hidden="true">*</b><span class="count" id="c-title"></span></span>
+          <input id="f-title" type="text" maxlength="100" value="${esc(f.title)}" placeholder="Something people would search for" required autocomplete="off"></label>
+        <label class="field"><span>Description <span class="count" id="c-desc"></span></span>
+          <textarea id="f-desc" rows="6" placeholder="Tell viewers what the video is about. #Hashtags here show above the title.">${esc(f.description)}</textarea></label>
+        <div class="field"><span id="l-tags">Tags <span class="opt">Enter or comma after each</span><span class="count" id="c-tags"></span></span>
+          <div class="tags" id="f-tagbox">
+            ${f.tags.map((t, i) => `<span class="tag">${esc(t)}<button type="button" data-tag="${i}" aria-label="Remove tag ${esc(t)}">${icon('x')}</button></span>`).join('')}
+            <input id="f-tags" type="text" aria-labelledby="l-tags" placeholder="${f.tags.length ? '' : 'islam, dua, reminder'}" autocomplete="off">
+          </div>
+        </div>
+
+        <h3 class="sec"><span class="num">3</span>Audience and visibility</h3>
+        <fieldset class="field"><legend>Made for kids? <b class="req" aria-hidden="true">*</b> <span class="opt">YouTube requires an answer</span></legend>
+          <div class="opts two">
+            <label class="opt-card"><input type="radio" name="kids" value="0" ${f.made_for_kids === false ? 'checked' : ''}>
+              <span><b>No, it’s not made for kids</b><small>Comments and the usual features stay on</small></span></label>
+            <label class="opt-card"><input type="radio" name="kids" value="1" ${f.made_for_kids === true ? 'checked' : ''}>
+              <span><b>Yes, it’s made for kids</b><small>Comments and some features are turned off</small></span></label>
+          </div>
+        </fieldset>
+        <fieldset class="field"><legend>Visibility</legend>
+          <div class="opts three">
+            ${PRIVACY.map(([v, n, d]) => `<label class="opt-card"><input type="radio" name="privacy" value="${v}" ${f.privacy === v ? 'checked' : ''}>
+              <span><b>${n}</b><small>${d}</small></span></label>`).join('')}
+          </div>
+        </fieldset>
+        <p class="note">${icon('lock')}<span>Until Google audits your API project, YouTube keeps videos uploaded through it
+          <b>private</b>, whatever you choose here. You can change it in YouTube Studio later.
+          ${ext('https://support.google.com/youtube/contact/yt_api_form', 'Request the audit', 'link')}</span></p>
+        <label class="field cat"><span>Category</span>
+          <select id="f-cat">${CATEGORIES.map(([id, n]) => `<option value="${id}" ${f.category_id === id ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      </section>
+    </div>
+
+    <footer class="dr-foot">
+      <div id="f-ready" class="ready" aria-live="polite"></div>
+      <p id="f-msg" class="msg" role="alert" hidden></p>
+      <div class="dr-acts">
+        <button id="f-clear" class="btn ghost" type="button" ${hasDraft() ? '' : 'hidden'}>Discard draft</button>
+        <button id="f-later" class="btn" type="button">Close</button>
+        <button id="f-go" class="btn primary" type="submit" title="Upload (⌘ Return)">${icon('up')} <span id="f-go-label"></span></button>
+      </div>
+    </footer>`;
   counts();
 }
 
+function videoPane() {
+  const f = state.form;
+  if (f.file) {
+    return `<div class="player">
+        <video src="${API}/preview?path=${encodeURIComponent(f.file.path)}" preload="metadata" playsinline controls></video>
+      </div>
+      <div class="file-row">
+        ${icon('file')}<div class="grow"><b title="${esc(f.file.path)}">${esc(f.file.name)}</b>
+          <small class="muted">${[f.file.reel_export_id ? 'From Reel Generator' : '', bytes(f.file.size), f.file.duration ? secs(f.file.duration) : ''].filter(Boolean).join(' · ')}</small></div>
+        <button id="f-change" class="btn small" type="button">Change</button>
+      </div>`;
+  }
+  const reels = state.reels.slice(0, 8);
+  return `${reels.length ? `<p class="hint">Your latest reels from the Reel Generator</p>
+      <div class="reels">${reels.map((r) => `<button type="button" class="reel" data-reel="${r.id}" ${r.file_exists === false ? 'disabled title="The file is no longer there"' : ''}>
+        <span class="rthumb"><video src="${API}/preview?path=${encodeURIComponent(r.file_path)}#t=1" preload="metadata" muted playsinline tabindex="-1"></video>
+          ${r.duration ? `<i>${secs(r.duration)}</i>` : ''}</span>
+        <span class="rtext"><b>${esc(r.project_name || r.file_name)}</b><small class="muted">${[bytes(r.size_bytes), ago(r.created_at)].filter(Boolean).join(' · ')}</small></span>
+      </button>`).join('')}</div>`
+    : '<p class="hint">Reels you export in the Reel Generator show up here, ready to upload.</p>'}
+    <button id="f-pick" class="pick" type="button">${icon('folder')}<span><b>Choose a video on this Mac</b><small class="muted">MP4, MOV, WebM and more</small></span></button>`;
+}
+
+function renderVideoPane() {
+  const el = $('#f-video');
+  if (el) el.innerHTML = videoPane();
+  counts();
+}
+
+function pendingTag() { return ($('#f-tags')?.value || '').trim().replace(/^#/, ''); }
+
 function counts() {
-  const t = $('#f-title'); const d = $('#f-desc'); const g = $('#f-tags');
+  const t = $('#f-title'); const d = $('#f-desc');
   if (!t) return;
+  const f = state.form;
   const tl = t.value.length;
   const dl = new TextEncoder().encode(d.value).length;
-  const tags = splitTags(g.value);
+  const tags = [...f.tags, pendingTag()].filter(Boolean);
   const gl = tags.reduce((s, x) => s + x.length + (x.includes(' ') ? 2 : 0), 0) + Math.max(0, tags.length - 1);
   const set = (id, n, max) => { const el = $(id); el.textContent = `${n}/${max}`; el.classList.toggle('over', n > max); };
   set('#c-title', tl, 100);
   set('#c-desc', dl, 5000);
   set('#c-tags', gl, 500);
+  // what's still missing, shown next to the Upload button
+  const kids = $('input[name=kids]:checked');
+  const missing = [
+    !f.file && 'a video', !t.value.trim() && 'a title', !kids && 'the “made for kids” answer',
+  ].filter(Boolean);
+  const over = dl > 5000 || gl > 500 || /[<>]/.test(t.value + d.value);
+  const ready = !missing.length && !over;
+  $('#f-ready').innerHTML = ready
+    ? `<span class="ok">${icon('check')} Ready to upload to <b>${esc(target()?.title || 'YouTube')}</b></span>`
+    : over ? `<span class="warn">${icon('warn')} ${/[<>]/.test(t.value + d.value) ? 'YouTube doesn’t allow < or > in the title or description.' : 'Something is over YouTube’s limit.'}</span>`
+      : `<span class="todo">Still needed: ${missing.join(', ')}</span>`;
+  const priv = $('input[name=privacy]:checked')?.value || 'private';
+  $('#f-go-label').textContent = `Upload as ${priv}`;
+  $('#f-go').setAttribute('aria-disabled', String(!ready));
+  $('#f-go').classList.toggle('off', !ready);
+  $('#f-clear').hidden = !(f.file || t.value.trim() || d.value.trim() || tags.length);
 }
-const splitTags = (s) => s.split(',').map((x) => x.trim().replace(/^#/, '')).filter(Boolean);
+
+function addTags(text) {
+  const f = state.form;
+  for (const t of text.split(',').map((x) => x.trim().replace(/^#/, '')).filter(Boolean)) {
+    if (!f.tags.some((x) => x.toLowerCase() === t.toLowerCase())) f.tags.push(t);
+  }
+}
+
+function redrawTags() {
+  const box = $('#f-tagbox');
+  if (!box) return;
+  box.querySelectorAll('.tag').forEach((n) => n.remove());
+  box.insertAdjacentHTML('afterbegin', state.form.tags.map((t, i) => `<span class="tag">${esc(t)}<button type="button" data-tag="${i}" aria-label="Remove tag ${esc(t)}">${icon('x')}</button></span>`).join(''));
+  $('#f-tags').placeholder = state.form.tags.length ? '' : 'islam, dua, reminder';
+  counts();
+}
 
 function readForm() {
   const f = state.form;
-  f.title = $('#f-title')?.value ?? f.title;
-  f.description = $('#f-desc')?.value ?? f.description;
-  f.tags = $('#f-tags')?.value ?? f.tags;
+  if (!$('#f-title')) return;
+  f.title = $('#f-title').value;
+  f.description = $('#f-desc').value;
+  if (pendingTag()) { addTags($('#f-tags').value); $('#f-tags').value = ''; }
   f.privacy = $('input[name=privacy]:checked')?.value || 'private';
   const kids = $('input[name=kids]:checked')?.value;
   f.made_for_kids = kids == null ? null : kids === '1';
   f.category_id = $('#f-cat')?.value || '22';
+  f.account_id = Number($('#f-account')?.value) || f.account_id;
 }
 
 function formMsg(text) {
   const m = $('#f-msg');
+  if (!m) return;
   m.textContent = text || '';
   m.hidden = !text;
+}
+
+function chooseFile(file) {
+  readForm();
+  const f = state.form;
+  f.file = file;
+  if (!f.title.trim()) f.title = (file.title || file.name.replace(/\.[^.]+$/, '')).slice(0, 100);
+  if (!f.description.trim() && file.text) f.description = file.text.slice(0, 4500);
+  if ($('#upload')?.open) {
+    $('#f-title').value = f.title;
+    $('#f-desc').value = f.description;
+    renderVideoPane();
+    $('#f-title').focus();
+  }
 }
 
 function chooseReel(id) {
   const r = state.reels.find((x) => String(x.id) === String(id));
   if (!r) return;
-  readForm();
-  const f = state.form;
-  f.file = { path: r.file_path, name: r.file_name, size: r.size_bytes, duration: r.duration, reel_export_id: r.id };
-  if (!f.title.trim()) f.title = (r.project_name || r.file_name.replace(/\.[^.]+$/, '')).slice(0, 100);
-  if (!f.description.trim() && r.text) f.description = r.text.slice(0, 4500);
-  renderForm();
+  chooseFile({ path: r.file_path, name: r.file_name, size: r.size_bytes, duration: r.duration, reel_export_id: r.id,
+    title: r.project_name, text: r.text });
 }
 
 async function submitUpload(e) {
-  e.preventDefault();
+  e?.preventDefault();
   readForm();
   const f = state.form;
-  if (!f.file) return formMsg('Choose a video first.');
-  if (!f.title.trim()) { $('#f-title').focus(); return formMsg('Give the video a title.'); }
-  if (f.made_for_kids === null) return formMsg('Say whether the video is made for kids: YouTube requires an answer.');
+  if (!f.file) { formMsg('Choose a video first.'); return; }
+  if (!f.title.trim()) { $('#f-title').focus(); formMsg('Give the video a title.'); return; }
+  if (f.made_for_kids === null) { $('input[name=kids]')?.focus(); formMsg('Say whether the video is made for kids: YouTube requires an answer.'); return; }
+  if ($('#f-go').classList.contains('off')) { formMsg('Fix what’s marked above first.'); return; }
   formMsg('');
   const btn = $('#f-go');
   btn.disabled = true;
+  const to = target();
   try {
-    await send(`/youtube/accounts/${state.account.id}/uploads`, 'POST', {
-      file_path: f.file.path, title: f.title, description: f.description, tags: splitTags(f.tags),
+    await send(`/youtube/accounts/${to.id}/uploads`, 'POST', {
+      file_path: f.file.path, title: f.title, description: f.description, tags: f.tags,
       privacy: f.privacy, category_id: f.category_id, made_for_kids: f.made_for_kids, reel_export_id: f.file.reel_export_id || null,
     });
     localStorage.setItem('pfKids', f.made_for_kids ? '1' : '0');
     localStorage.setItem('pfCategory', f.category_id);
     state.form = blankForm();
-    renderForm();
-    toast('Added to uploads');
+    $('#upload').close();
+    toast(`Uploading to ${to.title || to.handle}. You can keep working.`);
+    if (to.id !== state.account.id) selectAccount(to.id);
+    else loadUploads();
     tick(); // poll quickly while it uploads
   } catch (err) {
     formMsg(err.message);
@@ -539,8 +660,9 @@ function renderUploads() {
   const items = state.uploads;
   $('#yt-up-sub').textContent = items.length ? `${items.length}` : '';
   if (!items.length) {
-    el.innerHTML = `<div class="empty">${icon('up')}<p class="muted">Nothing uploaded from here yet. Choose a reel and
-      press <b>Upload to YouTube</b>; it carries on even if you leave this page.</p></div>`;
+    el.innerHTML = `<div class="empty">${icon('up')}<p class="muted">Nothing uploaded from here yet. Uploads carry on in
+      the background, even if you leave this page.</p>
+      <button class="btn primary up-open" type="button" ${state.account.status !== 'connected' ? 'disabled' : ''}>${icon('up')} Upload a video</button></div>`;
     return;
   }
   el.innerHTML = items.map((u) => {
@@ -673,13 +795,13 @@ async function loadReels() {
     state.reels = (await api('/reels')).items;
   } catch { state.reels = []; }
   const want = new URLSearchParams(location.search).get('file');
-  if (want && !state.form.file) {
+  if (want) {
+    history.replaceState(null, '', location.pathname);
     const r = state.reels.find((x) => x.file_path === want);
     if (r) chooseReel(r.id);
-    else state.form.file = { path: want, name: base(want) };
-    history.replaceState(null, '', location.pathname);
-  }
-  if (!state.form.file || $('#yt-form .choose')) { readForm(); renderForm(); }
+    else chooseFile({ path: want, name: base(want) });
+    if (state.account?.status === 'connected') openUpload();
+  } else if ($('#upload')?.open && !state.form.file) renderVideoPane();
 }
 
 /* Poll: quickly while waiting for a sign-in or uploading, slowly otherwise. */
@@ -793,12 +915,17 @@ function bind() {
     if (t.dataset.reel) { chooseReel(t.dataset.reel); return; }
     if (t.dataset.dir !== undefined) { browse(t.dataset.dir); return; }
     if (t.dataset.file) {
-      state.form.file = { path: t.dataset.file, name: base(t.dataset.file), size: Number(t.dataset.size) };
-      if (!state.form.title.trim()) state.form.title = base(t.dataset.file).replace(/\.[^.]+$/, '').slice(0, 100);
       $('#picker').close();
-      renderForm();
+      chooseFile({ path: t.dataset.file, name: base(t.dataset.file), size: Number(t.dataset.size) });
       return;
     }
+    if (t.dataset.tag !== undefined) {
+      state.form.tags.splice(Number(t.dataset.tag), 1);
+      redrawTags();
+      $('#f-tags').focus();
+      return;
+    }
+    if (t.classList.contains('up-open')) { openUpload(); return; }
     switch (t.id) {
       case 'yt-connect': case 'yt-reconnect': case 'find-connect': case 'yt-email': connect(); break;
       case 'find-hide': localStorage.setItem('pfFindHidden', state.data.platforms[0].expected || ''); renderFind(); break;
@@ -818,7 +945,11 @@ function bind() {
           .then((ok) => ok && api('/youtube/client', { method: 'DELETE' }).then(load));
         break;
       case 'f-pick': case 'f-change': openPicker(); break;
-      case 'f-clear': state.form = blankForm(); renderForm(); break;
+      case 'f-clear':
+        ask('Discard this draft?', 'The chosen video, title, description and tags are cleared. Nothing is uploaded.', 'Discard')
+          .then((ok) => { if (ok) { const to = state.form.account_id; state.form = blankForm(); state.form.account_id = to; renderForm(); } });
+        break;
+      case 'up-close': case 'f-later': closeUpload(); break;
       case 'pk-up': browse(picker.parent || ''); break;
       case 'pk-places': browse(''); break;
       case 'pk-cancel': $('#picker').close(); break;
@@ -826,14 +957,24 @@ function bind() {
     }
   });
   document.addEventListener('submit', (e) => { if (e.target.id === 'yt-form') submitUpload(e); });
-  document.addEventListener('input', (e) => { if (e.target.closest('#yt-form')) counts(); });
+  document.addEventListener('input', (e) => {
+    if (e.target.id === 'f-tags' && e.target.value.includes(',')) { addTags(e.target.value); e.target.value = ''; redrawTags(); return; }
+    if (e.target.closest('#yt-form')) counts();
+  });
   document.addEventListener('change', (e) => {
+    if (e.target.id === 'f-account') { readForm(); renderForm(); }
+    if (e.target.name === 'kids' || e.target.name === 'privacy') counts();
     if (e.target.id === 'client-file') addClient(e.target.files[0]);
     if (e.target.id === 'yt-expected') saveExpected(e.target);
   });
   document.addEventListener('keydown', (e) => {
     if (e.target.id === 'client-drop' && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); $('#client-file').click(); }
     if (e.target.id === 'pk-path' && e.key === 'Enter') { e.preventDefault(); browse(e.target.value.trim()); }
+    if (e.target.id === 'f-tags') {
+      if (e.key === 'Enter') { e.preventDefault(); if (pendingTag()) { addTags(e.target.value); e.target.value = ''; redrawTags(); } }
+      if (e.key === 'Backspace' && !e.target.value && state.form.tags.length) { state.form.tags.pop(); redrawTags(); }
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && $('#upload')?.open) { e.preventDefault(); submitUpload(); }
   });
   // drop the client file on the drop box (or anywhere while setting up)
   document.addEventListener('dragover', (e) => {
@@ -849,6 +990,14 @@ function bind() {
     addClient(e.dataTransfer.files[0]);
   });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+  // the upload panel: Esc or a click on the dimmed page closes it and keeps the draft
+  const dr = $('#upload');
+  dr.addEventListener('cancel', (e) => { e.preventDefault(); closeUpload(); });
+  dr.addEventListener('click', (e) => { if (e.target === dr) closeUpload(); });
+  dr.addEventListener('close', () => { document.documentElement.classList.remove('drawer-open'); if (state.account) renderChannel(); });
+  document.addEventListener('focusout', (e) => {
+    if (e.target.id === 'f-tags' && pendingTag()) { addTags(e.target.value); e.target.value = ''; redrawTags(); }
+  });
 }
 
 bind();

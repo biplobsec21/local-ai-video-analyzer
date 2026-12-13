@@ -621,7 +621,13 @@ own, so uploads go straight from this Mac to your channel. The Platforms page wa
 - **Disconnect** tells Google to end the app's access to that channel and removes its sign-in from the Keychain; the
   upload list and your other channels stay.
 
-The Reel Generator's reel list has an **Upload** button that opens Platforms with the exported file chosen
+**New upload** (on the channel card) opens the upload panel from the right: your latest Reel Generator exports (or any
+video on this Mac) and a preview on the left; title, description, tags (Enter or comma after each), "made for kids",
+visibility and category on the right; the channel to upload to at the top. The footer says what's still missing, and
+⌘ Return uploads. Closing the panel (Esc, Close or a click outside) keeps the draft; the button then says
+**Continue upload**. Uploads carry on in the background and show in the Uploads list.
+
+The Reel Generator's reel list has an **Upload** button that opens the upload panel with the exported file chosen
 (`/platforms?file=<path>`).
 
 `data/platforms.db` holds `accounts` (connected channels: id, @handle, title, subscribers, status), `uploads` (every

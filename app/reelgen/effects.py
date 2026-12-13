@@ -139,8 +139,10 @@ def clean_overlays(raw) -> list[dict]:
     return out
 
 POSITIONS = ("bottom", "middle", "top")
+DIM_MAX = 90  # a fully black frame would hide the footage
 
 # Making the text stand out, all 0-100 (0 = off):
+#   dim             a black layer over all of the footage (under the text), dim % opaque
 #   vignette        the frame's edges darken
 #   backdrop        a soft dark band behind the subtitles
 #   backdrop_blur   the footage behind the subtitles is blurred, in the same soft band
@@ -154,6 +156,7 @@ DEFAULT_SETTINGS = {
     "transition": "cut",
     "transition_seconds": 0.4,
     "vignette": 0,
+    "dim": 0,
     "subtitles": {
         "show": True,
         "font": "auto",
@@ -198,6 +201,7 @@ def clean_settings(raw: dict | None, base: dict | None = None) -> dict:
         "transition": _pick(raw.get("transition"), TRANSITIONS, base["transition"]),
         "transition_seconds": round(_num(raw.get("transition_seconds"), 0.1, 1.5, base["transition_seconds"]), 2),
         "vignette": round(_num(raw.get("vignette"), 0, 100, base.get("vignette", 0))),
+        "dim": round(_num(raw.get("dim"), 0, DIM_MAX, base.get("dim", 0))),
     }
     sub_raw, sub_base = raw.get("subtitles") or {}, base["subtitles"]
     font = sub_raw.get("font")

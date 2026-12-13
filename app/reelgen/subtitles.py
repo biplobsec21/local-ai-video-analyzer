@@ -85,6 +85,7 @@ def layout(transcript: dict | None, settings: dict) -> dict:
 
 def fx(settings: dict, resolved: dict) -> dict:
     """The frame effects that make the text stand out, in output pixels:
+    dim       alpha of a black layer over the whole frame
     vignette  darkest alpha at the corners. Alpha at elliptical distance d from the centre (0 centre, 1 corner):
               vignette * clip((d - VIGNETTE_INNER) / (1 - VIGNETTE_INNER), 0, 1) ** 1.5
     backdrop  a horizontal band around the text: weight m = 1 - smoothstep(BACKDROP_CORE, 1, |y - center| / half);
@@ -92,7 +93,7 @@ def fx(settings: dict, resolved: dict) -> dict:
     width, height = effects.size_of(settings)
     style = settings["subtitles"]
     out = {"vignette": round(settings.get("vignette", 0) / 100 * VIGNETTE_ALPHA, 3), "inner": VIGNETTE_INNER,
-           "backdrop": None}
+           "dim": round(settings.get("dim", 0) / 100, 3), "backdrop": None}
     if style["show"] and (style["backdrop"] or style["backdrop_blur"]):
         line = resolved["size"] * LINE
         if style["position"] == "bottom":

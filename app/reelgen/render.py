@@ -118,17 +118,20 @@ def _vignette(fx: dict) -> str:
 
 def fx_images(ffmpeg: str, fx: dict, w: int, h: int, work: Path) -> dict:
     """Still images for the effects that make the text stand out, made once per export:
-    shade.png  black with the alpha of the vignette and the backdrop band together (laid over the footage)
+    shade.png  black with the alpha of the dark overlay, the vignette and the backdrop band together (laid over
+               the footage)
     band.png   grey: where the footage is blurred (the backdrop band), for alphamerge"""
     out: dict = {}
     parts = []
+    if fx.get("dim"):
+        parts.append(f"{fx['dim']}")
     if fx.get("vignette"):
         parts.append(_vignette(fx))
     if fx.get("backdrop") and fx["backdrop"]["shade"]:
         parts.append(f"({fx['backdrop']['shade']}*{_band(fx)})")
     jobs = []
     if parts:
-        alpha = parts[0] if len(parts) == 1 else f"(1-(1-{parts[0]})*(1-{parts[1]}))"
+        alpha = parts[0] if len(parts) == 1 else "(1-" + "*".join(f"(1-{p})" for p in parts) + ")"
         jobs.append(("shade", "rgba", f"geq=r=0:g=0:b=0:a='255*{alpha}'"))
     if fx.get("backdrop") and fx["backdrop"]["blur"]:
         jobs.append(("band", "gray", f"geq=lum='255*{_band(fx)}'"))

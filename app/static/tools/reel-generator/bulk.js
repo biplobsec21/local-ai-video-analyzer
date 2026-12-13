@@ -24,6 +24,26 @@ const size = (n) => (n == null ? '' : n < 1e6 ? `${Math.max(1, Math.round(n / 1e
 const base = (p) => p.split('/').pop();
 const stem = (p) => base(p).replace(/\.[^.]+$/, '');
 
+/* ---------- the look of the drafts: a preset, then a few quick changes ---------- */
+// Each preset changes these over "your default" (the settings new reels get, set in the editor).
+const LOOKS = [
+  { id: 'default', name: 'Your default', note: 'As set in the editor', s: {} },
+  { id: 'centered', name: 'Centered on dark', note: 'Big text, dark footage',
+    s: { dim: 55, subtitles: { position: 'middle', size: 12, words: 3, outline: 2, backdrop: 0, box_opacity: 0 } } },
+  { id: 'boxed', name: 'Boxed words', note: 'Bold text in a box',
+    s: { dim: 15, subtitles: { position: 'middle', size: 11, words: 2, outline: 0, box: 'black', box_opacity: 75, backdrop: 0 } } },
+  { id: 'classic', name: 'Classic bottom', note: 'Clean footage',
+    s: { dim: 0, subtitles: { position: 'bottom', size: 8, words: 3, outline: 5, backdrop: 0, box_opacity: 0 } } },
+];
+const SIZES = { 8: 'M', 11: 'L', 14: 'XL' };
+const POS = { top: 'Top', middle: 'Middle', bottom: 'Bottom' };
+const COLOR = { white: '#FFFFFF', yellow: '#FFFF00', green: '#00FF00', cyan: '#00FFFF', orange: '#FFA500', pink: '#FF69B4', red: '#FF0000', black: '#000000' };
+const merge = (a, b) => ({ ...a, ...b, subtitles: { ...(a.subtitles || {}), ...(b.subtitles || {}) } });
+
+function loadLook() {
+  try { return JSON.parse(localStorage.getItem('rgBulkLook')) || null; } catch { return null; }
+}
+
 const st = {
   lists: null, // Download Any Content lists
   view: null, // { kind: 'list', id } | { kind: 'folder', path }
@@ -39,7 +59,22 @@ const st = {
   skipMade: true,
   busy: false,
   onDone: null,
+  defaults: null, // the settings new reels get (from /catalog)
+  look: loadLook() || { preset: 'centered', edits: {} }, // edits: dim, position, size, words over the preset
 };
+
+// The settings the drafts are made with: default, then the preset, then the quick changes.
+function lookSettings() {
+  const preset = LOOKS.find((l) => l.id === st.look.preset) || LOOKS[0];
+  const e = st.look.edits || {};
+  const sub = {};
+  if (e.position) sub.position = e.position;
+  if (e.size) sub.size = e.size;
+  if (e.words) sub.words = e.words;
+  return merge(merge(st.defaults || { subtitles: {} }, preset.s), { ...(e.dim != null ? { dim: e.dim } : {}), subtitles: sub });
+}
+
+function saveLook() { localStorage.setItem('rgBulkLook', JSON.stringify(st.look)); }
 
 /* ---------- open / close ---------- */
 export function openBulk({ onDone } = {}) {
@@ -49,6 +84,9 @@ export function openBulk({ onDone } = {}) {
   d.showModal();
   document.documentElement.classList.add('drawer-open');
   if (!st.lists) loadLists();
+  if (!st.defaults) {
+    api('/catalog').then((c) => { st.defaults = c.default_settings; renderTray(); }).catch(() => {});
+  }
 }
 
 function close() { $('#bulk').close(); }
@@ -260,6 +298,7 @@ function renderTray() {
       </div>`).join('')
       : `<div class="bk-tray-empty">${I.spark}<p>Click videos to select them. Select from several lists and folders; they
           all go in one batch.</p></div>`}</div>
+    ${lookHtml(items)}
     <div class="bk-opts">
       <label class="field"><span>Batch name</span>
         <input id="bk-name" type="text" maxlength="120" value="${esc(st.name)}" placeholder="Shown above your reels" autocomplete="off"></label>
@@ -270,6 +309,56 @@ function renderTray() {
       <p class="muted small">${n ? `About ${Math.max(1, Math.round((secs * 0.6 + n * 20) / 60))} min on this Mac. You can keep working; drafts appear in your list as they're ready.` : 'Nothing selected yet.'}</p>
       <button type="button" class="btn primary big" data-bk="go" ${n && !st.busy ? '' : 'disabled'}>
         ${st.busy ? '<span class="spin"></span> Adding…' : `${I.spark} Generate ${n || ''} draft${n === 1 ? '' : 's'}`}</button>
+    </div>`;
+}
+
+/* a 9:16 thumbnail drawn like the reel: the footage, the dark overlay, the subtitle at its place and size */
+function miniReel(s, pic, big = false) {
+  const sub = s.subtitles || {};
+  const top = sub.position === 'top' ? `${sub.margin ?? 22}%` : sub.position === 'middle' ? '50%' : `${100 - (sub.margin ?? 22)}%`;
+  const box = sub.box_opacity ? `background:${COLOR[sub.box] || '#000'}${Math.round(sub.box_opacity * 2.55).toString(16).padStart(2, '0')};` : '';
+  const stroke = sub.outline ? `-webkit-text-stroke:${Math.min(sub.outline, 6) * (big ? 0.18 : 0.08)}px #000;paint-order:stroke fill;` : '';
+  const words = ['Your', 'words', 'here'].slice(0, Math.max(1, Math.min(3, sub.words || 3)));
+  return `<span class="mr${big ? ' big' : ''}" style="--fs:${sub.size || 8}">
+      ${pic ? `<img src="${pic}" alt="" loading="lazy">` : '<i class="mr-bg"></i>'}
+      <i class="mr-dim" style="opacity:${(s.dim || 0) / 100}"></i>
+      <span class="mr-text" style="top:${top};${box}${stroke}">${words.map((w, i) => `<b style="color:${i === 1 ? COLOR[sub.highlight] || '#FF0' : COLOR[sub.color] || '#fff'}">${w}</b>`).join(' ')}</span>
+    </span>`;
+}
+
+function lookHtml(items) {
+  if (!st.defaults) return '<div class="bk-look"><div class="bk-look-head"><h4>Look</h4></div><span class="spin"></span></div>';
+  const first = items.find((x) => x.cover);
+  const pic = first ? cover(first.cover) : '';
+  const s = lookSettings();
+  const sub = s.subtitles;
+  const e = st.look.edits || {};
+  const edited = Object.keys(e).length > 0;
+  const sizeKey = Object.keys(SIZES).map(Number).reduce((a, b) => (Math.abs(b - sub.size) < Math.abs(a - sub.size) ? b : a));
+  return `<div class="bk-look">
+      <div class="bk-look-head"><h4>Look</h4>${edited ? '<button type="button" class="link" data-look-reset>Reset changes</button>' : ''}</div>
+      <div class="bk-presets" role="radiogroup" aria-label="Look of the drafts">
+        ${LOOKS.map((l) => {
+          const on = st.look.preset === l.id;
+          return `<button type="button" class="bk-preset${on ? ' on' : ''}" role="radio" aria-checked="${on}" data-look="${l.id}">
+            ${miniReel(merge(st.defaults, l.s), pic)}
+            <span class="bk-preset-text"><b>${esc(l.name)}</b><small>${on && edited ? 'Changed below' : esc(l.note)}</small></span></button>`;
+        }).join('')}
+      </div>
+      <div class="bk-tune">
+        ${miniReel(s, pic, true)}
+        <div class="bk-tune-ctl">
+          <label class="bk-range"><span>Dark overlay <b>${s.dim ? `${s.dim}%` : 'off'}</b></span>
+            <input type="range" min="0" max="90" step="5" value="${s.dim || 0}" data-tune="dim"></label>
+          <div class="bk-field"><span>Subtitle position</span>
+            <div class="bk-seg">${Object.entries(POS).map(([k, v]) => `<button type="button" class="${sub.position === k ? 'on' : ''}" data-tune="position" data-v="${k}">${v}</button>`).join('')}</div></div>
+          <div class="bk-field"><span>Text size</span>
+            <div class="bk-seg">${Object.entries(SIZES).map(([k, v]) => `<button type="button" class="${Number(k) === sizeKey ? 'on' : ''}" data-tune="size" data-v="${k}">${v}</button>`).join('')}</div></div>
+          <div class="bk-field"><span>Words at once</span>
+            <div class="bk-seg">${[1, 2, 3, 4].map((k) => `<button type="button" class="${sub.words === k ? 'on' : ''}" data-tune="words" data-v="${k}">${k}</button>`).join('')}</div></div>
+        </div>
+      </div>
+      <p class="bk-look-note muted">Every draft gets this look. You can still change any reel in the editor.</p>
     </div>`;
 }
 
@@ -317,6 +406,7 @@ async function generate() {
       source_kind: one ? one.kind : 'files',
       source_ref: one ? one.ref : null,
       skip_made: st.skipMade,
+      settings: st.defaults ? lookSettings() : null,
       items: items.map((x) => ({ path: x.path, title: x.title, download_file_id: x.download_file_id || null })),
     });
     const made = r.created.length;
@@ -351,6 +441,15 @@ dlg.addEventListener('click', (e) => {
   if (t.dataset.dir !== undefined) { openFolder(t.dataset.dir); return; }
   if (t.dataset.key !== undefined) { toggle(t.dataset.key, e.shiftKey); return; }
   if (t.dataset.unpick !== undefined) { st.picked.delete(t.dataset.unpick); refreshCards(); return; }
+  if (t.dataset.look) { st.look = { preset: t.dataset.look, edits: {} }; saveLook(); renderTray(); return; }
+  if (t.dataset.lookReset !== undefined) { st.look.edits = {}; saveLook(); renderTray(); return; }
+  if (t.dataset.tune && t.dataset.v) {
+    const v = t.dataset.tune === 'position' ? t.dataset.v : Number(t.dataset.v);
+    st.look.edits = { ...st.look.edits, [t.dataset.tune]: v };
+    saveLook();
+    renderTray();
+    return;
+  }
   switch (t.dataset.bk) {
     case 'close': close(); break;
     case 'up': openFolder(st.folder?.parent || ''); break;
@@ -381,8 +480,17 @@ dlg.addEventListener('input', (e) => {
     q.setSelectionRange(pos, pos);
   }
   if (e.target.id === 'bk-name') { st.name = e.target.value; st.nameTouched = true; }
+  if (e.target.dataset.tune === 'dim') { // live while dragging: only the preview and the label change
+    const dim = Number(e.target.value);
+    st.look.edits = { ...st.look.edits, dim };
+    $('.bk-tune .mr-dim').style.opacity = dim / 100;
+    e.target.previousElementSibling.querySelector('b').textContent = dim ? `${dim}%` : 'off';
+  }
 });
-dlg.addEventListener('change', (e) => { if (e.target.id === 'bk-skip') st.skipMade = e.target.checked; });
+dlg.addEventListener('change', (e) => {
+  if (e.target.id === 'bk-skip') st.skipMade = e.target.checked;
+  if (e.target.dataset.tune === 'dim') { saveLook(); renderTray(); } // the preset card notes "Changed below"
+});
 dlg.addEventListener('keydown', (e) => {
   if (e.target.id === 'bk-path' && e.key === 'Enter') { e.preventDefault(); openFolder(e.target.value.trim()); }
   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); generate(); }

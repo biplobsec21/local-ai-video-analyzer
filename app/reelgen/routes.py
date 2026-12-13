@@ -205,13 +205,14 @@ class BulkBody(BaseModel):
     source_ref: str | None = Field(None, max_length=2000)
     items: list[BulkItem] = Field(..., min_length=1, max_length=BULK_MAX)
     skip_made: bool = True
+    settings: dict | None = None  # the look of every draft (cleaned over the default); None: the default
 
 
 @router.post("/bulk")
 def bulk(body: BulkBody):
     """Make a draft reel of every file: each is transcribed, then matched with library footage, one after
     another in the background. Files that already became a reel are skipped (unless skip_made is off)."""
-    settings = default_settings()
+    settings = effects.clean_settings(body.settings, base=default_settings()) if body.settings else default_settings()
     seen: set[str] = set()
     todo: list[tuple[BulkItem, Path, str | None]] = []
     skipped: list[dict] = []

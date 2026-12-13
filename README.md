@@ -498,6 +498,13 @@ one after the other in the background. The batch appears above your reels with i
 only its reels, then **Open** any of them to edit. The narration is hard-linked into the reel's folder when it is
 on the same drive (no extra space), otherwise copied; the original file is never changed.
 
+**Look** (in the same panel) sets how every draft looks, with a live preview on the first selected video's cover:
+**Your default** (the look saved with **Use these settings for new reels**), **Centered on dark** (large subtitles in
+the middle over footage darkened by a 55% black layer), **Boxed words** or **Classic bottom**. Then fine-tune the
+**Dark overlay** (0–90%), **Subtitle position**, **Text size** (M, L, XL) and **Words at once**. The choice is
+remembered for the next batch, and any draft can still be changed in the editor, where **Dark overlay on the
+footage** is under **Look → Make the text stand out**.
+
 **2. Transcription.** Each narration is transcribed in full (`WHISPER_MAX_SECONDS` doesn't apply here) with the
 time of every word: large-v3-turbo for most languages, the slower large-v3 for Bangla. Reels are worked on one at
 a time, in the order they were added. A file with no speech (music only) is marked **No speech found**: you can

@@ -1324,6 +1324,8 @@ function renderLook() {
       <label class="check"><input type="checkbox" data-bool="subtitles.pop" ${sub.pop ? 'checked' : ''}> The spoken word pops</label>
     </section>
     <section class="look-sec"><h3>Make the text stand out</h3>
+      <label class="range">Dark overlay on the footage <b>${s.dim ? `${s.dim}%` : 'off'}</b>
+        <input type="range" min="0" max="90" step="5" value="${s.dim || 0}" data-num="dim" data-unit="pct"></label>
       ${pct('Vignette (darker edges)', 'vignette', s.vignette)}
       ${pct('Shade behind the text', 'subtitles.backdrop', sub.backdrop)}
       ${pct('Blur behind the text', 'subtitles.backdrop_blur', sub.backdrop_blur)}

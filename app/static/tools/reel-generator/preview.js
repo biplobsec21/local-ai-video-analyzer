@@ -208,14 +208,18 @@ export class Preview {
     if (fxKey === this.fxKey) return;
     this.fxKey = fxKey;
     const v = fx?.vignette || 0;
+    const dim = fx?.dim || 0;
+    const layers = [];
+    if (dim) layers.push(`linear-gradient(rgb(0 0 0 / ${dim}), rgb(0 0 0 / ${dim}))`); // the dark overlay
     if (v) {
       const stops = [`transparent ${fx.inner * 100}%`];
       for (let d = fx.inner + 0.05; d <= 1.0001; d += 0.05) {
         stops.push(`rgb(0 0 0 / ${(v * ((d - fx.inner) / (1 - fx.inner)) ** 1.5).toFixed(3)}) ${(d * 100).toFixed(1)}%`);
       }
-      fxVignette.style.background = `radial-gradient(ellipse farthest-corner at 50% 50%, ${stops.join(', ')})`;
+      layers.push(`radial-gradient(ellipse farthest-corner at 50% 50%, ${stops.join(', ')})`);
     }
-    fxVignette.hidden = !v;
+    if (layers.length) fxVignette.style.background = layers.join(', ');
+    fxVignette.hidden = !layers.length;
     const b = fx?.backdrop;
     const band = (alpha) => {
       // weight 1 - smoothstep(core, 1, |y - center| / half), from 1.0 above the centre to 1.0 below it

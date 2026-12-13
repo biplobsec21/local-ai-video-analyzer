@@ -13,6 +13,7 @@ const state = {
   accounts: [], // every connected YouTube channel
   account: null, // the one shown
   selected: Number(localStorage.getItem('pfYtAccount')) || null,
+  find: null, // the main channel looked up publicly: { address, channel, connected, can_look_up }
   videos: null, // null = loading, [] = none
   videosError: '',
   uploads: [],
@@ -160,6 +161,7 @@ function renderPanel() {
       renderVideos();
     }
     renderAccounts();
+    renderFind();
     renderChannel();
     renderUploads();
   } else {
@@ -226,6 +228,8 @@ function connectView(yt) {
         <small class="muted">Didn’t open? <a href="${esc(w.url)}" data-ext-raw>Open Google’s sign-in page</a></small></div>
         <button id="yt-stop" class="btn small" type="button">Cancel</button></div>`
       : `<button id="yt-connect" class="btn primary big" type="button">${glyph('youtube')} Connect YouTube channel</button>`}
+    ${yt.expected ? `<details class="find-more wide"><summary>Not sure which Google account has ${esc(yt.expected)}?</summary>
+      ${findSteps(yt.expected, false)}${findMore()}</details>` : ''}
     <ul class="tips">
       <li>If the channel is a brand account, choose it in Google’s list of accounts and channels.</li>
       <li>Google may say <i>“Google hasn’t verified this app”</i>. It’s your own app: choose <b>Advanced</b>, then
@@ -239,6 +243,7 @@ function connectView(yt) {
 
 function connectedView() {
   return `<div id="yt-accounts" class="accts" aria-label="Your YouTube channels"></div>
+    <div id="yt-find"></div>
     <div id="yt-banner"></div>
     <div id="yt-channel" class="card channel"></div>
     <div class="yt-grid">
@@ -278,6 +283,75 @@ function renderAccounts() {
         <small><a href="${esc(w.url)}" data-ext-raw>Open sign-in again</a> · <button id="yt-stop" class="link" type="button">Cancel</button></small></span></div>`
     : `<button id="yt-connect" class="acct add" type="button" title="Connect another YouTube channel">
         <span class="acct-plus" aria-hidden="true">+</span><span class="acct-text"><b>Add channel</b><small>Another account or brand channel</small></span></button>`);
+}
+
+/* Helping find the main channel when it isn't connected: Google never tells an app which account owns a channel,
+   but YouTube's own account switcher shows it, and Google's sign-in then lists that account's brand channels. */
+function findSteps(name, withConnect = true) {
+  const w = state.waiting;
+  return `<ol class="find-steps">
+    <li><span class="num">1</span><div class="step-text"><b>Find the Google account that owns it</b>
+      <p>On YouTube in Chrome, click your picture, then <b>Switch account</b>. Every channel is listed under the email it
+      belongs to; look for <b>${esc(name)}</b>. Not there? Sign in to Chrome with your other Google accounts too.</p></div>
+      ${ext('https://www.youtube.com/channel_switcher', 'YouTube’s channel list')}</li>
+    <li><span class="num">2</span><div class="step-text"><b>Connect with that account</b>
+      <p>On Google’s page choose that email. Then, under <b>Choose an account or brand account</b>, pick
+      <b>${esc(name)}</b>, not your personal name.</p></div>
+      ${withConnect ? (w ? '<span class="chip"><span class="spin" aria-hidden="true"></span>Waiting for the browser…</span>'
+        : `<button id="find-connect" class="btn small primary" type="button">${glyph('youtube')} Connect this channel</button>`) : ''}</li>
+  </ol>`;
+}
+
+function findMore() {
+  return `<div class="find-more-body">
+    <p>Access given in <b>YouTube Studio → Settings → Permissions</b> doesn’t carry over to apps like this one. Ask the
+      channel’s owner to add your Google account as <b>Owner</b> or <b>Manager</b> of the channel’s brand account
+      (Brand accounts → the channel → <b>Manage permissions</b>). If it isn’t a brand account, sign in as the account
+      that owns it.</p>
+    ${ext('https://myaccount.google.com/brandaccounts', 'Brand accounts')}
+  </div>`;
+}
+
+function renderFind() {
+  const el = $('#yt-find');
+  if (!el) return;
+  const expected = state.data.platforms[0].expected;
+  if (!expected || state.accounts.some((a) => a.matches) || localStorage.getItem('pfFindHidden') === expected) {
+    el.innerHTML = '';
+    return;
+  }
+  const f = state.find?.address === expected ? state.find : null;
+  const c = f?.channel;
+  const name = c?.title || expected;
+  el.innerHTML = `<div class="card find">
+    <div class="find-head">
+      ${c ? avatar(c, 'find-pic') : `<span class="find-pic mark" data-site="youtube">${glyph('youtube')}</span>`}
+      <div class="grow">
+        <p class="eyebrow">Main channel · not connected yet</p>
+        <h3>${esc(name)}</h3>
+        <p class="muted">${esc(c?.handle || expected)}${c ? ` · ${count(c.followers)} subscribers · ${count(c.video_count)} videos` : ''}</p>
+      </div>
+      ${c ? ext(c.url, 'View channel') : ''}
+      <button id="find-hide" class="icon-btn" type="button" title="Hide" aria-label="Hide this help">${icon('x')}</button>
+    </div>
+    ${f && !c && f.can_look_up ? `<p class="msg">YouTube has no channel at ${esc(expected)}. Check the address under Main channel.</p>` : ''}
+    ${findSteps(name)}
+    <details class="find-more"><summary>It isn’t in Google’s list?</summary>${findMore()}</details>
+    <details class="find-more" ${f && !c && f.can_look_up ? 'open' : ''}><summary>Change the main channel</summary>
+      <div class="find-more-body">${expectedField(state.data.platforms[0])}</div></details>
+  </div>`;
+}
+
+async function loadFind() {
+  const expected = state.data?.platforms[0].expected;
+  if (!expected || !state.accounts.length || state.accounts.some((a) => a.matches)) return;
+  if (state.find?.address === expected) return;
+  try {
+    state.find = await api('/youtube/find');
+  } catch {
+    state.find = { address: expected, channel: null, can_look_up: false };
+  }
+  renderFind();
 }
 
 function selectAccount(id) {
@@ -551,6 +625,7 @@ async function load() {
   if (pick && pick.id !== before) { state.videos = null; state.uploads = []; }
   renderTabs();
   renderPanel();
+  loadFind();
   if (state.account && state.account.id !== before) {
     loadVideos();
     loadUploads();
@@ -663,7 +738,8 @@ async function saveExpected(input) {
     const d = await send('/youtube/expected', 'PUT', { address: input.value });
     state.data.platforms[0].expected = d.expected;
     input.classList.remove('bad');
-    if (state.account) renderChannel();
+    state.find = null;
+    await load(); // which channel is the main one changed
   } catch (err) {
     input.classList.add('bad');
     toast(err.message, true);
@@ -719,7 +795,8 @@ function bind() {
       return;
     }
     switch (t.id) {
-      case 'yt-connect': case 'yt-reconnect': connect(); break;
+      case 'yt-connect': case 'yt-reconnect': case 'find-connect': connect(); break;
+      case 'find-hide': localStorage.setItem('pfFindHidden', state.data.platforms[0].expected || ''); renderFind(); break;
       case 'yt-stop': state.waiting = null; renderPanel(); break;
       case 'yt-disconnect': disconnect(); break;
       case 'yt-videos-refresh':

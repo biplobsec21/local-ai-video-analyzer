@@ -318,6 +318,22 @@ def refresh_channel(account: dict) -> dict:
     return store.get_account(account["id"])
 
 
+def lookup_channel(account: dict, address: str) -> dict | None:
+    """A channel's public details (@handle or UC… id), read with any connected channel's sign-in. None if not found."""
+    params = {"part": "snippet,statistics"}
+    if address.startswith("UC"):
+        params["id"] = address
+    else:
+        params["forHandle"] = address
+    items = _get(account, "channels", params).get("items") or []
+    if not items:
+        return None
+    info = _channel_info(items[0])
+    info.pop("uploads_list", None)
+    info["url"] = f"https://www.youtube.com/{info['handle'] or 'channel/' + info['account_id']}"
+    return info
+
+
 def recent_videos(account: dict, limit: int = 12) -> list[dict]:
     if not account.get("uploads_list"):
         return []

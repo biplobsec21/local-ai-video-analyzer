@@ -611,6 +611,10 @@ own, so uploads go straight from this Mac to your channel. The Platforms page wa
 - You can connect **several channels**: press **Add channel** and choose another Google account or brand channel in
   Google's list. Each channel has its own sign-in, uploads and recent videos; click a channel in the list to switch.
   The channel whose address you entered is marked as the main one.
+- While the main channel isn't connected, the page shows it (looked up by its address) with the steps to find the
+  Google account that owns it: Google never tells an app which account owns a channel, but YouTube's account
+  switcher lists every channel under its email. Access given only in YouTube Studio → Settings → Permissions doesn't
+  work for apps; the brand account's owner has to add you as Owner or Manager.
 - **Disconnect** tells Google to end the app's access to that channel and removes its sign-in from the Keychain; the
   upload list and your other channels stay.
 

@@ -141,6 +141,25 @@
 .msg { color: var(--bad); background: var(--bad-soft); padding: 9px 12px; border-radius: 10px; font-size: 13px; margin: 0; }
 
 /* ---------- connected: channel ---------- */
+.find { display: grid; gap: 14px; border-color: color-mix(in srgb, var(--yt) 30%, var(--line)); }
+#yt-find:empty { display: none; }
+.find-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.find-pic { width: 52px; height: 52px; border-radius: 50%; object-fit: cover; flex: none; background: var(--soft); }
+.find-pic.mark .ic { width: 26px; height: 26px; }
+.find-head h3 { font-size: 18px; letter-spacing: -.01em; }
+.find-head .grow { flex: 1 1 220px; }
+.eyebrow { font-size: 11.5px; font-weight: 650; letter-spacing: .05em; text-transform: uppercase; color: var(--yt); margin: 0; }
+.find-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.find-steps li { display: grid; grid-template-columns: 30px 1fr auto; gap: 14px; align-items: center; padding: 10px 10px 10px 6px; border-radius: 12px; }
+.find-steps li:hover { background: var(--soft); }
+.find-steps .chip .spin { width: 13px; height: 13px; }
+.find-more { border-top: 1px solid var(--line); padding-top: 10px; }
+.find-more summary { cursor: pointer; font-weight: 600; font-size: 13px; color: var(--ink-2); }
+.find-more-body { display: grid; gap: 10px; justify-items: start; padding: 10px 0 2px; }
+.find-more-body p { font-size: 13px; color: var(--muted); max-width: 760px; }
+.find-more-body .field { width: min(460px, 100%); }
+.find-more.wide { width: min(620px, 100%); text-align: left; background: var(--soft); border: 0; border-radius: 12px; padding: 12px 16px; }
+.find-more.wide .find-steps li:hover { background: none; }
 .accts { display: flex; gap: 8px; flex-wrap: wrap; }
 .acct {
   display: flex; align-items: center; gap: 10px; min-width: 0; max-width: 280px; padding: 7px 14px 7px 7px;
@@ -291,6 +310,8 @@ dialog::backdrop { background: rgb(10 14 12 / 38%); backdrop-filter: blur(2px); 
   .pf-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .steps li { grid-template-columns: 30px 1fr; }
   .steps li > .btn { grid-column: 2; justify-self: start; }
+  .find-steps li { grid-template-columns: 30px 1fr; }
+  .find-steps li > .btn, .find-steps li > .chip { grid-column: 2; justify-self: start; }
   .reels { grid-template-columns: 1fr; }
   .row2 { grid-template-columns: 1fr; }
   .channel .acts { width: 100%; }

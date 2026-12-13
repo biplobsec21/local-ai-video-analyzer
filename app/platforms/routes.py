@@ -183,6 +183,27 @@ def callback(state: str = "", code: str = "", error: str = ""):
 
 # ---------- the channel ----------
 
+@router.get("/youtube/find")
+def find_channel(address: str = ""):
+    """The channel the user wants to connect (the main channel by default), looked up publicly so the page can show
+    what to look for in Google's account list. Needs any channel connected, because the API needs a sign-in."""
+    try:
+        want = youtube.parse_channel_address(address) if address.strip() else youtube.expected()
+    except youtube.YouTubeError as e:
+        _fail(e)
+    if not want:
+        return {"address": None, "channel": None, "connected": False, "can_look_up": False}
+    accounts = [a for a in store.accounts(youtube.PLATFORM) if a["status"] == "connected"]
+    connected = any(youtube.matches(a, want) for a in accounts)
+    if connected or not accounts:
+        return {"address": want, "channel": None, "connected": connected, "can_look_up": bool(accounts)}
+    try:
+        found = youtube.lookup_channel(accounts[0], want)
+    except youtube.YouTubeError as e:
+        _fail(e)
+    return {"address": want, "channel": found, "connected": False, "can_look_up": True}
+
+
 @router.get("/youtube/accounts/{account_pk}")
 def channel(account_pk: int, refresh: bool = False):
     a = _account(account_pk)

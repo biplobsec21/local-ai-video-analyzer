@@ -59,6 +59,7 @@ const STATUS = {
 };
 const DISCARD = {
   duplicate: { label: 'Copy', icon: 'copies' },
+  text: { label: 'Text', icon: 'text' },
 };
 const VIDEO_RE = /\.(mp4|mov|m4v|webm|mkv|avi)$/i;
 const PER_PAGE = [30, 60, 120, 240];
@@ -68,6 +69,8 @@ const BIG_RUN = 200; // ask before starting a run larger than this
 const state = {
   page: 'library', // library | folders | downloads
   status: 'all',
+  reason: '', // Discarded view: '' (all) | text | duplicate
+  textCheck: null, // /api/text-check
   category: '',
   folder: '',
   q: '',
@@ -249,7 +252,6 @@ function renderSidebar(s) {
   };
   $$('[data-count]').forEach((el) => { el.textContent = num(values[el.dataset.count]); });
   $('.nav-item[data-status="failed"]').classList.toggle('has', c.failed > 0);
-  $('.nav-item[data-status="discarded"]').hidden = !c.discarded && state.status !== 'discarded';
 
   const cats = s.categories || [];
   if (state.category && !cats.some((x) => x.name === state.category)) state.category = '';
@@ -315,6 +317,7 @@ function renderActivity(s) {
     const b = s.batch || {};
     const bits = [`${plural(b.done || 0, 'video')} analyzed`];
     if (b.duplicates) bits.push(`${num(b.duplicates)} ${b.duplicates === 1 ? 'copy' : 'copies'} discarded`);
+    if (b.text) bits.push(`${num(b.text)} with text set aside`);
     if (b.failed) bits.push(`${num(b.failed)} failed`);
     toast(`Finished: ${bits.join(', ')}`);
   }
@@ -397,6 +400,7 @@ function renderActivity(s) {
   const stats = [];
   if (importing) stats.push(`Importing from “${esc(baseName(imp.folder))}”: <b>${num(imp.found)}</b> found, <b>${num(imp.added)}</b> new`);
   if (b.duplicates) stats.push(`<b>${num(b.duplicates)}</b> ${b.duplicates === 1 ? 'copy' : 'copies'} discarded`);
+  if (b.text) stats.push(`<b>${num(b.text)}</b> with text set aside`);
   if (b.retried) stats.push(`<b>${num(b.retried)}</b> retried`);
   if (b.failed) stats.push(`<b>${num(b.failed)}</b> failed`);
   if (capLeft) stats.push(`then captions for <b>${num(capLeft)}</b>`);
@@ -479,6 +483,8 @@ function renderHeader() {
   $('#exp-csv').href = exportHref('csv');
   $('#exp-json').href = exportHref('json');
 
+  renderDiscardPanel();
+
   const chips = [];
   if (!folders && state.folder) chips.push({ key: 'folder', label: `Folder: ${baseName(state.folder)}` });
   if (!folders && state.category) chips.push({ key: 'category', label: `Category: ${human(state.category)}` });
@@ -498,7 +504,7 @@ async function loadVideos(mode = 'reset') {
   if (state.page === 'downloads') { await loadDownloads(); return; }
   if (mode === 'reset') { state.pageNum = 1; clearSelection(); }
   const fetchPage = () => api(`/api/videos?${new URLSearchParams({
-    status: state.status, category: state.category, folder: state.folder, q: state.q, sort: state.sort,
+    status: statusParam(), category: state.category, folder: state.folder, q: state.q, sort: state.sort,
     limit: state.perPage, offset: (state.pageNum - 1) * state.perPage,
   })}`);
   const seq = ++state.seq;
@@ -595,7 +601,7 @@ function selectPage(on = true) {
 }
 
 async function selectAllMatching() {
-  const params = new URLSearchParams({ status: state.status, category: state.category, folder: state.folder, q: state.q });
+  const params = new URLSearchParams({ status: statusParam(), category: state.category, folder: state.folder, q: state.q });
   try {
     const { ids } = await api(`/api/videos/ids?${params}`);
     ids.forEach((id) => state.selected.add(id));
@@ -626,10 +632,136 @@ function renderSelection() {
   document.body.classList.toggle('has-bulk', !bar.hidden);
   if (bar.hidden) return;
   $('#bulk-count').textContent = `${num(n)} selected`;
+  $('#bulk-keep').hidden = state.status !== 'discarded';
   $('#bulk-page').hidden = onPage === state.videos.length || state.total <= state.videos.length;
   const all = $('#bulk-all');
   all.hidden = n >= state.total;
   all.textContent = `Select all ${num(state.total)}`;
+}
+
+/* ---------- Discarded: reasons and the text-on-screen check ---------- */
+async function loadTextCheck() {
+  try { state.textCheck = await api('/api/text-check'); } catch { state.textCheck = null; }
+  renderDiscardPanel();
+  const job = state.textCheck && state.textCheck.job;
+  if (job && job.running) setTimeout(watchTextCheck, 800);
+}
+
+async function watchTextCheck() {
+  const before = state.textCheck && state.textCheck.job;
+  await loadTextCheck();
+  const job = state.textCheck && state.textCheck.job;
+  if (before && before.running && job && !job.running) {
+    toast(job.error ? `Text check stopped: ${job.error}`
+      : `Text check done: ${plural(job.done, 'video')} checked, ${num(job.found)} with text set aside`);
+    await pollOnce();
+    loadVideos('refresh');
+  }
+}
+
+// About 30 s for macOS to load its text recognition, then roughly 20 videos a second.
+const checkTime = (n) => { const m = Math.round((30 + n * 0.05) / 60); return m <= 1 ? 'about a minute' : `about ${m} min`; };
+
+function renderDiscardPanel() {
+  const box = $('#discard-panel');
+  const show = state.page === 'library' && state.status === 'discarded' && !state.folder && !state.category;
+  box.hidden = !show;
+  if (!show || !state.summary) return;
+  const c = state.summary.counts;
+  const tabs = [
+    { key: '', label: 'All', n: c.discarded || 0 },
+    { key: 'text', label: 'Text on screen', n: c.discarded_text || 0, icon: 'text' },
+    { key: 'duplicate', label: 'Copies', n: c.discarded_duplicate || 0, icon: 'copies' },
+  ];
+  const t = state.textCheck;
+  let card = '<div class="tc-card"><span class="spinner"></span></div>';
+  if (t) {
+    const k = t.counts;
+    const job = t.job || {};
+    const checkedPct = k.analyzed ? Math.round((Math.min(k.checked, k.analyzed) / k.analyzed) * 100) : 0;
+    let action;
+    if (job.running) {
+      const pct = job.total ? Math.round((job.done / job.total) * 100) : 0;
+      action = `<div class="tc-run">
+          <div class="tc-run-top"><span class="spinner"></span><b>Checking ${num(job.done)} of ${num(job.total)}</b>
+            <span class="muted">${num(job.found)} with text so far</span>
+            <button class="btn small" data-tc="stop">Stop</button></div>
+          <div class="bar"><span style="width:${pct}%"></span></div>
+        </div>`;
+    } else if (!t.ok) {
+      action = `<div class="notice warn"><b>Text check not available</b>${esc(t.hint || '')}</div>`;
+    } else if (k.unchecked) {
+      action = `<button class="btn primary" data-tc="start">${icon('text')}Check ${plural(k.unchecked, 'analyzed video')} for text</button>
+        <span class="muted tc-note">Reads the frames already saved: ${checkTime(k.unchecked)} · you can keep working</span>`;
+    } else {
+      action = `<span class="tc-done">${icon('tick')}Every analyzed video is checked</span>`;
+    }
+    card = `<div class="tc-card">
+        <div class="tc-icon">${icon('text')}</div>
+        <div class="tc-main">
+          <h3>Text on screen</h3>
+          <p class="muted">Footage with captions, titles, subtitles or watermarks is set aside here, so your library keeps only clean footage.
+            Nothing is deleted: move any of it back whenever you like.</p>
+          <div class="tc-stats">
+            <span><b>${num(Math.min(k.checked, k.analyzed))}</b> of ${num(k.analyzed)} checked</span>
+            <span class="tc-meter" title="${checkedPct}% checked"><i style="width:${checkedPct}%"></i></span>
+            <span><b>${num(k.discarded)}</b> with text</span>
+            ${k.kept ? `<span><b>${num(k.kept)}</b> moved back</span>` : ''}
+          </div>
+          <div class="tc-actions">${action}</div>
+          <label class="tc-auto"><input type="checkbox" data-tc="auto" ${t.auto ? 'checked' : ''}>
+            Check new videos for text before analyzing them</label>
+        </div>
+      </div>`;
+  }
+  box.innerHTML = `
+    <div class="reason-tabs" role="tablist" aria-label="Why videos were discarded">
+      ${tabs.map((x) => `<button role="tab" aria-selected="${state.reason === x.key}" class="${state.reason === x.key ? 'on' : ''}" data-reason="${x.key}">
+        ${x.icon ? icon(x.icon) : ''}${x.label}<em>${num(x.n)}</em></button>`).join('')}
+    </div>
+    ${state.reason === 'duplicate' ? '' : card}`;
+}
+
+async function onDiscardPanel(e) {
+  const tab = e.target.closest('[data-reason]');
+  if (tab && e.type === 'click') {
+    state.reason = tab.dataset.reason;
+    renderDiscardPanel();
+    loadVideos('reset');
+    return;
+  }
+  const el = e.target.closest('[data-tc]');
+  if (!el) return;
+  const act = el.dataset.tc;
+  if (act === 'auto' && e.type === 'change') {
+    try { state.textCheck = await postJSON('/api/text-check/settings', { auto: el.checked }); } catch (err) { toast(err.message); }
+    renderDiscardPanel();
+    return;
+  }
+  if (e.type !== 'click' || act === 'auto') return;
+  el.disabled = true;
+  if (act === 'start') el.innerHTML = '<span class="spinner"></span>Getting ready…';
+  try {
+    state.textCheck = await postJSON('/api/text-check', { action: act });
+  } catch (err) { toast(err.message); }
+  renderDiscardPanel();
+  if (state.textCheck && state.textCheck.job.running) setTimeout(watchTextCheck, 800);
+}
+
+async function keepSelected() {
+  const ids = [...state.selected];
+  if (!ids.length) return;
+  try {
+    const r = await postJSON('/api/videos/keep', { ids });
+    const bits = [];
+    if (r.restored) bits.push(`${plural(r.restored, 'video')} back in Analyzed`);
+    if (r.queued) bits.push(`${plural(r.queued, 'video')} queued to analyze`);
+    toast(bits.join(', ') || 'Nothing to move back');
+    clearSelection();
+    await pollOnce();
+    loadVideos('refresh');
+    loadTextCheck();
+  } catch (err) { toast(err.message); }
 }
 
 async function deleteSelected() {
@@ -692,9 +824,20 @@ function statusPill(v) {
   return `<span class="pill ${v.status}">${icon(st.icon)}${label}</span>`;
 }
 
+function screenText(v) {
+  try { return JSON.parse(v.screen_text || '[]'); } catch { return []; }
+}
+
 function discardLine(v) {
+  if (v.discard_reason === 'text') {
+    const t = screenText(v)[0];
+    return t ? `Text on screen: “${t.length > 40 ? `${t.slice(0, 40)}…` : t}”` : 'Text on screen';
+  }
   return v.duplicate_of ? `Copy of video #${v.duplicate_of}` : 'Discarded';
 }
+
+// The status sent to the server: the Discarded view can be narrowed to one reason.
+const statusParam = () => (state.status === 'discarded' && state.reason ? `discarded:${state.reason}` : state.status);
 
 function cardInfo(v) {
   if (v.status === 'done') {
@@ -1261,10 +1404,12 @@ function showLibrary() {
 function setStatus(status) {
   showLibrary();
   state.status = status;
+  state.reason = '';
   state.category = '';
   state.folder = '';
   updateNav();
   loadVideos('reset');
+  if (status === 'discarded') loadTextCheck();
 }
 function setCategory(cat) {
   showLibrary();
@@ -1592,6 +1737,11 @@ function detailHTML(v) {
       <p>${esc(a.description)}</p>
       <div class="badges">${badges}</div>
     </div>`;
+  } else if (v.status === 'discarded' && v.discard_reason === 'text') {
+    const found = (v.text_check && v.text_check.found) || [];
+    summary = `<div class="notice warn"><b>Set aside: text on screen</b>Captions, titles, subtitles or a watermark stay on screen in
+      this video, so it was moved out of the library. Nothing was deleted${v.analysis ? ' and its analysis is kept' : ''}.
+      ${found.length ? `<div class="found-text">${found.map((t) => `<span>${esc(t)}</span>`).join('')}</div>` : ''}</div>`;
   } else if (v.status === 'discarded') {
     summary = `<div class="notice info"><b>Discarded: copy of another video</b>This file has exactly the same contents as
       <a href="#" data-act="open-original">video #${v.duplicate_of}</a>, so it was not analyzed again.</div>`;
@@ -1657,6 +1807,8 @@ function detailHTML(v) {
   let meta = '';
   if (v.status === 'done') {
     meta = `<p class="meta">Analyzed by ${esc(v.model)} in ${fmtSecs(v.analysis_ms)} · ${new Date(v.analyzed_at * 1000).toLocaleString()}</p>`;
+  } else if (v.status === 'discarded' && v.discard_reason === 'text' && v.text_check) {
+    meta = `<p class="meta">Checked for text ${new Date(v.text_check.checked_at * 1000).toLocaleString()}</p>`;
   } else if (v.status === 'discarded' && v.analyzed_at) {
     meta = `<p class="meta">Discarded ${new Date(v.analyzed_at * 1000).toLocaleString()}</p>`;
   }
@@ -1676,7 +1828,9 @@ function detailHTML(v) {
       <div class="media">${player}<div>${summary}</div></div>
       ${originHTML(v)}${sections}${frames}${json}
       <div class="d-actions">
-        ${busy ? '' : v.status === 'discarded'
+        ${busy ? '' : v.status === 'discarded' && v.discard_reason === 'text'
+    ? `<button class="btn primary" data-act="keep" title="It's fine: use it like any other video">${icon('redo')}Move back to library</button>`
+    : v.status === 'discarded'
     ? `<button class="btn primary" data-act="analyze-anyway" title="Analyze this copy after all">${icon('spark')}Analyze anyway</button>`
     : `<button class="btn primary" data-act="analyze">${icon(v.status === 'pending' ? 'spark' : 'redo')}${v.status === 'pending' ? 'Analyze' : 'Analyze again'}</button>`}
         ${v.file_available ? `<button class="btn" data-act="reveal">${icon('finder')}Show in Finder</button>` : ''}
@@ -1755,6 +1909,16 @@ async function onDrawerAction(btn, e) {
     case 'next': step(1); break;
     case 'open-original': e.preventDefault(); openDetail(v.duplicate_of); break;
     case 'open-dl': e.preventDefault(); closeDetail(); showDownloads(Number(btn.dataset.batch)); break;
+    case 'keep':
+      try {
+        await postJSON('/api/videos/keep', { ids: [v.id] });
+        toast('Moved back to the library');
+        await pollOnce();
+        openDetail(v.id);
+        loadVideos('refresh');
+        loadTextCheck();
+      } catch (err) { toast(err.message); }
+      break;
     case 'analyze-anyway':
       try {
         await postJSON('/api/videos/analyze-anyway', { ids: [v.id] });
@@ -2226,6 +2390,9 @@ function init() {
   $('#bulk-page').addEventListener('click', () => selectPage(true));
   $('#bulk-all').addEventListener('click', selectAllMatching);
   $('#bulk-delete').addEventListener('click', deleteSelected);
+  $('#bulk-keep').addEventListener('click', keepSelected);
+  $('#discard-panel').addEventListener('click', onDiscardPanel);
+  $('#discard-panel').addEventListener('change', onDiscardPanel);
   document.addEventListener('click', async (e) => {
     const clear = e.target.closest('[data-clear]');
     if (clear) {

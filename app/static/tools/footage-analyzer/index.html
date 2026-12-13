@@ -43,6 +43,7 @@
     <symbol id="i-temp" viewBox="0 0 24 24"><path d="M14 14.8V5a2 2 0 10-4 0v9.8a4 4 0 104 0z"/><path d="M12 9v7"/></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></symbol>
     <symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M6.4 6.4l11.2 11.2"/></symbol>
+    <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 7V5h14v2M12 5v14M9 19h6"/></symbol>
     <symbol id="i-tick" viewBox="0 0 24 24"><path d="M5.5 12.5l4 4 9-9"/></symbol>
     <symbol id="i-copies" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/><path d="M11.5 14l1.8 1.8 3.2-3.6"/></symbol>
     <!-- sites content is downloaded from (Download Any Content) -->
@@ -77,7 +78,7 @@
         <button class="nav-item" data-status="active"><svg class="ic"><use href="#i-spark"/></svg><span>In progress</span><em data-count="active">0</em></button>
         <button class="nav-item" data-status="done"><svg class="ic"><use href="#i-check"/></svg><span>Analyzed</span><em data-count="done">0</em></button>
         <button class="nav-item" data-status="failed"><svg class="ic"><use href="#i-alert"/></svg><span>Needs attention</span><em data-count="failed">0</em></button>
-        <button class="nav-item" data-status="discarded" hidden title="Copies of another video, not analyzed"><svg class="ic"><use href="#i-ban"/></svg><span>Discarded</span><em data-count="discarded">0</em></button>
+        <button class="nav-item" data-status="discarded" title="Copies of another video, and footage with text on screen"><svg class="ic"><use href="#i-ban"/></svg><span>Discarded</span><em data-count="discarded">0</em></button>
         <button class="nav-item" data-page="folders"><svg class="ic"><use href="#i-folder"/></svg><span>Folders</span><em data-count="folders">0</em></button>
         <button class="nav-item" data-page="downloads" title="Videos saved with Download Any Content"><svg class="ic"><use href="#i-download"/></svg><span>Downloads</span><em id="dl-count" hidden></em></button>
 
@@ -182,6 +183,7 @@
           <button id="analyze-pending" class="btn primary" hidden><svg class="ic"><use href="#i-spark"/></svg><span>Analyze</span></button>
         </div>
       </div>
+      <section id="discard-panel" class="discard-panel" hidden aria-label="Discarded videos"></section>
       <div id="filters" class="filters"></div>
 
       <div id="videos"></div>
@@ -206,6 +208,7 @@
         <b id="bulk-count" aria-live="polite"></b>
         <button id="bulk-page" class="btn small">Select this page</button>
         <button id="bulk-all" class="btn small"></button>
+        <button id="bulk-keep" class="btn small" hidden><svg class="ic"><use href="#i-redo"/></svg>Move back to library</button>
         <button id="bulk-delete" class="btn small danger-solid"><svg class="ic"><use href="#i-trash"/></svg>Delete…</button>
       </div>
     </main>

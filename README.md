@@ -67,6 +67,9 @@ retries failures, pauses itself if the drive is unplugged, and resumes after a r
 - ⚡ **Fast**: ~8.6 s per video on an M4 Pro, thanks to a frame-grid trick that made it **3× faster with better accuracy**
 - ♻️ **Duplicate detection**: byte-identical copies are discarded in ~0.2 s instead of analyzed again, and an upload
   that is already in the library is not added (one test folder held the same video 557 times)
+- 🔤 **Text-on-screen filter**: footage with captions, titles, subtitles or watermarks is set aside before the model
+  runs, so the library keeps clean footage. It reads Latin, Chinese, Japanese, Korean, Arabic, Cyrillic and more with
+  macOS's built-in text recognition (no extra download), and nothing is deleted
 - 🌡️ **Heat guard for long runs**: when macOS reports the Mac is hot, the queue waits and carries on by itself
   once it has cooled; optionally rest a few seconds between videos (sidebar → *Mac temperature*)
 - ✏️ **Edit transcripts** line by line with start/end times and a play-from-here button
@@ -239,8 +242,21 @@ Use the [benchmark tool](bench/README.md) to compare them on your own videos.
    then **Delete…** in the bar at the bottom. <kbd>Esc</kbd> clears the selection.
    Trashed a video in Finder instead? It leaves the library by itself within about 30 seconds. (Only when its
    folder is still there: if a whole folder or drive disappears, its videos stay, in case it was renamed or unplugged.)
-9. **Discarded**: copies of a video already in the library land here, not analyzed. Open one to jump to the
-   original, or **Analyze anyway**.
+9. **Discarded**: videos set aside, in two tabs.
+   - **Text on screen**: footage with captions, titles, subtitles or a watermark that stays on screen (readable text
+     in 2 or more of its frames, or 2 or more lines in one). New videos are checked before the model runs (turn this
+     off with **Check new videos for text before analyzing them**). **Check N analyzed videos for text** goes through
+     the videos analyzed earlier from the frames already saved: about a minute for 1,500 videos, and it continues
+     where it left off if stopped. Open one to see the text that was read. **Move back to library** (one, or a
+     selection) puts it back in Analyzed with its analysis, and it is never set aside for text again.
+   - **Copies**: copies of a video already in the library, not analyzed. Open one to jump to the original, or
+     **Analyze anyway**.
+
+   Discarded videos are left out of exports, captions and Reel Generator's footage suggestions. The text reader is
+   a small Swift program (`app/screentext.swift`) built on first use with Apple's Command Line Tools
+   (`xcode-select --install` if they are missing). Each result is kept in `library.db`'s `video_text` table: whether
+   it has text, the text read, every line per frame with its position, and whether you moved it back, so you can
+   query it (`SELECT v.file_name, t.found FROM video_text t JOIN videos v ON v.id=t.video_id WHERE t.has_text=1`).
 10. **Downloads**: the videos you saved with [Download Any Content](#download-any-content), one card per download
     with its covers, its site and how far its videos got (analyzed, in line, not analyzed, not added). **Add &
     analyze** puts a whole download in the library and in the queue; open a card to pick single videos (**Add only**
@@ -280,6 +296,7 @@ Measured on a Mac with an **M4 Pro (24 GB)**:
 |---|---|
 | Analyze one video (Qwen3-VL 4B, 6-frame grid) | **~8.6 s** (≈ 420 videos/hour) |
 | Copy of a video already in the library | **~0.2 s** (discarded) |
+| Text-on-screen check | **~0.05 s** per video (about 30 s once for macOS to load its text models) |
 | Speech: music or silence | < 1 s |
 | Speech: English (turbo) | ~5 s per minute of video |
 | Speech: Bangla (large-v3) | ~3× the video length |

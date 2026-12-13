@@ -4,6 +4,8 @@ Built for long unattended runs (days, 100K videos):
 - pause / resume (remembered across restarts) and cancel
 - failed videos are retried automatically, up to config.MAX_ATTEMPTS tries
 - copies of a video that is already in the library are discarded, not analyzed again
+- videos with text on screen (captions, titles, watermarks) are discarded before the model runs, when the
+  "check new videos for text" setting is on (default)
 - if the drive is unplugged or Ollama stops, the queue pauses itself instead of failing every video
 - the Mac is kept from idle-sleeping while the queue runs
 - heat: waits for the Mac to cool down when macOS reports it is hot, and can rest between videos
@@ -17,7 +19,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import analyzer, config, db, gpu, heat, media, seo, transcribe
+from . import analyzer, config, db, gpu, heat, media, screentext, seo, transcribe
 
 log = logging.getLogger("analyzer.worker")
 
@@ -48,7 +50,8 @@ class Worker:
 
     @staticmethod
     def _new_batch(started_at: float | None) -> dict:
-        return {"done": 0, "failed": 0, "duplicates": 0, "retried": 0, "started_at": started_at, "finished_at": None}
+        return {"done": 0, "failed": 0, "duplicates": 0, "text": 0, "retried": 0, "started_at": started_at,
+                "finished_at": None}
 
     # ---------- control ----------
 
@@ -222,7 +225,7 @@ class Worker:
     # ---------- one video ----------
 
     def _process(self, job: dict) -> str:
-        """Analyze one video. Returns done | duplicates | retried | failed | paused."""
+        """Analyze one video. Returns done | duplicates | text | retried | failed | paused."""
         video_id = job["id"]
         path = Path(job["file_path"])
         self.current = {"id": video_id, "file_name": job["file_name"], "stage": "frames", "started_at": time.time()}
@@ -260,6 +263,10 @@ class Worker:
                 images = [media.contact_sheet(frames, frames[0].parent / "sheet.jpg", columns=columns)]
                 sheet_of = len(frames)
 
+            # Text on screen (captions, titles, watermarks)? Set it aside before spending model time on it.
+            if self._text_discarded(video_id, frames, job["file_name"]):
+                return "text"
+
             # Listen: transcribe speech so the model knows what is said, not only what is seen.
             # A transcript the user edited by hand is kept (only "Transcribe again" replaces it).
             speech = db.edited_transcript(video_id)
@@ -293,6 +300,20 @@ class Worker:
             return self._fail(job, f"Unexpected error: {e}")
         finally:
             self.current = None
+
+    def _text_discarded(self, video_id: int, frames: list[Path], name: str) -> bool:
+        if not text_check_on() or db.text_kept(video_id):
+            return False
+        try:
+            with screentext.Reader() as reader:
+                result = screentext.check(reader, frames)
+        except Exception as e:  # noqa: BLE001 (the check is a filter: never let it stop the analysis)
+            log.warning("text check skipped for %s: %s", name, e)
+            return False
+        if db.save_text_check(video_id, result, screentext.RULE, discard_it=True):
+            log.info("discarded %s: text on screen", name)
+            return True
+        return False
 
     # ---------- transcribe again (speech only) ----------
 
@@ -369,3 +390,8 @@ class Worker:
         retried = db.record_failure(job["id"], error, config.MAX_ATTEMPTS)
         log.warning("%s %s: %s", "retrying" if retried else "failed", job["file_name"], error)
         return "retried" if retried else "failed"
+
+
+def text_check_on() -> bool:
+    """Check new videos for text on screen before analyzing them (setting "text_check", on by default)."""
+    return db.get_setting("text_check") != "0"

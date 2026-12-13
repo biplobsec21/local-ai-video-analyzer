@@ -739,3 +739,47 @@ body.has-bulk .toast { bottom: 88px; }
   .dl-pick-row { grid-template-columns: auto 34px minmax(0, 1fr); }
   .dl-posts { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
 }
+
+/* ---------- Discarded: reasons and the text-on-screen check ---------- */
+.discard-panel { display: grid; gap: 14px; margin: 0 0 18px; }
+.reason-tabs { display: flex; gap: 4px; padding: 4px; width: fit-content; max-width: 100%; overflow-x: auto;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: var(--shadow-sm); }
+.reason-tabs button { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px; border: 0;
+  border-radius: 8px; background: none; color: var(--muted); font: inherit; font-size: 13.5px; font-weight: 550; white-space: nowrap; }
+.reason-tabs button:hover { color: var(--ink); }
+.reason-tabs button.on { background: var(--accent-soft); color: var(--accent); }
+.reason-tabs .ic { width: 15px; height: 15px; }
+.reason-tabs em { font-style: normal; font-size: 12px; font-variant-numeric: tabular-nums; padding: 1px 7px; border-radius: 99px;
+  background: var(--soft); color: var(--muted); }
+.reason-tabs button.on em { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+
+.tc-card { display: flex; gap: 16px; align-items: flex-start; padding: 18px 20px; border-radius: var(--radius);
+  background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow); min-height: 60px; }
+.tc-icon { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: 12px;
+  background: var(--warn-soft); color: var(--warn); }
+.tc-icon .ic { width: 22px; height: 22px; stroke-width: 2.2; }
+.tc-main { display: grid; gap: 10px; min-width: 0; flex: 1; }
+.tc-main h3 { font-size: 16px; }
+.tc-main > p { font-size: 13.5px; max-width: 720px; margin-top: -4px; }
+.tc-stats { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; font-size: 13.5px; color: var(--muted); }
+.tc-stats b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.tc-meter { display: block; width: 120px; height: 6px; border-radius: 99px; background: var(--soft); overflow: hidden; }
+.tc-meter i { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
+.tc-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; }
+.tc-actions .btn .spinner { width: 14px; height: 14px; }
+.tc-note { font-size: 12.5px; }
+.tc-done { display: inline-flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 600; color: var(--accent); }
+.tc-done .ic { width: 16px; height: 16px; }
+.tc-run { width: 100%; max-width: 560px; }
+.tc-run-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13.5px; }
+.tc-run-top .btn { margin-left: auto; }
+.tc-run .bar { margin: 8px 0 0; }
+.tc-auto { display: inline-flex; align-items: center; gap: 8px; width: fit-content; font-size: 13px; color: var(--ink-2, var(--muted)); cursor: pointer; }
+.tc-auto input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.found-text { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.found-text span { padding: 3px 9px; border-radius: 7px; background: color-mix(in srgb, var(--warn) 12%, var(--panel));
+  color: var(--ink); font-size: 12.5px; max-width: 100%; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .tc-card { flex-direction: column; padding: 16px; }
+  .tc-meter { width: 80px; }
+}

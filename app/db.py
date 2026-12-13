@@ -48,6 +48,20 @@ CREATE TABLE IF NOT EXISTS video_tags (
     PRIMARY KEY (video_id, kind, tag)
 );
 
+-- Text on screen (captions, titles, subtitles, watermarks): one row per checked video, a checkpoint so
+-- a check only reads videos it hasn't seen. The text found is kept per frame (frames_json) so the rule can
+-- change without reading the frames again. Videos with text are discarded with discard_reason='text'.
+CREATE TABLE IF NOT EXISTS video_text (
+    video_id    INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+    has_text    INTEGER NOT NULL,      -- 1: text stays on screen
+    found       TEXT,                  -- JSON list of the distinct text read (up to 12 lines)
+    frames_json TEXT,                  -- JSON per frame: {"boxes", "lines": [{text, conf, x, y, w, h}]}
+    frame_count INTEGER,
+    rule        INTEGER NOT NULL,      -- screentext.RULE when checked
+    decision    TEXT,                  -- NULL, or 'kept': the user moved it back to the library
+    checked_at  REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -91,6 +105,8 @@ CREATE INDEX IF NOT EXISTS idx_videos_fp       ON videos(fingerprint);
 CREATE INDEX IF NOT EXISTS idx_videos_updated  ON videos(updated_at);
 CREATE INDEX IF NOT EXISTS idx_tags_tag        ON video_tags(tag);
 CREATE INDEX IF NOT EXISTS idx_videos_seo      ON videos(seo_status, seo_queued_at, id);
+CREATE INDEX IF NOT EXISTS idx_videos_discard  ON videos(status, discard_reason);
+CREATE INDEX IF NOT EXISTS idx_text_has        ON video_text(has_text, decision);
 """
 
 LIST_COLUMNS = (
@@ -99,7 +115,8 @@ LIST_COLUMNS = (
     "analyzed_at, updated_at, "
     "seo_status, exported_path, audio_status, audio_lang, audio_job, "
     "CASE WHEN seo_status='done' THEN json_extract(seo_json, '$.title') END AS caption_title, "
-    "CASE WHEN seo_status='done' THEN json_extract(seo_json, '$.title_language') END AS title_language"
+    "CASE WHEN seo_status='done' THEN json_extract(seo_json, '$.title_language') END AS title_language, "
+    "(SELECT t.found FROM video_text t WHERE t.video_id=videos.id AND t.has_text=1) AS screen_text"
 )
 
 SORTS = {
@@ -148,12 +165,6 @@ def init_db() -> None:
             "seo_status=CASE WHEN seo_status IN ('queued','writing') THEN NULL ELSE seo_status END "
             "WHERE status='done' AND duplicate_of IS NOT NULL AND keep_anyway=0"
         )
-        # A text-on-screen filter existed briefly: put back what it set aside.
-        if "screen_text" in have:
-            c.execute(
-                "UPDATE videos SET status=CASE WHEN analysis_json IS NOT NULL THEN 'done' ELSE 'pending' END, "
-                "discard_reason=NULL, screen_text=NULL WHERE status='discarded' AND discard_reason='text'"
-            )
 
 
 def requeue_interrupted() -> None:
@@ -280,6 +291,9 @@ def _filters(status: str, category: str, folder: str, q: str) -> tuple[str, list
     where, args = [], []
     if status == "active":
         where.append("status IN ('queued','analyzing')")
+    elif status.startswith("discarded:"):  # one reason: discarded:text, discarded:duplicate
+        where.append("status = 'discarded' AND discard_reason = ?")
+        args.append(status.split(":", 1)[1])
     elif status and status != "all":
         where.append("status = ?")
         args.append(status)
@@ -334,6 +348,10 @@ def get_video(video_id: int) -> dict | None:
         video["analysis"] = json.loads(video.pop("analysis_json") or "null")
         video["captions"] = json.loads(video.pop("seo_json") or "null")
         video["speech"] = json.loads(video.pop("transcript_json") or "null")
+        text = c.execute("SELECT has_text, found, decision, checked_at FROM video_text WHERE video_id=?",
+                         (video_id,)).fetchone()
+        video["text_check"] = ({"has_text": bool(text["has_text"]), "found": json.loads(text["found"] or "[]"),
+                                "decision": text["decision"], "checked_at": text["checked_at"]} if text else None)
         return _attach_tags(c, [video])[0]
 
 
@@ -559,6 +577,106 @@ def discard(video_id: int, reason: str, duplicate_of: int | None = None) -> None
                WHERE id=?""",
             (reason, duplicate_of, now, now, video_id),
         )
+
+
+# ---------- text on screen ----------
+
+def save_text_check(video_id: int, result: dict, rule: int, discard_it: bool) -> bool:
+    """Record a text check. With discard_it, a video with text that the user hasn't kept is discarded.
+    Returns True when the video was discarded now."""
+    now = time.time()
+    with connect() as c:
+        kept = c.execute("SELECT decision FROM video_text WHERE video_id=?", (video_id,)).fetchone()
+        decision = kept["decision"] if kept else None
+        c.execute(
+            """INSERT INTO video_text(video_id, has_text, found, frames_json, frame_count, rule, decision, checked_at)
+               VALUES(?,?,?,?,?,?,?,?)
+               ON CONFLICT(video_id) DO UPDATE SET has_text=excluded.has_text, found=excluded.found,
+                   frames_json=excluded.frames_json, frame_count=excluded.frame_count, rule=excluded.rule,
+                   checked_at=excluded.checked_at""",
+            (video_id, int(result["has_text"]), json.dumps(result["found"], ensure_ascii=False),
+             json.dumps(result["frames"], ensure_ascii=False, separators=(",", ":")), len(result["frames"]),
+             rule, decision, now),
+        )
+        if not result["has_text"]:
+            # Checked again with a newer rule and no longer counts as text: back to the library.
+            c.execute(
+                """UPDATE videos SET status=CASE WHEN analysis_json IS NOT NULL THEN 'done' ELSE 'pending' END,
+                       discard_reason=NULL, updated_at=? WHERE id=? AND status='discarded' AND discard_reason='text'""",
+                (now, video_id),
+            )
+            return False
+        if not discard_it or decision == "kept":
+            return False
+        # Analyzed videos keep their results: "Move back to library" restores them without analyzing again.
+        return c.execute(
+            """UPDATE videos SET status='discarded', discard_reason='text', stage=NULL, error=NULL, updated_at=?,
+                   seo_status=CASE WHEN seo_status IN ('queued','writing') THEN NULL ELSE seo_status END
+               WHERE id=? AND status IN ('done','queued','analyzing','pending','failed')""",
+            (now, video_id),
+        ).rowcount > 0
+
+
+def text_kept(video_id: int) -> bool:
+    with connect() as c:
+        row = c.execute("SELECT decision FROM video_text WHERE video_id=?", (video_id,)).fetchone()
+        return bool(row and row["decision"] == "kept")
+
+
+# Videos the text check covers: analyzed ones, and those it set aside.
+_TEXT_SCOPE = "(v.status='done' OR (v.status='discarded' AND v.discard_reason='text'))"
+
+
+def text_unchecked(rule: int, limit: int | None = None) -> list[int]:
+    """Analyzed videos not checked for text yet, and any checked with an older rule (set-aside ones too),
+    oldest first."""
+    sql = f"""SELECT v.id FROM videos v LEFT JOIN video_text t ON t.video_id=v.id
+              WHERE {_TEXT_SCOPE} AND (t.video_id IS NULL OR t.rule < ?) ORDER BY v.id"""
+    with connect() as c:
+        return [r[0] for r in c.execute(sql + (f" LIMIT {int(limit)}" if limit else ""), (rule,))]
+
+
+def text_counts(rule: int) -> dict:
+    with connect() as c:
+        row = c.execute(
+            f"""SELECT
+                 (SELECT COUNT(*) FROM videos v WHERE {_TEXT_SCOPE}) AS analyzed,
+                 (SELECT COUNT(*) FROM videos v JOIN video_text t ON t.video_id=v.id
+                    WHERE {_TEXT_SCOPE} AND t.rule>=?) AS checked,
+                 (SELECT COUNT(*) FROM videos WHERE status='discarded' AND discard_reason='text') AS discarded,
+                 (SELECT COUNT(*) FROM video_text WHERE has_text=1 AND decision='kept') AS kept,
+                 (SELECT COUNT(*) FROM videos v LEFT JOIN video_text t ON t.video_id=v.id
+                    WHERE {_TEXT_SCOPE} AND (t.video_id IS NULL OR t.rule < ?)) AS unchecked""",
+            (rule, rule),
+        ).fetchone()
+        return dict(row)
+
+
+def keep_discarded(ids: list[int]) -> dict:
+    """Move discarded videos back. Text: back to Analyzed (or the queue if never analyzed), and never
+    discarded for text again. Copies: analyzed after all."""
+    now = time.time()
+    restored = queued = 0
+    with connect() as c:
+        for chunk in range(0, len(ids), 900):
+            part = ids[chunk:chunk + 900]
+            marks = ",".join("?" * len(part))
+            text_ids = [r[0] for r in c.execute(
+                f"SELECT id FROM videos WHERE id IN ({marks}) AND status='discarded' AND discard_reason='text'", part)]
+            if text_ids:
+                tm = ",".join("?" * len(text_ids))
+                c.execute(f"UPDATE video_text SET decision='kept' WHERE video_id IN ({tm})", text_ids)
+                restored += c.execute(
+                    f"UPDATE videos SET status='done', discard_reason=NULL, updated_at=? "
+                    f"WHERE id IN ({tm}) AND analysis_json IS NOT NULL", [now, *text_ids]).rowcount
+                queued += c.execute(
+                    f"UPDATE videos SET status='queued', discard_reason=NULL, stage=NULL, attempts=0, queued_at=?, "
+                    f"updated_at=? WHERE id IN ({tm}) AND status='discarded'", [now, now, *text_ids]).rowcount
+            queued += c.execute(
+                f"UPDATE videos SET keep_anyway=1, status='queued', stage=NULL, attempts=0, queued_at=?, updated_at=? "
+                f"WHERE id IN ({marks}) AND status='discarded' AND discard_reason='duplicate'",
+                [now, now, *part]).rowcount
+    return {"restored": restored, "queued": queued}
 
 
 def analyze_anyway(ids: list[int]) -> int:

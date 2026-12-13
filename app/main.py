@@ -19,11 +19,24 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import analyzer, config, db, downloader, from_downloads, heat, media, platforms, reelgen, transcribe
+from . import (
+    analyzer,
+    config,
+    db,
+    downloader,
+    from_downloads,
+    heat,
+    media,
+    platforms,
+    reelgen,
+    screentext,
+    textcheck,
+    transcribe,
+)
 from .exporter import ExportBusy, Exporter, ExportError
 from .folders import places as folder_places
 from .importer import Importer, ImportBusy
-from .worker import Worker
+from .worker import Worker, text_check_on
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger(__name__)
@@ -49,6 +62,7 @@ async def lifespan(_app: FastAPI):
     reelgen.stop()
     platforms.stop()
     worker.stop()
+    textcheck.stop()
 
 
 app = FastAPI(title="Footage Analyzer", lifespan=lifespan)
@@ -609,6 +623,55 @@ def update_settings(req: SettingsRequest):
 
 class IdsRequest(BaseModel):
     ids: list[int] = Field(default_factory=list)
+
+
+@app.post("/api/videos/keep")
+def keep_discarded(req: IdsRequest):
+    """Move discarded videos back: text ones to Analyzed (never discarded for text again), copies analyzed."""
+    result = db.keep_discarded(req.ids)
+    if result["queued"]:
+        worker.wake()
+    return result
+
+
+# ---------- text on screen ----------
+
+def _text_check_info() -> dict:
+    return {**screentext.status(), "auto": text_check_on(), "counts": db.text_counts(screentext.RULE),
+            "job": textcheck.state()}
+
+
+@app.get("/api/text-check")
+def text_check_info():
+    """How many analyzed videos were checked for text, how many have it, and the running check."""
+    return _text_check_info()
+
+
+class TextCheckRequest(BaseModel):
+    action: str = Field("start", pattern="^(start|stop)$")
+
+
+@app.post("/api/text-check")
+def text_check_run(req: TextCheckRequest):
+    """Check every analyzed video not checked yet (from its saved frames), or stop the check."""
+    if req.action == "stop":
+        textcheck.stop()
+    else:
+        if screentext.helper() is None:  # builds the reader the first time (about 10 s)
+            raise HTTPException(503, screentext.status()["hint"] or "The text check isn't available on this Mac.")
+        textcheck.start()
+    return _text_check_info()
+
+
+class TextCheckSettings(BaseModel):
+    auto: bool
+
+
+@app.post("/api/text-check/settings")
+def text_check_settings(req: TextCheckSettings):
+    """Check new videos for text before analyzing them (on by default)."""
+    db.set_setting("text_check", None if req.auto else "0")
+    return _text_check_info()
 
 
 @app.post("/api/videos/analyze-anyway")

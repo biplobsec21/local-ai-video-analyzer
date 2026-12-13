@@ -23,6 +23,7 @@ uv run --with pyinstaller pyinstaller \
   --distpath "$HERE/dist" --workpath "$HERE/build" --specpath "$HERE/build" \
   --paths "$ENGINE_SRC" \
   --add-data "$ENGINE_SRC/app/static:app/static" \
+  --add-data "$ENGINE_SRC/app/screentext.swift:app" \
   --collect-submodules uvicorn \
   --collect-submodules app \
   --hidden-import python_multipart --hidden-import multipart \

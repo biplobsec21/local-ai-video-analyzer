@@ -16,6 +16,7 @@ older version is refused (StaleVersion), so a background job and the editor neve
 
 import json
 import logging
+import re
 import shutil
 import sqlite3
 import time
@@ -161,6 +162,38 @@ def seo_get(project_id: int) -> dict | None:
         out[k] = json.loads(out.pop(f"{k}_json") or "null")
     out["edited"] = bool(out["edited"])
     return out
+
+
+# The number Download Any Content puts in every file name: "[1066227280538925593].mp4".
+FILE_ID = re.compile(r"\[([A-Za-z0-9_-]{5,64})\]")
+
+
+def file_ids(name: str) -> list[str]:
+    return FILE_ID.findall(name or "")
+
+
+def reel_for_file(path: str, fingerprint: str | None = None) -> dict | None:
+    """The reel a video file belongs to, wherever it was saved or copied: its exact export path, else the same bytes
+    (an export or the narration it was made from), else the [number] in its name (in the narration's or an export's
+    name). Reels with SEO come first, then the newest. -> {project_id, name, how, file_id} or None."""
+    order = ("ORDER BY (SELECT 1 FROM reel_seo s WHERE s.project_id=p.id) IS NULL, p.updated_at DESC LIMIT 1")
+    with connect() as c:
+        def one(how: str, where: str, args: tuple, file_id: str | None = None) -> dict | None:
+            r = c.execute(f"SELECT p.id, p.name FROM projects p WHERE {where} {order}", args).fetchone()
+            return {"project_id": r["id"], "name": r["name"], "how": how, "file_id": file_id} if r else None
+
+        found = one("path", "p.id IN (SELECT project_id FROM exports WHERE file_path=?) OR p.last_export_path=?",
+                    (path, path))
+        if not found and fingerprint:
+            found = (one("fingerprint", "p.id IN (SELECT project_id FROM exports WHERE fingerprint=?)", (fingerprint,))
+                     or one("fingerprint", "p.source_fingerprint=?", (fingerprint,)))
+        for fid in [] if found else file_ids(Path(path).name):
+            like = "%[" + fid.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "]%"
+            found = one("id", "p.source_name LIKE ? ESCAPE '\\' OR p.source_path LIKE ? ESCAPE '\\' OR p.id IN "
+                              "(SELECT project_id FROM exports WHERE file_name LIKE ? ESCAPE '\\')", (like, like, like), fid)
+            if found:
+                break
+    return found
 
 
 def seo_save(project_id: int, seo: dict) -> dict:

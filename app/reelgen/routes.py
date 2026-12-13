@@ -563,7 +563,10 @@ def export(project_id: int, body: ExportBody):
     except OSError as e:
         raise HTTPException(400, f"Can't use that folder: {e}") from e
     store.set_setting("export_folder", str(folder))
-    name = " ".join((body.name or p["name"]).split()) or p["name"]
+    default = p["name"]  # with the [number] of the download it came from, as the page suggests
+    if (ids := store.file_ids(p.get("source_name") or "")) and f"[{ids[0]}]" not in default:
+        default = f"{default} [{ids[0]}]"
+    name = " ".join((body.name or default).split()) or default
     job = store.add_job(project_id, "export", {"folder": str(folder), "name": name})
     worker.wake()
     return {"job": job, "folder": str(folder)}

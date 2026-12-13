@@ -304,6 +304,9 @@ html.drawer-open { overflow: hidden; }
 .file-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); }
 .file-row > .ic { color: var(--accent); flex: none; }
 .file-row .grow { display: grid; }
+.seo-note { display: flex; gap: 8px; align-items: flex-start; margin: 8px 2px 0; font-size: 12.5px; line-height: 1.45; }
+.seo-note.ok { color: var(--ink); }
+.seo-note.ok .ic { color: var(--accent); flex: none; width: 16px; height: 16px; margin-top: 1px; }
 .file-row b { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file-row small { font-size: 12px; }
 

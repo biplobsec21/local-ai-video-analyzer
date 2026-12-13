@@ -129,6 +129,13 @@ function escAttr(s) {
 }
 
 /* Export dialog: name + folder. Resolves to {name, folder} or null. */
+/* The export's file name: the reel's name, plus the [number] of the download it was made from, so the reel (and
+   its SEO) is found from the file wherever it is saved. */
+export function exportName(p) {
+  const id = (p.source_name || '').match(/\[([A-Za-z0-9_-]{5,64})\]/)?.[0];
+  return id && !p.name.includes(id) ? `${p.name} ${id}` : p.name;
+}
+
 export function askExport(name, folder) {
   return new Promise((resolve) => {
     const dlg = $('#exp');

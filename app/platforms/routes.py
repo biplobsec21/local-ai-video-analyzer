@@ -344,12 +344,38 @@ def reels(limit: int = 30):
             "text", "created_at")
     out = [{k: e.get(k) for k in keep} for e in items if e.get("file_exists")][:limit]
     for e in out:  # the reel's YouTube SEO (Reel Generator → SEO), to fill in the upload form
-        seo = reel_store.seo_get(e["project_id"]) if e.get("project_id") else None
-        if seo and seo.get("title"):
-            hashtags = " ".join(f"#{h}" for h in seo.get("hashtags") or [])
-            e["seo"] = {"title": seo["title"], "tags": seo.get("tags") or [],
-                        "description": "\n\n".join(x for x in (seo.get("description") or "", hashtags) if x)}
+        if seo := _upload_seo(e.get("project_id")):
+            e["seo"] = seo
     return {"items": out}
+
+
+def _upload_seo(project_id: int | None) -> dict | None:
+    """A reel's SEO as the upload form wants it: the hashtags go at the end of the description."""
+    seo = reel_store.seo_get(project_id) if project_id else None
+    if not (seo and seo.get("title")):
+        return None
+    hashtags = " ".join(f"#{h}" for h in seo.get("hashtags") or [])
+    return {"title": seo["title"], "tags": seo.get("tags") or [],
+            "description": "\n\n".join(x for x in (seo.get("description") or "", hashtags) if x)}
+
+
+@router.get("/reel-seo")
+def reel_seo(path: str):
+    """The SEO of the reel a picked file belongs to, wherever the file is: the export path, the same bytes, or the
+    [number] in its name. -> {match: {project_id, name, how, file_id} | None, seo | None}."""
+    if reel_store.MIGRATION_ERROR:
+        return {"match": None, "seo": None}
+    p = Path(path).expanduser()
+    try:
+        fp = media.fingerprint(p) if p.is_file() else None
+    except OSError:
+        fp = None
+    try:
+        match = reel_store.reel_for_file(str(p), fp)
+    except Exception:  # the Reel Generator's database may not exist yet
+        log.exception("could not look up the reel of %s", p.name)
+        return {"match": None, "seo": None}
+    return {"match": match, "seo": _upload_seo(match and match["project_id"])}
 
 
 @router.get("/preview")

@@ -2,7 +2,7 @@
    Every change is saved by itself (debounced) and can be undone. While the app is finding footage for this reel,
    editing waits so the two don't overwrite each other. */
 import {
-  $, $$, API, ApiError, api, askExport, clock, confirmBox, esc, send, stream, thumb, timeLeft, toast,
+  $, $$, API, ApiError, api, askExport, clock, exportName, confirmBox, esc, send, stream, thumb, timeLeft, toast,
 } from './common.js';
 import { Preview, playback } from './preview.js';
 import { openSeo } from './seo-panel.js';
@@ -1493,7 +1493,7 @@ $('#export').addEventListener('click', async () => {
   if (ed.seq !== ed.savedSeq) await save();
   const status = await api('/status');
   if (!status.ffmpeg) { toast(status.ffmpeg_hint, { bad: true }); return; }
-  const answer = await askExport(ed.project.name, status.export_folder);
+  const answer = await askExport(exportName(ed.project), status.export_folder);
   if (!answer) return;
   try {
     const r = await send(`/projects/${ed.id}/export`, 'POST', answer);

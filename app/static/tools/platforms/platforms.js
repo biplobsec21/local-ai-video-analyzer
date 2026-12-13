@@ -26,7 +26,8 @@ const state = {
 
 function blankForm() {
   return {
-    file: null, // { path, name, size, reel_export_id }
+    file: null, // { path, name, size, reel_export_id, seo, match }
+    auto: null, // what the picked file filled in, to replace while unchanged
     title: '',
     description: '',
     tags: [],
@@ -544,7 +545,7 @@ function videoPane() {
         ${icon('file')}<div class="grow"><b title="${esc(f.file.path)}">${esc(f.file.name)}</b>
           <small class="muted">${[f.file.reel_export_id ? 'From Reel Generator' : '', bytes(f.file.size), f.file.duration ? secs(f.file.duration) : ''].filter(Boolean).join(' · ')}</small></div>
         <button id="f-change" class="btn small" type="button">Change</button>
-      </div>`;
+      </div>${seoNote(f.file)}`;
   }
   const reels = state.reels.slice(0, 8);
   return `${reels.length ? `<p class="hint">Your latest reels from the Reel Generator</p>
@@ -555,6 +556,16 @@ function videoPane() {
       </button>`).join('')}</div>`
     : '<p class="hint">Reels you export in the Reel Generator show up here, ready to upload.</p>'}
     <button id="f-pick" class="pick" type="button">${icon('folder')}<span><b>Choose a video on this Mac</b><small class="muted">MP4, MOV, WebM and more</small></span></button>`;
+}
+
+function seoNote(file) {
+  if (file.looking) return '<p class="seo-note muted">Looking for this video’s reel and its SEO…</p>';
+  const m = file.match;
+  if (!m) return '';
+  const how = m.how === 'id' ? `by its number [${esc(m.file_id)}]` : m.how === 'fingerprint' ? 'as the same video' : 'by where it was exported';
+  return file.seo
+    ? `<p class="seo-note ok">${icon('check')}<span>Title, description and tags from the SEO of the reel <b>${esc(m.name)}</b>, found ${how}.</span></p>`
+    : `<p class="seo-note muted">This is the reel <b>${esc(m.name)}</b> (found ${how}). It has no SEO yet: write it in Reel Generator → SEO.</p>`;
 }
 
 function renderVideoPane() {
@@ -631,14 +642,35 @@ function formMsg(text) {
   m.hidden = !text;
 }
 
-function chooseFile(file) {
+/* A picked video: fill in the title, description and tags from its reel's SEO (Reel Generator → SEO). The reel is
+   found wherever the file is: its export path, the same bytes, or the [number] in its name. What the previous file
+   filled in is replaced while you haven't changed it; your own typing is kept. */
+async function chooseFile(file) {
   readForm();
+  state.form.file = file;
+  if (!file.seo && !file.match && file.path) {
+    file.looking = true;
+    if ($('#upload')?.open) renderVideoPane();
+    try {
+      const r = await api(`/reel-seo?path=${encodeURIComponent(file.path)}`);
+      file.seo = r.seo;
+      file.match = r.match;
+    } catch { /* no reel: the file name is the title */ }
+    file.looking = false;
+    if (state.form.file !== file) return; // another file was picked meanwhile
+    if ($('#upload')?.open) readForm();
+  }
   const f = state.form;
-  f.file = file;
-  const seo = file.seo; // written in Reel Generator → SEO
-  if (!f.title.trim()) f.title = (seo?.title || file.title || file.name.replace(/\.[^.]+$/, '')).slice(0, 100);
-  if (!f.description.trim() && (seo?.description || file.text)) f.description = (seo?.description || file.text).slice(0, 4500);
-  if (!f.tags.length && seo?.tags?.length) f.tags = [...seo.tags];
+  const seo = file.seo;
+  const auto = f.auto || {};
+  const untouched = (now, before) => !String(now).trim() || now === before;
+  const title = (seo?.title || file.title || file.name.replace(/\.[^.]+$/, '')).slice(0, 100);
+  const description = (seo?.description || file.text || '').slice(0, 4500);
+  const tags = seo?.tags?.length ? [...seo.tags] : [];
+  if (untouched(f.title, auto.title)) f.title = title;
+  if (untouched(f.description, auto.description)) f.description = description;
+  if (!f.tags.length || JSON.stringify(f.tags) === auto.tags) f.tags = tags;
+  f.auto = { title: f.title, description: f.description, tags: JSON.stringify(f.tags) };
   if ($('#upload')?.open) {
     $('#f-title').value = f.title;
     $('#f-desc').value = f.description;
@@ -652,7 +684,7 @@ function chooseReel(id) {
   const r = state.reels.find((x) => String(x.id) === String(id));
   if (!r) return;
   chooseFile({ path: r.file_path, name: r.file_name, size: r.size_bytes, duration: r.duration, reel_export_id: r.id,
-    title: r.project_name, text: r.text, seo: r.seo });
+    title: r.project_name, text: r.text, seo: r.seo, match: { project_id: r.project_id, name: r.project_name, how: 'path' } });
 }
 
 async function submitUpload(e) {

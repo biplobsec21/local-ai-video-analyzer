@@ -1,7 +1,7 @@
 /* Reel Generator: the list of reels (upload narrations, watch them get transcribed and matched to footage)
    and the router between it and the editor (#/p/<id>). */
 import {
-  $, API, STAGES, ago, api, askExport, clock, confirmBox, esc, send, thumb, timeLeft, toast,
+  $, API, STAGES, ago, api, askExport, clock, exportName, confirmBox, esc, send, thumb, timeLeft, toast,
 } from './common.js';
 import { openEditor, closeEditor } from './editor.js';
 import { openBulk } from './bulk.js';
@@ -297,7 +297,7 @@ $('#projects').addEventListener('focusout', (e) => {
 export async function startExport(p) {
   const status = state.status || await api('/status');
   if (!status.ffmpeg) { toast(status.ffmpeg_hint, { bad: true }); return false; }
-  const answer = await askExport(p.name, status.export_folder);
+  const answer = await askExport(exportName(p), status.export_folder);
   if (!answer) return false;
   const r = await send(`/projects/${p.id}/export`, 'POST', answer);
   if (state.status) state.status.export_folder = r.folder;

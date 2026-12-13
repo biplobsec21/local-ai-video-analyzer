@@ -563,7 +563,9 @@ timeline, avoiding the clips of the three sentences before. If Ollama isn't runn
   notice asks you to reload instead of overwriting it. On a narrow window or a phone the preview, timeline and
   panels are stacked.
 
-**5. Export.** Press **Export** in the editor or on the list, check the name and pick a folder (the first time
+**5. Export.** Press **Export** in the editor or on the list, check the name (a reel made from a download gets the
+download's number at the end, as in `Trust Allah [1066227280538925593]`, so the file can always be traced back to its
+reel) and pick a folder (the first time
 `~/Movies/Reel Generator`; after that the last folder you used). You get an MP4 (H.264 video, AAC audio, 30 fps,
 1080×1920, 1080×1080 or 1920×1080) whose only sound is the narration, with the subtitles burned in exactly as the
 preview shows them. A name that exists already gets ` (2)`. The list and the editor show the progress and the time
@@ -594,8 +596,14 @@ on the clipboard with the hashtags at the end of the description. **Write in** c
 by default). **Write everything again** plans and researches again and replaces your edits.
 
 The SEO is kept with the reel in the `reel_seo` table of `reels.db` (version 5; `reels.db.bak-v4` is the copy made
-before it) and is deleted with the reel. **Platforms** fills in the upload form from it when you pick that reel's
-export. Sources for the rules: YouTube Help pages [57404](https://support.google.com/youtube/answer/57404),
+before it) and is deleted with the reel.
+
+**Platforms** fills in the title, description (with the hashtags) and tags from it when you pick a video of that reel
+to upload, wherever the file is now. It finds the reel by the path it was exported to; else by the file's
+fingerprint (the same video copied, moved or renamed, or the narration it was made from); else by the number in
+brackets in the file name, like `[1066227280538925593]`, that Download Any Content gives every download (matched
+against the narration's name and earlier exports). The form says which reel it used and how it found it. What it
+filled in is replaced when you pick another video, but anything you typed yourself is kept. Sources for the rules: YouTube Help pages [57404](https://support.google.com/youtube/answer/57404),
 [187594](https://support.google.com/youtube/answer/187594) and [12948449](https://support.google.com/youtube/answer/12948449).
 
 Exporting needs the full ffmpeg build, which has the libass library for the subtitles: `brew install ffmpeg-full`.

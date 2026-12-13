@@ -11,8 +11,36 @@ const SHAPES = {
   '16:9': { w: 1920, h: 1080, label: 'Wide 16:9', note: 'search and channel page' },
 };
 const COLORS = ['#ffffff', '#ffd400', '#ff3b30', '#34c759', '#0a84ff', '#111111'];
+const BOX_COLORS = ['#000000', '#ffffff', '#ffd400', '#ff3b30', '#0a84ff', '#1f7a4d'];
 const STYLES = { outline: 'Outline', shadow: 'Shadow', box: 'Box' };
-const FONT = '-apple-system, "SF Pro Display", "Helvetica Neue", "Geeza Pro", "Noto Naskh Arabic", Arial, sans-serif';
+/* Typefaces that come with macOS (the editor draws in the page, so the Mac's own fonts are used). A font that
+   isn't on this Mac is left out of the list. Arabic fonts are offered first when the text is Arabic. */
+const FONTS = {
+  system: { label: 'Clean', family: '-apple-system, "SF Pro Display", "Helvetica Neue"', weight: 800 },
+  impact: { label: 'Impact', family: 'Impact', weight: 400 },
+  avenir: { label: 'Avenir', family: '"Avenir Next"', weight: 800 },
+  tall: { label: 'Tall', family: '"Avenir Next Condensed"', weight: 800 },
+  futura: { label: 'Futura', family: 'Futura', weight: 700 },
+  rounded: { label: 'Rounded', family: '"Arial Rounded MT Bold"', weight: 400 },
+  slab: { label: 'Slab', family: 'Rockwell', weight: 700 },
+  serif: { label: 'Serif', family: 'Georgia', weight: 700 },
+  elegant: { label: 'Elegant', family: 'Didot', weight: 700 },
+  typewriter: { label: 'Typewriter', family: '"American Typewriter"', weight: 700 },
+  marker: { label: 'Marker', family: '"Marker Felt"', weight: 700 },
+  chalk: { label: 'Chalk', family: 'Chalkduster', weight: 400 },
+  copperplate: { label: 'Copperplate', family: 'Copperplate', weight: 700, boost: 1.25 },
+  naskh: { label: 'نسخ', name: 'Naskh (Geeza Pro)', family: '"Geeza Pro"', weight: 700, arabic: true },
+  thuluth: { label: 'ثلث', name: 'Thuluth calligraphy (Diwan Thuluth)', family: '"Diwan Thuluth"', weight: 400, arabic: true, boost: 1.5 },
+  kufi: { label: 'كوفي', name: 'Kufi (Diwan Kufi)', family: '"Diwan Kufi"', weight: 400, arabic: true, boost: 0.85 },
+  mishafi: { label: 'مصحفي', name: 'Mushaf style (Mishafi)', family: 'Mishafi', weight: 400, arabic: true, boost: 1.5 },
+  farah: { label: 'فرح', name: 'Farah', family: 'Farah', weight: 400, arabic: true },
+  baghdad: { label: 'بغداد', name: 'Baghdad', family: 'Baghdad', weight: 400, arabic: true },
+  damascus: { label: 'دمشق', name: 'Damascus', family: 'Damascus', weight: 700, arabic: true },
+  nile: { label: 'النيل', name: 'Al Nile', family: '"Al Nile"', weight: 700, arabic: true },
+};
+const LATIN_FALLBACK = '"Geeza Pro", "Noto Naskh Arabic", Arial, sans-serif';
+// boost: some typefaces draw small (narrow calligraphy, small capitals) and are made bigger to look the same size
+const ARABIC_FALLBACK = '-apple-system, "Helvetica Neue", Arial, sans-serif';
 const RTL = /[֐-ࣿיִ-﷿ﹰ-ﻼ]/;
 const MAX_BYTES = 1.9 * 1024 * 1024;
 const TEXT_SIZE = 16; // % of the short side: big enough to read on a phone in the feed
@@ -50,8 +78,95 @@ function blankSpec(info) {
     bg: { kind: 'frame', t: 0, source: 'footage', color: '#1f2a24' },
     zoom: 1, panX: 0, panY: 0, darken: 0.15,
     text: '', size: TEXT_SIZE, pos: 'middle', color: '#ffffff', style: 'outline', boxColor: '#000000', shade: true,
+    font: 'system', italic: false,
+    words: [], // words given their own look or moved: { i (place in the text), w (the word), font, italic, color, style, boxColor, scale, dx, dy }
   };
 }
+
+/* ---------- fonts and words ---------- */
+
+function fontStack(key) {
+  const f = FONTS[key] || FONTS.system;
+  return `${f.family}, ${f.arabic ? ARABIC_FALLBACK : LATIN_FALLBACK}`;
+}
+
+function fontStr(key, italic, px) {
+  return `${italic ? 'italic ' : ''}${(FONTS[key] || FONTS.system).weight} ${px}px ${fontStack(key)}`;
+}
+
+let fontsHere = null;
+function availableFonts() { // a font is here when text drawn with it is a different width than with the fallback
+  if (fontsHere) return fontsHere;
+  const c = document.createElement('canvas').getContext('2d');
+  const differs = (family, sample) => ['monospace', 'serif'].some((fb) => {
+    c.font = `40px ${fb}`;
+    const plain = c.measureText(sample).width;
+    c.font = `40px ${family}, ${fb}`;
+    return Math.abs(c.measureText(sample).width - plain) > 0.5;
+  });
+  fontsHere = Object.keys(FONTS).filter((k) => k === 'system'
+    || differs(FONTS[k].family, FONTS[k].arabic ? 'بسم الله الرحمن الرحيم' : 'mmmmmmmmmmlliWWQ'));
+  return fontsHere;
+}
+
+/* Every word of the text, numbered in order, with the line (paragraph) it was typed on. */
+function tokens(text) {
+  const out = [];
+  String(text || '').split('\n').forEach((para, p) => {
+    for (const w of para.split(/\s+/).filter(Boolean)) out.push({ i: out.length, w, p });
+  });
+  return out;
+}
+
+const override = (s, i, w) => (s.words || []).find((o) => o.i === i && o.w === w);
+
+/* How one word looks: the text's look, then what was changed for that word. */
+function wordLook(s, i, w) {
+  const o = override(s, i, w) || {};
+  return { font: s.font || 'system', italic: Boolean(s.italic), color: s.color, style: s.style, boxColor: s.boxColor,
+    scale: 1, dx: 0, dy: 0, ...o };
+}
+
+function setWord(i, patch) {
+  const s = st.spec;
+  const t = tokens(s.text)[i];
+  if (!t) return;
+  let o = override(s, i, t.w);
+  if (!o) { o = { i, w: t.w }; s.words = [...(s.words || []), o]; }
+  Object.assign(o, patch);
+}
+
+/* After the text is edited, a changed word keeps its look if the same word is still there (the nearest one). */
+function remapWords(s) {
+  const toks = tokens(s.text);
+  const taken = new Set();
+  s.words = (s.words || []).map((o) => {
+    if (toks[o.i]?.w === o.w && !taken.has(o.i)) { taken.add(o.i); return o; }
+    const near = toks.filter((t) => t.w === o.w && !taken.has(t.i)).sort((a, b) => Math.abs(a.i - o.i) - Math.abs(b.i - o.i))[0];
+    if (!near) return null;
+    taken.add(near.i);
+    return { ...o, i: near.i };
+  }).filter(Boolean);
+}
+
+/* The look the controls show and change: the selected word's, or the whole text's. */
+function currentLook() {
+  const s = st.spec;
+  const t = st.sel != null ? tokens(s.text)[st.sel] : null;
+  return t ? wordLook(s, t.i, t.w) : { font: s.font || 'system', italic: Boolean(s.italic), color: s.color, style: s.style, boxColor: s.boxColor, scale: 1 };
+}
+
+function setLook(patch) {
+  if (st.sel != null && tokens(st.spec.text)[st.sel]) setWord(st.sel, patch);
+  else Object.assign(st.spec, patch);
+}
+
+const isDark = (hex) => {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+  if (!m) return false;
+  const n = parseInt(m[1], 16);
+  return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255 < 0.25;
+};
 
 /* Moments worth a look: the middle of each footage clip (up to 8), else evenly over the reel. */
 function candidates(info) {
@@ -73,7 +188,7 @@ export async function openThumbEditor({ projectId, name = '', onSaved = null }) 
     wire();
   }
   st = { id: projectId, name, onSaved, info: null, spec: null, img: null, file: null, hadSource: false,
-    busy: 'load', ideas: [], ideasBusy: false, msg: '', dirty: false };
+    busy: 'load', ideas: [], ideasBusy: false, msg: '', dirty: false, sel: null, boxes: [] };
   render();
   dlg.showModal();
   try {
@@ -139,18 +254,27 @@ async function loadImage(src, file = null) {
 
 /* ---------- drawing ---------- */
 
-function wrap(ctx, text, maxW) {
-  const out = [];
-  for (const para of String(text).split('\n')) {
-    const words = para.split(/\s+/).filter(Boolean);
-    let line = '';
-    for (const w of words) {
-      const next = line ? `${line} ${w}` : w;
-      if (line && ctx.measureText(next).width > maxW) { out.push(line); line = w; } else line = next;
+/* Words in lines: each word measured in its own font and size; a new line where the text has one or the line is full. */
+function layout(ctx, s, toks, px, maxW) {
+  const bpx = px * ((FONTS[s.font] || FONTS.system).boost || 1);
+  ctx.font = fontStr(s.font, s.italic, bpx);
+  const space = Math.max(ctx.measureText(' ').width, bpx * 0.26); // calligraphy fonts have almost no space
+  const lines = [];
+  let line = null;
+  for (const t of toks) {
+    const k = wordLook(s, t.i, t.w);
+    const wpx = px * (k.scale || 1) * ((FONTS[k.font] || FONTS.system).boost || 1);
+    ctx.font = fontStr(k.font, k.italic, wpx);
+    const width = ctx.measureText(t.w).width;
+    if (!line || t.p !== line.p || line.width + space + width > maxW) {
+      line = { p: t.p, items: [], width: 0, space };
+      lines.push(line);
     }
-    if (line) out.push(line);
+    line.width += (line.items.length ? space : 0) + width;
+    line.items.push({ ...t, k, px: wpx, width });
   }
-  return out;
+  for (const l of lines) l.h = Math.max(...l.items.map((x) => x.px)) * 1.16;
+  return lines;
 }
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -184,23 +308,22 @@ function paint(canvas) {
     ctx.fillStyle = `rgba(0,0,0,${s.darken})`;
     ctx.fillRect(0, 0, W, H);
   }
-  const text = (s.text || '').trim();
-  if (!text) return;
+  // the text, word by word
+  const toks = tokens(s.text);
+  if (!toks.length) return [];
+  const rtl = RTL.test(s.text);
   let px = Math.round((s.size / 100) * Math.min(W, H) * (s.shape === '9:16' ? 1 : 0.9));
-  ctx.font = `800 ${px}px ${FONT}`;
-  ctx.direction = RTL.test(text) ? 'rtl' : 'ltr';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  let lines = wrap(ctx, text, W * 0.9);
-  const widest = Math.max(...lines.map((l) => ctx.measureText(l).width));
-  const room = Math.min(W * 0.94 / widest, (H * 0.8) / (px * 1.16 * lines.length)); // a long word or many lines
+  let lines = layout(ctx, s, toks, px, W * 0.9);
+  const sumH = (ls) => ls.reduce((a, l) => a + l.h, 0);
+  const pad = (ls) => (toks.some((t) => wordLook(s, t.i, t.w).style === 'box') ? Math.max(...ls.flatMap((l) => l.items.map((x) => x.px))) * 0.7 : 0);
+  const room = Math.min(W * 0.92 / (Math.max(...lines.map((l) => l.width)) + pad(lines)), (H * 0.8) / sumH(lines)); // a long word, many lines
   if (room < 1) {
     px = Math.floor(px * room);
-    ctx.font = `800 ${px}px ${FONT}`;
-    lines = wrap(ctx, text, W * 0.9);
+    lines = layout(ctx, s, toks, px, W * 0.9);
   }
-  const lh = px * 1.16;
-  const block = lh * lines.length;
+  const block = sumH(lines);
   const margin = H * (s.shape === '9:16' ? 0.14 : 0.1);
   const top = s.pos === 'top' ? margin : s.pos === 'bottom' ? H - margin - block : (H - block) / 2;
   if (s.shade) { // a soft shade behind the text so it reads on any picture
@@ -212,37 +335,67 @@ function paint(canvas) {
     ctx.fillStyle = g;
     ctx.fillRect(0, top - pad, W, block + pad * 2);
   }
-  lines.forEach((line, i) => {
-    const y = top + lh * i + lh / 2;
-    if (s.style === 'box') {
-      const tw = ctx.measureText(line).width;
-      const padX = px * 0.35;
-      ctx.fillStyle = s.boxColor;
-      roundRect(ctx, W / 2 - tw / 2 - padX, y - lh / 2 + px * 0.04, tw + padX * 2, lh - px * 0.08, px * 0.18);
-      ctx.fill();
+  // where each word goes: lines centred, words right to left for Arabic, then moved by what the word was dragged
+  const placed = [];
+  let y = top;
+  lines.forEach((l, li) => {
+    let x = rtl ? (W + l.width) / 2 : (W - l.width) / 2;
+    for (const it of l.items) {
+      const cx = rtl ? x - it.width / 2 : x + it.width / 2;
+      x += (rtl ? -1 : 1) * (it.width + l.space);
+      const moved = Boolean(it.k.dx || it.k.dy);
+      placed.push({ ...it, li, moved, cx: cx + (it.k.dx || 0) * W, cy: y + l.h / 2 + (it.k.dy || 0) * H, lh: it.px * 1.16 });
     }
-    ctx.save();
-    if (s.style === 'shadow') {
-      ctx.shadowColor = 'rgba(0,0,0,0.85)';
-      ctx.shadowBlur = px * 0.35;
-      ctx.shadowOffsetY = px * 0.06;
-    }
-    if (s.style === 'outline') {
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = Math.max(4, px * 0.14);
-      ctx.strokeStyle = s.color === '#111111' ? '#ffffff' : '#000000';
-      ctx.strokeText(line, W / 2, y);
-    }
-    ctx.fillStyle = s.color;
-    ctx.fillText(line, W / 2, y);
-    ctx.restore();
+    y += l.h;
   });
+  // boxes: words side by side on a line with the same box share one
+  let run = null;
+  const flush = () => {
+    if (!run) return;
+    const big = Math.max(...run.map((p) => p.px));
+    const x0 = Math.min(...run.map((p) => p.cx - p.width / 2));
+    const x1 = Math.max(...run.map((p) => p.cx + p.width / 2));
+    const lh = big * 1.16;
+    const cy = run[0].cy;
+    ctx.fillStyle = run[0].k.boxColor || '#000000';
+    roundRect(ctx, x0 - big * 0.35, cy - lh / 2 + big * 0.04, x1 - x0 + big * 0.7, lh - big * 0.08, big * 0.18);
+    ctx.fill();
+    run = null;
+  };
+  for (const p of placed) {
+    if (p.k.style !== 'box') { flush(); continue; }
+    const prev = run?.[run.length - 1];
+    if (prev && !p.moved && !prev.moved && prev.li === p.li && prev.k.boxColor === p.k.boxColor) run.push(p);
+    else { flush(); run = [p]; }
+  }
+  flush();
+  for (const p of placed) {
+    ctx.save();
+    ctx.font = fontStr(p.k.font, p.k.italic, p.px);
+    ctx.direction = RTL.test(p.w) ? 'rtl' : 'ltr';
+    if (p.k.style === 'shadow') {
+      ctx.shadowColor = 'rgba(0,0,0,0.85)';
+      ctx.shadowBlur = p.px * 0.35;
+      ctx.shadowOffsetY = p.px * 0.06;
+    }
+    if (p.k.style === 'outline') {
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = Math.max(4, p.px * 0.14);
+      ctx.strokeStyle = isDark(p.k.color) ? '#ffffff' : '#000000';
+      ctx.strokeText(p.w, p.cx, p.cy);
+    }
+    ctx.fillStyle = p.k.color;
+    ctx.fillText(p.w, p.cx, p.cy);
+    ctx.restore();
+  }
+  return placed.map((p) => ({ i: p.i, w: p.w, x0: p.cx - p.width / 2 - p.px * 0.15, x1: p.cx + p.width / 2 + p.px * 0.15,
+    y0: p.cy - p.lh / 2, y1: p.cy + p.lh / 2 }));
 }
 
 function draw() {
   const c = dlg.querySelector('#te-canvas');
   if (!c || !st.spec) return;
-  paint(c);
+  st.boxes = paint(c) || [];
   const small = dlg.querySelector('#te-small');
   if (small) {
     const k = 168 / Math.max(c.width, c.height);
@@ -250,9 +403,53 @@ function draw() {
     small.height = Math.round(c.height * k);
     small.getContext('2d').drawImage(c, 0, 0, small.width, small.height);
   }
+  const b = st.sel != null && st.boxes.find((x) => x.i === st.sel);
+  if (b) { // a dashed frame around the selected word (only on screen, not in the saved picture)
+    const ctx = c.getContext('2d');
+    ctx.save();
+    ctx.lineWidth = Math.max(3, c.width / 320);
+    ctx.setLineDash([ctx.lineWidth * 4, ctx.lineWidth * 3]);
+    ctx.strokeStyle = '#3ddc97';
+    ctx.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+    ctx.restore();
+  }
 }
 
 /* ---------- page ---------- */
+
+function wordsHtml() {
+  const s = st.spec;
+  const toks = tokens(s.text);
+  if (!toks.length) return '<span class="muted small">Type a text first.</span>';
+  return `<button type="button" class="te-chip ${st.sel == null ? 'on' : ''}" data-word="all">All words</button>${toks.map((t) =>
+    `<button type="button" class="te-chip ${st.sel === t.i ? 'on' : ''} ${override(s, t.i, t.w) ? 'set' : ''}" data-word="${t.i}" dir="auto" title="${override(s, t.i, t.w) ? 'Has its own look' : 'Give this word its own look'}">${esc(t.w)}</button>`).join('')}`;
+}
+
+/* Text look: for the whole text, or for the selected word. */
+function lookHtml() {
+  const s = st.spec;
+  const tok = st.sel != null ? tokens(s.text)[st.sel] : null;
+  const k = currentLook();
+  const rtl = RTL.test(s.text);
+  const fonts = availableFonts().slice().sort((a, b) => (rtl ? 1 : -1) * ((FONTS[b].arabic ? 1 : 0) - (FONTS[a].arabic ? 1 : 0)));
+  const custom = !COLORS.includes(k.color);
+  return `<div class="te-row te-words-row"><span>Words</span><div class="te-words" id="te-words">${wordsHtml()}</div></div>
+    ${tok ? `<div class="te-editing"><span>Changing <b dir="auto">${esc(tok.w)}</b> only</span>
+        <button type="button" class="btn small" data-te="word-reset" ${override(s, tok.i, tok.w) ? '' : 'disabled'}>Reset word</button>
+        <button type="button" class="btn small" data-word="all">Done</button></div>`
+      : (s.words || []).length ? `<div class="te-editing"><span class="muted small">Words you changed keep their own look.</span>
+        <button type="button" class="btn small" data-te="words-reset">Reset all words</button></div>` : ''}
+    ${tok ? `<label class="te-row"><span>Word size</span><input type="range" id="te-wsize" min="0.4" max="2.5" step="0.05" value="${k.scale || 1}"><output id="te-wsize-out">${Math.round((k.scale || 1) * 100)}%</output></label>`
+      : `<label class="te-row"><span>Size</span><input type="range" id="te-size" min="8" max="32" step="0.5" value="${s.size}"></label>
+    <div class="te-row"><span>Place</span><div class="te-seg sm">${['top', 'middle', 'bottom'].map((p) => `<button type="button" data-pos="${p}" class="${s.pos === p ? 'on' : ''}">${p[0].toUpperCase() + p.slice(1)}</button>`).join('')}</div></div>`}
+    <div class="te-row te-top"><span>Font</span><div class="te-fonts">${fonts.map((f) => `<button type="button" data-font="${f}" class="${k.font === f ? 'on' : ''}" title="${esc(FONTS[f].name || FONTS[f].label)}" style="font-family:${esc(fontStack(f))};font-weight:${FONTS[f].weight};font-size:${Math.round(15 * (FONTS[f].boost || 1))}px">${esc(FONTS[f].label)}</button>`).join('')}</div></div>
+    <div class="te-row"><span>Colour</span><div class="te-colors">${COLORS.map((c) => `<button type="button" data-color="${c}" class="${k.color === c ? 'on' : ''}" style="--c:${c}" aria-label="Text colour ${c}"></button>`).join('')}
+      <label class="te-pick ${custom ? 'on' : ''}" title="Any colour" style="--c:${esc(k.color)}"><input type="color" id="te-color" value="${esc(/^#[0-9a-f]{6}$/i.test(k.color) ? k.color : '#ffffff')}"></label></div></div>
+    <div class="te-row"><span>Style</span><div class="te-style"><div class="te-seg sm">${Object.entries(STYLES).map(([key, v]) => `<button type="button" data-style="${key}" class="${k.style === key ? 'on' : ''}">${v}</button>`).join('')}</div>
+      <button type="button" class="te-italic ${k.italic ? 'on' : ''}" data-te="italic" title="Italic" aria-pressed="${k.italic}"><i>I</i></button></div></div>
+    ${k.style === 'box' ? `<div class="te-row"><span>Box colour</span><div class="te-colors">${BOX_COLORS.map((c) => `<button type="button" data-box="${c}" class="${(k.boxColor || '#000000') === c ? 'on' : ''}" style="--c:${c}" aria-label="Box colour ${c}"></button>`).join('')}</div></div>` : ''}`;
+}
+
 
 function render() {
   if (!st.spec) {
@@ -275,7 +472,7 @@ function render() {
     <div class="te-body">
       <div class="te-stage">
         <canvas id="te-canvas" class="te-canvas ${s.shape === '9:16' ? 'tall' : 'wide'}" aria-label="Thumbnail preview: drag to move the picture"></canvas>
-        <p class="muted small te-hint">Drag the picture to move it.</p>
+        <p class="muted small te-hint">Drag the picture to move it. Click a word to change its look, drag a word to move it.</p>
       </div>
       <div class="te-side">
         <section class="te-sec"><h3>Shape</h3>
@@ -296,10 +493,7 @@ function render() {
             <button type="button" class="btn small" data-te="ideas" ${st.ideasBusy ? 'disabled' : ''}>${st.ideasBusy ? '<span class="te-spin sm"></span>' : I.spark}Suggest text</button>
             ${[...st.ideas, ...(info.title ? [info.title] : [])].map((x) => `<button type="button" class="te-chip" data-idea="${esc(x)}" dir="auto">${esc(x)}</button>`).join('')}
           </div>
-          <label class="te-row"><span>Size</span><input type="range" id="te-size" min="8" max="32" step="0.5" value="${s.size}"></label>
-          <div class="te-row"><span>Place</span><div class="te-seg sm">${['top', 'middle', 'bottom'].map((p) => `<button type="button" data-pos="${p}" class="${s.pos === p ? 'on' : ''}">${p[0].toUpperCase() + p.slice(1)}</button>`).join('')}</div></div>
-          <div class="te-row"><span>Colour</span><div class="te-colors">${COLORS.map((c) => `<button type="button" data-color="${c}" class="${s.color === c ? 'on' : ''}" style="--c:${c}" aria-label="Text colour ${c}"></button>`).join('')}</div></div>
-          <div class="te-row"><span>Style</span><div class="te-seg sm">${Object.entries(STYLES).map(([k, v]) => `<button type="button" data-style="${k}" class="${s.style === k ? 'on' : ''}">${v}</button>`).join('')}</div></div>
+${lookHtml()}
         </section>
         <section class="te-sec"><h3>Look</h3>
           <label class="te-row"><span>Zoom</span><input type="range" id="te-zoom" min="1" max="3" step="0.02" value="${s.zoom}"></label>
@@ -346,7 +540,9 @@ async function ideas() {
 async function auto() {
   const cands = candidates(st.info);
   const mid = cands.length ? cands[Math.floor(cands.length / 2)] : 0;
-  Object.assign(st.spec, { zoom: 1, panX: 0, panY: 0, darken: 0.15, size: TEXT_SIZE, pos: 'middle', color: '#ffffff', style: 'outline', shade: true });
+  Object.assign(st.spec, { zoom: 1, panX: 0, panY: 0, darken: 0.15, size: TEXT_SIZE, pos: 'middle', color: '#ffffff', style: 'outline',
+    boxColor: '#000000', shade: true, font: 'system', italic: false, words: [] });
+  st.sel = null;
   st.file = null;
   const ideasP = st.ideas.length ? Promise.resolve() : ideas();
   await loadFrame(mid, 'footage');
@@ -412,17 +608,33 @@ function wire() {
     else if (d.te === 'auto') auto();
     else if (d.shape) { s.shape = d.shape; render(); }
     else if (d.frame) { st.file = null; loadFrame(Number(d.frame), 'footage').then(render); }
-    else if (d.idea !== undefined) { s.text = d.idea; dlg.querySelector('#te-text').value = d.idea; draw(); }
+    else if (d.idea !== undefined) { s.text = d.idea; remapWords(s); st.sel = null; render(); }
+    else if (d.word) { st.sel = d.word === 'all' ? null : Number(d.word); render(); }
+    else if (d.te === 'word-reset') { const t = tokens(s.text)[st.sel]; s.words = (s.words || []).filter((o) => !(t && o.i === t.i && o.w === t.w)); render(); }
+    else if (d.te === 'words-reset') { s.words = []; render(); }
+    else if (d.te === 'italic') { setLook({ italic: !currentLook().italic }); render(); }
     else if (d.pos) { s.pos = d.pos; render(); }
-    else if (d.color) { s.color = d.color; render(); }
-    else if (d.style) { s.style = d.style; render(); }
+    else if (d.font) { setLook({ font: d.font }); render(); }
+    else if (d.color) { setLook({ color: d.color }); render(); }
+    else if (d.box) { setLook({ boxColor: d.box }); render(); }
+    else if (d.style) { setLook({ style: d.style }); render(); }
   });
   dlg.addEventListener('input', (e) => {
     const t = e.target;
     const s = st?.spec;
     if (!s) return;
-    if (t.id === 'te-text') s.text = t.value;
-    else if (t.id === 'te-size') s.size = Number(t.value);
+    if (t.id === 'te-text') {
+      s.text = t.value;
+      const sel = st.sel != null ? tokens(s.text)[st.sel] : null;
+      remapWords(s);
+      if (st.sel != null && !sel) st.sel = null;
+      const box = dlg.querySelector('#te-words');
+      if (box) box.innerHTML = wordsHtml();
+    } else if (t.id === 'te-size') s.size = Number(t.value);
+    else if (t.id === 'te-wsize') {
+      setWord(st.sel, { scale: Number(t.value) });
+      dlg.querySelector('#te-wsize-out').textContent = `${Math.round(Number(t.value) * 100)}%`;
+    } else if (t.id === 'te-color') setLook({ color: t.value });
     else if (t.id === 'te-zoom') s.zoom = Number(t.value);
     else if (t.id === 'te-darken') s.darken = Number(t.value);
     else if (t.id === 'te-t') {
@@ -438,6 +650,7 @@ function wire() {
     const s = st?.spec;
     if (!s) return;
     if (t.id === 'te-shade') { s.shade = t.checked; draw(); }
+    if (t.id === 'te-color') render(); // shows the picked colour as chosen
     if (t.id === 'te-export') loadFrame(s.bg.t || 0, t.checked ? 'export' : 'footage');
     if (t.id === 'te-file' && t.files?.[0]) {
       const f = t.files[0];
@@ -445,15 +658,41 @@ function wire() {
       loadImage(URL.createObjectURL(f), f);
     }
   });
-  let drag = null; // move the picture by dragging it
+  let drag = null; // drag a word to move it, or the picture to move the picture
+  const toCanvas = (e, c) => {
+    const r = c.getBoundingClientRect();
+    return { x: ((e.clientX - r.left) / r.width) * c.width, y: ((e.clientY - r.top) / r.height) * c.height };
+  };
+  const wordAt = (e, c) => {
+    const { x, y } = toCanvas(e, c);
+    return [...(st.boxes || [])].reverse().find((b) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1);
+  };
   dlg.addEventListener('pointerdown', (e) => {
     if (e.target.id !== 'te-canvas' || !st?.spec) return;
-    drag = { x: e.clientX, y: e.clientY, px: st.spec.panX, py: st.spec.panY, w: e.target.clientWidth, h: e.target.clientHeight };
-    e.target.setPointerCapture(e.pointerId);
+    const c = e.target;
+    const hit = wordAt(e, c);
+    const base = { x: e.clientX, y: e.clientY, w: c.clientWidth, h: c.clientHeight, moved: false };
+    if (hit) {
+      const k = wordLook(st.spec, hit.i, hit.w);
+      drag = { ...base, word: hit.i, dx: k.dx || 0, dy: k.dy || 0, changed: st.sel !== hit.i };
+      st.sel = hit.i;
+      draw();
+    } else drag = { ...base, px: st.spec.panX, py: st.spec.panY };
+    c.setPointerCapture(e.pointerId);
   });
   dlg.addEventListener('pointermove', (e) => {
-    if (!drag) return;
+    if (!drag) {
+      if (e.target.id === 'te-canvas' && st?.spec) e.target.style.cursor = wordAt(e, e.target) ? 'move' : '';
+      return;
+    }
+    if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 3) drag.moved = true;
     const s = st.spec;
+    if (drag.word != null) {
+      const snap = (v) => (Math.abs(v) < 0.01 ? 0 : Math.max(-0.5, Math.min(0.5, v))); // back in its place when near it
+      setWord(drag.word, { dx: snap(drag.dx + (e.clientX - drag.x) / drag.w), dy: snap(drag.dy + (e.clientY - drag.y) / drag.h) });
+      draw();
+      return;
+    }
     const im = st.img;
     if (!im) return;
     const { w: W, h: H } = SHAPES[s.shape];
@@ -466,6 +705,24 @@ function wire() {
     if (overY > 1) s.panY = Math.max(-1, Math.min(1, drag.py + dy / overY));
     draw();
   });
-  dlg.addEventListener('pointerup', () => { drag = null; });
+  dlg.addEventListener('pointerup', () => {
+    const d = drag;
+    drag = null;
+    if (!d) return;
+    if (d.word != null) { if (d.changed || d.moved) render(); } // the controls now change this word
+    else if (!d.moved && st.sel != null) { st.sel = null; render(); } // a click on the picture: back to all words
+  });
+  dlg.addEventListener('keydown', (e) => { // arrow keys nudge the selected word
+    if (st?.sel == null || !e.key.startsWith('Arrow') || e.target.matches('input, textarea')) return;
+    const t = tokens(st.spec.text)[st.sel];
+    if (!t) return;
+    e.preventDefault();
+    const k = wordLook(st.spec, t.i, t.w);
+    const step = e.shiftKey ? 0.02 : 0.004;
+    const dx = (k.dx || 0) + (e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0);
+    const dy = (k.dy || 0) + (e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0);
+    setWord(st.sel, { dx: Math.max(-0.5, Math.min(0.5, dx)), dy: Math.max(-0.5, Math.min(0.5, dy)) });
+    draw();
+  });
   dlg.addEventListener('close', () => { dlg.innerHTML = ''; });
 }

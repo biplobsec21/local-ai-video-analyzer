@@ -637,8 +637,17 @@ before it) and is deleted with the reel.
   picture** (JPEG, PNG or WebP). Drag the picture to move it; **Zoom** and **Darken** adjust it.
 - **Text:** big words over it. **Suggest text** asks the AI for 4 short texts (2-5 words, in the narration's
   language, no hype words) from what is said; the SEO title is offered too. Size, place (top, middle, bottom),
-  colour, style (outline, shadow or box) and a shade behind the text so it reads on any picture. Arabic text is
-  written right to left.
+  font, colour (six quick colours or any colour), style (outline, shadow or box, and italic) and a shade behind
+  the text so it reads on any picture. Arabic text is written right to left.
+- **Fonts:** the Mac's own typefaces: Clean, Impact, Avenir, Tall (condensed), Futura, Rounded, Slab, Serif,
+  Elegant (Didot), Typewriter, Marker, Chalk, Copperplate, and Arabic ones: Naskh (Geeza Pro), Thuluth, Kufi,
+  Mishafi, Farah, Baghdad, Damascus and Al Nile (listed first when the text is Arabic). A font that isn't on the
+  Mac isn't offered. Narrow calligraphy fonts are drawn larger so every font looks about the same size.
+- **Each word:** click a word on the picture (or its chip under **Words**) to give it its own font, colour, style,
+  box colour and size; drag a word to move it anywhere (arrow keys nudge it, <kbd>⇧</kbd> for bigger steps). A
+  word you changed has a dashed chip; **Reset word** or **Reset all words** puts it back. **All words** (or a click
+  on the picture) goes back to changing the whole text; words you changed keep their own look. Editing the text
+  keeps a word's look as long as the word is still there.
 - **Shape:** vertical 9:16 (1080 × 1920, for Shorts) or wide 16:9 (1920 × 1080, for videos), as YouTube
   recommends. A small preview shows how it looks in a list.
 - **Make one for me** picks a frame from the middle of the reel and the AI's first text, ready to adjust.

@@ -46,6 +46,29 @@ dialog.te::backdrop { background: rgba(10, 14, 12, .5); }
 .te-colors { display: flex; gap: 7px; }
 .te-colors button { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--line); background: var(--c); }
 .te-colors button.on { outline: 2px solid var(--accent); outline-offset: 2px; }
+.te-row.te-top { align-items: start; }
+.te-row.te-top > span, .te-words-row > span { padding-top: 5px; }
+.te-words-row { align-items: start; }
+.te-words { display: flex; flex-wrap: wrap; gap: 5px; grid-column: 2 / -1; }
+.te-words .te-chip { padding: 3px 9px; }
+.te-chip.on { border-color: var(--accent); background: var(--accent-soft); }
+.te-chip.set { border-style: dashed; border-color: var(--accent); }
+.te-chip.on.set { border-style: solid; }
+.te-editing { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 10px; border-radius: 9px; background: var(--accent-soft); font-size: 13px; }
+.te-editing > span { flex: 1; min-width: 0; }
+.te-fonts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; grid-column: 2 / -1; }
+.te-fonts button { padding: 6px 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); font-size: 15px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.te-fonts button:hover { border-color: var(--accent); }
+.te-fonts button.on { border-color: var(--accent); background: var(--accent-soft); }
+.te-colors { flex-wrap: wrap; align-items: center; }
+.te-pick { position: relative; width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--line); cursor: pointer;
+  background: conic-gradient(#ff3b30, #ffd400, #34c759, #0a84ff, #af52de, #ff3b30); }
+.te-pick.on { background: var(--c); outline: 2px solid var(--accent); outline-offset: 2px; }
+.te-pick input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+.te-style { display: flex; gap: 6px; align-items: center; }
+.te-style .te-seg { flex: 1; }
+.te-italic { width: 34px; height: 31px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); font: italic 700 15px Georgia, serif; color: var(--ink); }
+.te-italic.on { border-color: var(--accent); background: var(--accent-soft); }
 .te-smallsec canvas { border-radius: 6px; box-shadow: var(--shadow-sm); justify-self: start; }
 .te-msg { color: var(--bad); font-size: 13.5px; margin: 0; width: 100%; }
 .te-spin { width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid var(--line); border-top-color: var(--accent); animation: te-spin .8s linear infinite; display: inline-block; vertical-align: -5px; }

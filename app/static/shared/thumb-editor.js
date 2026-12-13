@@ -28,6 +28,17 @@ const BOOST = { 'Diwan Thuluth': 1.5, Mishafi: 1.5, 'Mishafi Gold': 1.5, 'Diwan 
 const GROUPS = { yours: 'Yours', modern: 'Modern', elegant: 'Elegant', hand: 'Handwritten and script', plain: 'More' };
 const SAMPLES = { latin: 'mmmmmmmmmmlliWWQ', arabic: 'بسم الله الرحمن الرحيم', urdu: 'بسم الله الرحمن الرحيم', bangla: 'আমার সোনার বাংলা', hindi: 'नमस्ते दुनिया' };
 const SHOW = { latin: 'Aa Bb Cc', arabic: 'أبجد هوز', bangla: 'অ আ ক খ', hindi: 'अ आ क ख' };
+// Offered when the Mac's list can't be had (no fontconfig, or the app not yet restarted after an update): the
+// typefaces that come with macOS.
+const BUILT_IN = [
+  ...['Impact', 'Avenir Next', 'Avenir Next Condensed', 'Futura', 'Arial Rounded MT Bold', 'Rockwell', 'American Typewriter', 'Copperplate']
+    .map((name) => ({ name, kind: 'modern', scripts: ['latin'] })),
+  ...['Georgia', 'Didot'].map((name) => ({ name, kind: 'elegant', scripts: ['latin'] })),
+  ...['Marker Felt', 'Chalkduster'].map((name) => ({ name, kind: 'hand', scripts: ['latin'] })),
+  ...['Geeza Pro', 'Diwan Thuluth', 'Diwan Kufi', 'Mishafi', 'Farah', 'Baghdad', 'Damascus', 'Al Nile'].map((name) => ({ name, kind: 'plain', scripts: ['arabic'] })),
+  { name: 'Kohinoor Bangla', kind: 'plain', scripts: ['bangla', 'latin'] }, { name: 'Kohinoor Devanagari', kind: 'plain', scripts: ['hindi', 'latin'] },
+].map((f) => ({ native: '', latin: '', italic: true, own: false, generic: false,
+  weight: ['Impact', 'Arial Rounded MT Bold', 'Chalkduster', 'Diwan Thuluth', 'Diwan Kufi', 'Mishafi', 'Farah', 'Baghdad'].includes(f.name) ? 400 : 700, ...f }));
 const LATIN_FALLBACK = '"Geeza Pro", "Noto Naskh Arabic", Arial, sans-serif';
 const ARABIC_FALLBACK = '-apple-system, "Helvetica Neue", Arial, sans-serif';
 const RTL = /[֐-ࣿיִ-﷿ﹰ-ﻼ]/;
@@ -85,11 +96,12 @@ const quoted = (name) => `"${String(name).replace(/["\\]/g, '')}"`;
 function loadFonts() {
   if (fontList) return;
   fontList = [];
-  api('/fonts').then((r) => {
-    fontList = r.fonts || [];
+  const use = (list) => {
+    fontList = list.length ? list : BUILT_IN;
     for (const f of fontList) fontMap.set(f.name, f);
     if (dlg?.open && st?.spec) render(); // weights and the picker are known now
-  }).catch(() => {});
+  };
+  api('/fonts').then((r) => use(r.fonts || []), () => use([]));
 }
 
 /* Can the browser draw with this font? Text set in it is then a different width than in the fallback alone. */

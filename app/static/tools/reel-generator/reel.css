@@ -136,6 +136,12 @@ body.resizing-h { cursor: row-resize; }
 .subs .bx { -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 /* text and shapes (overlays.js): under the subtitles, over the footage and the effects */
 .ovl { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
+/* the watermark (overlays.watermark_event): white, bold, a thin dark edge, faint, right-aligned at the middle */
+.wm { position: absolute; top: 50%; right: 3%; transform: translateY(-50%); z-index: 5; pointer-events: none; white-space: nowrap;
+  font-family: "Helvetica Neue", -apple-system, sans-serif; font-weight: 700; color: #fff; line-height: 1;
+  -webkit-text-stroke: var(--wm-stroke, 1px) #000; paint-order: stroke fill; }
+.wm[hidden] { display: none; }
+.look-sec .wm-input { width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--ink); font: inherit; }
 .ov { position: absolute; pointer-events: auto; cursor: move; touch-action: none; }
 .ov-text { white-space: pre; line-height: normal; paint-order: stroke fill; }
 .ov:hover:not(.sel) { outline: 1px dashed rgb(255 255 255 / 70%); outline-offset: 1px; }
@@ -595,6 +601,8 @@ html.drawer-open { overflow: hidden; }
   font: 800 calc(var(--fs) * 1cqi) / 1.15 "Helvetica Neue", Helvetica, Arial, sans-serif; color: #fff;
   border-radius: 2px; padding: 0 2%; width: fit-content; margin: 0 auto; transition: top .2s; }
 .mr-text b { font-weight: inherit; }
+.mr-wm { position: absolute; top: 50%; right: 3%; transform: translateY(-50%); white-space: nowrap; color: #fff;
+  font: 700 calc(var(--wfs) * 0.86cqi) / 1 "Helvetica Neue", Helvetica, Arial, sans-serif; }
 
 .bk-tune { display: flex; gap: 14px; align-items: flex-start; padding: 12px; border-radius: 14px; background: var(--bg); }
 .bk-tune-ctl { display: grid; gap: 10px; flex: 1; min-width: 0; }

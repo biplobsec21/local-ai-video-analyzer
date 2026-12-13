@@ -14,6 +14,9 @@ from . import effects, subtitles
 KAPPA = 0.5523            # cubic Bézier control distance for a quarter circle
 FADE_MS = 250             # "fade in and out"
 LAYER_SUBTITLES = 100     # subtitles.to_ass puts the subtitles from this layer up: overlays stay below
+LAYER_WATERMARK = LAYER_SUBTITLES - 1  # over the text and shapes, under the subtitles
+WATERMARK_EDGE = 0.03     # share of the frame width between the watermark and the right edge
+WATERMARK_FONT = "Helvetica Neue"
 STYLE = ("Style: Ovl,Helvetica Neue,40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,"
          "0,0,0,-1")
 ANCHOR = {"left": 4, "center": 5, "right": 6}
@@ -81,3 +84,15 @@ def events(overlays: list[dict], width: int, height: int, language: str | None =
             text = "\\N".join(lines)
             out.append(f"Dialogue: {layer},{start},{end},Ovl,,0,0,0,,{{{tags}}}{text}")
     return out
+
+
+def watermark_event(wm: dict | None, width: int, height: int, duration: float) -> list[str]:
+    """The watermark: one faint line of text, right-aligned at the right middle of the frame, for the whole reel."""
+    text = subtitles._clean(" ".join(((wm or {}).get("text") or "").split()))
+    if not text or duration <= 0:
+        return []
+    short = min(width, height)
+    size = round(short * wm["size"] / 100)
+    tags = (f"\\an6\\pos({_n(width * (1 - WATERMARK_EDGE))},{_n(height / 2)})\\fn{WATERMARK_FONT}\\fs{size}\\b1\\q2"
+            f"\\1c&HFFFFFF&\\3c&H000000&\\bord{_n(max(1.0, short / 1080))}\\shad0\\alpha{_alpha(wm['opacity'])}")
+    return [f"Dialogue: {LAYER_WATERMARK},{subtitles._ass_time(0)},{subtitles._ass_time(duration + 1)},Ovl,,0,0,0,,{{{tags}}}{text}"]

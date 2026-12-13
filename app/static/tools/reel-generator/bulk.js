@@ -85,6 +85,19 @@ function lookSettings() {
   return merge(merge(st.defaults || { subtitles: {} }, preset.s), { ...(e.dim != null ? { dim: e.dim } : {}), subtitles: sub });
 }
 
+/* The channel name is kept in "your default" (as the editor's "Use these settings for new reels" does), so every
+   new reel gets it, made here or one at a time. */
+async function saveWatermark() {
+  try {
+    const r = await send('/defaults', 'PUT', { settings: st.defaults });
+    if (r?.watermark) st.defaults.watermark = r.watermark;
+    const text = (st.defaults.watermark?.text || '').trim();
+    toast(text ? `New reels get the watermark ${text}` : 'New reels get no watermark');
+  } catch (err) {
+    toast(err.message, { bad: true });
+  }
+}
+
 function saveLook() { localStorage.setItem('rgBulkLook', JSON.stringify(st.look)); }
 
 /* ---------- open / close ---------- */
@@ -381,6 +394,7 @@ function miniReel(s, pic, big = false) {
       ${pic ? `<img src="${pic}" alt="" loading="lazy">` : '<i class="mr-bg"></i>'}
       <i class="mr-dim" style="opacity:${(s.dim || 0) / 100}"></i>
       <span class="mr-text" style="top:${top};${box}${stroke}">${words.map((w, i) => `<b style="color:${i === 1 ? COLOR[sub.highlight] || '#FF0' : COLOR[sub.color] || '#fff'}">${w}</b>`).join(' ')}</span>
+      ${big ? `<span class="mr-wm" style="--wfs:${s.watermark?.size || 3};opacity:${(s.watermark?.opacity || 15) / 100}">${esc(s.watermark?.text || '')}</span>` : ''}
     </span>`;
 }
 
@@ -414,6 +428,8 @@ function lookHtml(items) {
             <div class="bk-seg">${Object.entries(SIZES).map(([k, v]) => `<button type="button" class="${Number(k) === sizeKey ? 'on' : ''}" data-tune="size" data-v="${k}">${v}</button>`).join('')}</div></div>
           <div class="bk-field"><span>Words at once</span>
             <div class="bk-seg">${[1, 2, 3, 4].map((k) => `<button type="button" class="${sub.words === k ? 'on' : ''}" data-tune="words" data-v="${k}">${k}</button>`).join('')}</div></div>
+          <label class="bk-field"><span>Channel name <small class="muted">a faint watermark at the right middle</small></span>
+            <input id="bk-wm" type="text" maxlength="40" value="${esc(s.watermark?.text || '')}" placeholder="@yourchannel" autocomplete="off" spellcheck="false"></label>
         </div>
       </div>
       <p class="bk-look-note muted">Every draft gets this look. You can still change any reel in the editor.</p>
@@ -568,6 +584,11 @@ dlg.addEventListener('input', (e) => {
     q.setSelectionRange(pos, pos);
   }
   if (e.target.id === 'bk-name') { st.name = e.target.value; st.nameTouched = true; }
+  if (e.target.id === 'bk-wm' && st.defaults) { // the watermark of the drafts, shown in the preview as you type
+    st.defaults.watermark = { opacity: 15, size: 3, ...(st.defaults.watermark || {}), text: e.target.value };
+    const wm = $('.bk-tune .mr-wm');
+    if (wm) wm.textContent = e.target.value;
+  }
   if (e.target.dataset.tune === 'dim') { // live while dragging: only the preview and the label change
     const dim = Number(e.target.value);
     st.look.edits = { ...st.look.edits, dim };
@@ -581,6 +602,7 @@ dlg.addEventListener('change', (e) => {
   if (e.target.id === 'bk-clear-bucket') st.clearBucket = e.target.checked;
   if (e.target.id === 'bk-seo') { st.seo = e.target.checked; localStorage.setItem('rgBulkSeo', st.seo ? '1' : '0'); renderTray(); }
   if (e.target.dataset.tune === 'dim') { saveLook(); renderTray(); } // the preset card notes "Changed below"
+  if (e.target.id === 'bk-wm' && st.defaults) saveWatermark();
 });
 dlg.addEventListener('keydown', (e) => {
   if (onFocus(e)) return;

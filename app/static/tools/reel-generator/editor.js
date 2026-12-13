@@ -7,7 +7,7 @@ import {
 import { Preview, playback } from './preview.js';
 import { openSeo } from './seo-panel.js';
 import { EMPTY as NO_FOCUS, countLater, focusEvent, focusHtml, loadOptions, summary } from './focus.js';
-import { MAX_OVERLAYS, OverlayStage, label, newOverlay, uid, visibleAt } from './overlays.js';
+import { FONT_FACTOR, MAX_OVERLAYS, OverlayStage, label, newOverlay, uid, visibleAt } from './overlays.js';
 
 const MIN_CLIP = 0.1;
 const LABEL_W = 96;
@@ -154,7 +154,7 @@ function setupPreview() {
     commit: (before) => { if (before) commitDrag(before); },
     edit: (id) => { selectOverlay(id); setTimeout(() => { const ta = $('#ov-text'); ta?.focus(); ta?.select(); }, 0); },
   });
-  preview.afterDraw = (t, force) => stage.draw(t, force);
+  preview.afterDraw = (t, force) => { stage.draw(t, force); paintWatermark(); };
   // a click on the video outside the text and shapes lets go of the selected one
   $('#screen').addEventListener('pointerdown', (e) => { if (ed.ov && !e.target.closest('[data-ov], .ov-h')) selectOverlay(null); });
   preview.onTime = (t) => { movePlayhead(t); };
@@ -1350,6 +1350,25 @@ $('#tab-overlays').addEventListener('focusout', (e) => {
   }
 });
 
+/* ---------- watermark: the channel name, faint, at the right middle (overlays.watermark_event on export) ---------- */
+let wmKey = '';
+function paintWatermark() {
+  const el = $('#wm');
+  const wm = ed.settings?.watermark;
+  const text = (wm?.text || '').trim().replace(/\s+/g, ' ');
+  const { width, height } = outSize();
+  const scale = $('#screen').clientWidth / width;
+  const key = `${text}|${wm?.opacity}|${wm?.size}|${scale.toFixed(4)}`;
+  if (key === wmKey) return;
+  wmKey = key;
+  el.hidden = !text;
+  if (!text) return;
+  el.textContent = text;
+  el.style.fontSize = `${Math.min(width, height) * (wm.size / 100) * FONT_FACTOR * scale}px`;
+  el.style.opacity = wm.opacity / 100;
+  el.style.setProperty('--wm-stroke', `${Math.max(1, Math.min(width, height) / 1080) * scale}px`);
+}
+
 /* ---------- Look panel ---------- */
 function segmented(name, options, value, path) {
   return `<div class="segctl" role="radiogroup" aria-label="${esc(name)}">${Object.entries(options).map(([k, o]) =>
@@ -1359,6 +1378,7 @@ function segmented(name, options, value, path) {
 function renderLook() {
   const s = ed.settings;
   const sub = s.subtitles;
+  const wm = s.watermark || { text: '', opacity: 15, size: 3 };
   const c0 = ed.clips[0];
   const colorDots = (path, value) => `<div class="dots">${Object.entries(catalog.colors).map(([k, hex]) =>
     `<button type="button" class="dot-btn" style="--c:${hex}" aria-label="${k}" title="${k}" aria-pressed="${k === value}" data-set="${path}" data-val="${k}"></button>`).join('')}</div>`;
@@ -1398,6 +1418,15 @@ function renderLook() {
       ${pct('Blur behind the text', 'subtitles.backdrop_blur', sub.backdrop_blur)}
       <label class="lbl">Text background</label>${colorDots('subtitles.box', sub.box)}
       ${pct('Background opacity', 'subtitles.box_opacity', sub.box_opacity)}
+    </section>
+    <section class="look-sec"><h3>Watermark</h3>
+      <label class="lbl" for="wm-text">Channel name</label>
+      <input id="wm-text" class="wm-input" type="text" maxlength="40" spellcheck="false" autocomplete="off"
+        placeholder="@yourchannel" value="${esc(wm.text)}" data-text="watermark.text">
+      ${!wm.text && catalog.default_settings?.watermark?.text ? `<button type="button" class="btn small" data-wm-default>Use ${esc(catalog.default_settings.watermark.text)}</button>` : ''}
+      <p class="muted small">Small, faint text at the right middle of the video, in every frame. Leave it empty for none.</p>
+      <label class="range">Opacity <b>${wm.opacity}%</b><input type="range" min="5" max="60" step="1" value="${wm.opacity}" data-num="watermark.opacity" data-unit="pct"></label>
+      <label class="range">Size <b>${wm.size}%</b><input type="range" min="1.5" max="6" step="0.1" value="${wm.size}" data-num="watermark.size"></label>
     </section></div>
     <button class="btn small block" data-default type="button" title="Text and shapes stay with this reel">Use these settings for new reels</button>`;
 }
@@ -1438,6 +1467,10 @@ $('#tab-look').addEventListener('click', async (e) => {
     try { await send('/defaults', 'PUT', { settings: ed.settings }); toast('New reels will start with these settings'); } catch (err) { toast(err.message, { bad: true }); }
     return;
   }
+  if (e.target.closest('[data-wm-default]')) {
+    change(() => { ed.settings.watermark = { ...catalog.default_settings.watermark }; }, { settings: true });
+    return;
+  }
   const b = e.target.closest('[data-set]');
   if (!b) return;
   const aspectChanged = b.dataset.set === 'aspect';
@@ -1446,6 +1479,12 @@ $('#tab-look').addEventListener('click', async (e) => {
 });
 $('#tab-look').addEventListener('input', (e) => {
   const el = e.target;
+  if (el.dataset.text) { // the channel name: shown as you type, saved (and undoable) when you leave the box
+    if (!ed.lookBefore) ed.lookBefore = snapshot();
+    ed.settings.watermark = { ...(ed.settings.watermark || { opacity: 15, size: 3 }), text: el.value };
+    paintWatermark();
+    return;
+  }
   if (!el.dataset.num) return;
   if (!ed.lookBefore) ed.lookBefore = snapshot();
   setPath(ed.settings, el.dataset.num, Number(el.value));
@@ -1456,7 +1495,7 @@ $('#tab-look').addEventListener('input', (e) => {
 });
 $('#tab-look').addEventListener('change', (e) => {
   const el = e.target;
-  if (el.dataset.num && ed.lookBefore) {
+  if ((el.dataset.num || el.dataset.text) && ed.lookBefore) {
     const before = ed.lookBefore;
     ed.lookBefore = null;
     commitDrag(before);

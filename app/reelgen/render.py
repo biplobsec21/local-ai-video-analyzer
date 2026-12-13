@@ -248,6 +248,7 @@ def export(project: dict, out_path: Path, report: Callable[[float, str], None], 
         # ---------- stage 2: join, subtitles, narration ----------
         lay = subtitles.layout(project.get("transcript"), settings)
         ov_events = overlays.events(settings["overlays"], w, h, (project.get("transcript") or {}).get("language"))
+        ov_events += overlays.watermark_event(settings.get("watermark"), w, h, duration)
         subs = bool(lay["groups"]) or bool(ov_events)
         images = fx_images(ffmpeg, lay["fx"], w, h, work)
         if subs:

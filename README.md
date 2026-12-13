@@ -509,6 +509,11 @@ the middle over footage darkened by a 55% black layer), **Boxed words** or **Cla
 remembered for the next batch, and any draft can still be changed in the editor, where **Dark overlay on the
 footage** is under **Look → Make the text stand out**.
 
+**Channel name** (in the Look part) is a watermark: type your handle, for example `@yourchannel`, and every draft
+shows it as small white text (3% of the frame's short side) at 15% opacity, 3% from the right edge at mid-height, for
+the whole video. It is saved in **Your default** as soon as you leave the box, so reels you add one at a time get
+it too. Leave it empty for no watermark.
+
 **Footage** (in the same panel) is the drafts' footage focus. Footage is normally matched to what is said; choose
 library **Categories** (nature, religion…) and **Topics** (words found in your footage's subcategories, like waterfall,
 mosque, flower, or type your own) and suggestions favour videos in any of them, while other good matches still show
@@ -559,7 +564,10 @@ put one on the timeline yourself. Reels made before keep their clips; **Suggest 
   clip over a blurred copy of itself), colour look (None, Warm, Cool, Vivid, Black and white), **Gentle zoom**,
   **Cut** or **Crossfade** between clips, and the subtitles: font (*Automatic* uses Kohinoor Bangla for Bangla and
   Geeza Pro for Arabic, Urdu and Persian), text colour, spoken-word colour, position, size, distance from the edge,
-  outline, words at once and the pop of the spoken word. **Use these settings for new reels** makes them the
+  outline, words at once and the pop of the spoken word. **Watermark**: the channel name, its opacity (5–60%) and
+  size (1.5–6% of the short side), drawn at the right middle of every frame, over text and shapes and under the
+  subtitles; the preview shows it as you type. A reel made before the watermark (or with the box left empty) has
+  none: **Use @yourchannel** adds the one from your default. **Use these settings for new reels** makes them the
   starting point for reels you add later.
 - Changes save by themselves; <kbd>⌘</kbd> <kbd>Z</kbd> and <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>Z</kbd> undo and redo.
   While footage suggestions are being made, editing waits. If the reel was changed somewhere else (another tab), a

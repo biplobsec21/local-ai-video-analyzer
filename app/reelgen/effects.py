@@ -180,7 +180,11 @@ DEFAULT_SETTINGS = {
     # Footage focus: suggestions favour these library categories and topic words ("flower", "mosque"), or with
     # "only" use nothing else. Like overlays it belongs to one reel (set in the bulk panel or the editor).
     "footage": {"categories": [], "topics": [], "only": False},
+    # The channel name (or any short text) as a faint watermark at the right middle of every frame. Like the
+    # subtitles it comes from "your default", so it is set once for every new reel.
+    "watermark": {"text": "", "opacity": 15, "size": 3},
 }
+WATERMARK_MAX = 40  # characters
 TOPICS_MAX = 12
 
 
@@ -241,6 +245,13 @@ def clean_settings(raw: dict | None, base: dict | None = None) -> dict:
         "backdrop_blur": round(_num(sub_raw.get("backdrop_blur"), 0, 100, sub_base.get("backdrop_blur", 0))),
         "box": sub_raw.get("box") if sub_raw.get("box") in COLORS else sub_base.get("box", "black"),
         "box_opacity": round(_num(sub_raw.get("box_opacity"), 0, 100, sub_base.get("box_opacity", 0))),
+    }
+    wm_raw, wm_base = raw.get("watermark") or {}, base.get("watermark") or DEFAULT_SETTINGS["watermark"]
+    text = wm_raw.get("text", wm_base.get("text", ""))
+    out["watermark"] = {
+        "text": " ".join(str(text or "").split())[:WATERMARK_MAX],
+        "opacity": round(_num(wm_raw.get("opacity"), 5, 60, wm_base.get("opacity", 15))),     # %
+        "size": round(_num(wm_raw.get("size"), 1.5, 6, wm_base.get("size", 3)), 1),           # % of the short side
     }
     out["overlays"] = clean_overlays(raw.get("overlays"))  # belong to one reel: never taken from the defaults
     out["footage"] = clean_footage(raw.get("footage"))  # the same

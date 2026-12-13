@@ -162,7 +162,7 @@ class ReelWorker:
         slots = timeline.slots(segments, project["duration"])
         focus = matcher.focus_videos(settings["footage"])
         ranked = {i: matcher.rank(info, settings["aspect"], slots[i][1] - slots[i][0], focus=focus,
-                                  only=settings["footage"]["only"], seed=i)
+                                  only=settings["footage"]["only"], seed=project["id"] * 1000 + i)
                   for i, info in found.items()}
 
         # The project may have been edited while the model was working: apply to the newest version.

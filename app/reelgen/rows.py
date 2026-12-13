@@ -99,11 +99,11 @@ def write_transcript(c: sqlite3.Connection, project_id: int, transcript: dict | 
 
 
 def write_keywords(c: sqlite3.Connection, project_id: int, keywords: list | None) -> None:
-    """Keywords per sentence ({keywords, category} or None), by position."""
-    c.execute("UPDATE segments SET keywords_json=NULL, category=NULL WHERE project_id=?", (project_id,))
+    """Keywords per sentence ({keywords, category, mood, tone} or None), by position."""
+    c.execute("UPDATE segments SET keywords_json=NULL, category=NULL, mood=NULL, tone=NULL WHERE project_id=?", (project_id,))
     c.executemany(
-        "UPDATE segments SET keywords_json=?, category=? WHERE project_id=? AND idx=?",
-        [(_dumps(info.get("keywords") or []), info.get("category"), project_id, i)
+        "UPDATE segments SET keywords_json=?, category=?, mood=?, tone=? WHERE project_id=? AND idx=?",
+        [(_dumps(info.get("keywords") or []), info.get("category"), info.get("mood"), info.get("tone"), project_id, i)
          for i, info in enumerate(keywords or []) if info],
     )
 
@@ -155,7 +155,8 @@ def read_project(c: sqlite3.Connection, project_id: int) -> dict | None:
         "model": model, "segments": [_segment(s) for s in segs],
     }
     keywords = [None if s["keywords_json"] is None
-                else {"keywords": json.loads(s["keywords_json"]), "category": s["category"]} for s in segs]
+                else {"keywords": json.loads(s["keywords_json"]), "category": s["category"], "mood": s["mood"],
+                      "tone": s["tone"]} for s in segs]
     p["keywords"] = keywords if any(keywords) else None
     p["timeline"] = [
         {"video_id": r["video_id"], "start": r["start_sec"], "end": r["end_sec"], "in_point": r["in_point"],

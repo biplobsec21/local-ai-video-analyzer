@@ -533,10 +533,27 @@ time of every word: large-v3-turbo for most languages, the slower large-v3 for B
 a time, in the order they were added. A file with no speech (music only) is marked **No speech found**: you can
 still open it, pick footage and write the subtitles yourself.
 
-**3. Footage suggestions.** The AI model reads each sentence and writes English keywords and a category, whatever
-the language of the narration. The app then ranks your analyzed videos by their tags, objects, category, scene and
-description (videos whose file is missing are left out), keeps the best 12 per sentence and puts one on the
-timeline, avoiding the clips of the three sentences before. Footage with text over the picture is never suggested:
+**3. Footage suggestions.** The AI model reads the narration and gives it an overall **tone**, and each sentence
+a **mood** (calm, hopeful, heavy, awe, devotional, urgent, joyful, reflective or tender), English keywords for
+what the sentence could show, and a category, whatever the language of the narration. It is told what your
+library has most, by category, so it asks for footage that exists. The app then ranks your analyzed videos by their
+tags, objects, category, scene and description (videos whose file is missing are left out), keeps the best 12 per
+sentence and puts one on the timeline, not repeating a clip in the reel while others fit.
+
+- **Footage follows the tone.** Every analyzed video has 2-4 atmosphere words from the vision model (peaceful,
+  dramatic, misty, majestic, cozy…). A clip whose atmosphere fits the sentence's mood scores higher, and one that
+  works against it lower (playful flowers under a line about hardship). Scenery that carries the mood counts too
+  (rain, fog or night for *heavy*; sunrise or light through clouds for *hopeful*; mountains or stars for *awe*),
+  and so does the time of day. A clip that fits the whole narration's tone gets a smaller bonus, which keeps the
+  reel together.
+- **When nothing matches the keywords** (a line about feeling broken shows nothing a library has), clips of the
+  right mood fill in. Without a mood such a line used to get no suggestion at all.
+- **A prayer keeps its tone.** The AI is told that a dua or a single thought keeps one mood, and a sentence of
+  fewer than four words takes the narration's tone, so short lines don't jump from mood to mood.
+- **What the sentence names comes first.** A mosque named in the line outranks any mood match.
+- In the footage panel the sentence's mood is the first chip, and each suggestion says why it is there
+  ("mosque, devotional mood"). Reels made before this have no moods and rank as before: **Refresh all** asks the
+  AI again. To keep a reel to some kinds of footage (nature and religion only, say), use **Footage focus**. Footage with text over the picture is never suggested:
 videos set aside for text, and any video with one clearly readable line (4 or more letters or digits) in one of its
 frames, even if you moved it back to the library. These show a **Text** badge in the footage panel; you can still
 put one on the timeline yourself. Reels made before keep their clips; **Suggest again** replaces them. If Ollama isn't running, the reel shows
@@ -664,7 +681,7 @@ it.
 [docs/seo-audit.md](docs/seo-audit.md) found:
 
 ```bash
-uv run python -m unittest discover -s tests    # 53 tests, under a second, no model and no network
+uv run python -m unittest discover -s tests    # 68 tests, under a second, no model and no network
 ```
 
 ```bash
@@ -766,7 +783,7 @@ what was actually published.
 | Table | One row per | Main columns |
 | --- | --- | --- |
 | `projects` | reel | name, source_name, batch_id → `batches`, source_path, source_fingerprint and source_download_id (the file it was made from, so it is marked **Reel made**), audio_path, duration, language, language_name, stage, note, version, speech_status (speech, no_speech, no_audio), transcript_model, settings_json (the look), last_export_path |
-| `segments` | sentence of a reel | project_id, idx, start_sec, end_sec, text, edited (corrected by hand), words_json (each word's time), keywords_json and category (the AI's footage keywords) |
+| `segments` | sentence of a reel | project_id, idx, start_sec, end_sec, text, edited (corrected by hand), words_json (each word's time), keywords_json and category (the AI's footage keywords), mood and tone (the feeling of the sentence and of the whole narration) |
 | `clips` | clip on a reel's timeline | project_id, position, start_sec, end_sec, in_point, segment_idx, manual, video_id → library `videos`, **video_fingerprint**, category and tags_json (copied from the library when saved) |
 | `exports` | exported file (kept when the reel is deleted; project_id becomes empty) | project_id, job_id, project_name, project_version, file_path, file_name, **fingerprint** (of the MP4), size_bytes, duration, width, height, fps, language, text (all sentences), settings_json, segment_count, clip_count, backfilled, created_at |
 | `export_segments` | sentence as it was exported | export_id, idx, start_sec, end_sec, text, edited, words_json, keywords_json, category |

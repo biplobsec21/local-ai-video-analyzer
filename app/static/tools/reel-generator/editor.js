@@ -829,7 +829,7 @@ function renderFootage() {
     html += `<section class="sugg"><div class="sec-head"><h3>Suggested for segment ${segIdx + 1}</h3>
       <button class="btn small ghost" data-a="refresh" title="Ask the AI again for this segment">Refresh</button></div>
       <p class="seg-text" dir="auto">“${esc(seg.text)}”</p>
-      ${kw?.keywords?.length ? `<p class="chips">${kw.keywords.map((k) => `<span class="chip">${esc(k)}</span>`).join('')}</p>` : ''}
+      ${kw?.keywords?.length || kw?.mood ? `<p class="chips">${kw.mood ? `<span class="chip mood" title="The feeling the AI read in this line${kw.tone && kw.tone !== kw.mood ? ` (the whole narration: ${esc(kw.tone)})` : ''}. Footage with that atmosphere is preferred.">${esc(kw.mood)} mood</span>` : ''}${(kw.keywords || []).map((k) => `<span class="chip">${esc(k)}</span>`).join('')}</p>` : ''}
       <div class="vgrid">${list.length ? list.map((s) => videoCard(s.video, cardActions(s.video_id),
     `<span class="matched small">${s.matched.map(esc).join(', ')}</span>`)).join('')
     : '<p class="muted small">No library footage matched this segment. Search below.</p>'}</div>

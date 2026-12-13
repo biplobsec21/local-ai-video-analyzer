@@ -209,6 +209,7 @@ body.ov-dragging, body.ov-dragging * { user-select: none; -webkit-user-select: n
 .seg-text { font-size: 13px; color: var(--ink-2); font-style: italic; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .chip { font-size: 11.5px; padding: 2px 9px; }
+.chip.mood { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 /* library videos: a list in a narrow panel, a grid of cards (2, 3 or 4 across) in a wide one */
 .vgrid { display: grid; gap: 8px; }
 .vcard {

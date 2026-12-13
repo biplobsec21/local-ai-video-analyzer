@@ -274,6 +274,12 @@ CREATE TABLE reel_thumbnail (
 """
 
 
+V7 = """
+ALTER TABLE segments ADD COLUMN mood TEXT;  -- the line's feeling, for footage of that mood (matcher.MOODS)
+ALTER TABLE segments ADD COLUMN tone TEXT;  -- the whole narration's feeling, as the model gave it with this line
+"""
+
+
 class MigrationError(RuntimeError):
     pass
 
@@ -346,9 +352,13 @@ def _v6(c: sqlite3.Connection) -> None:
     _run_sql(c, V6)
 
 
-MIGRATIONS = [(1, _v1), (2, _v2), (3, _v3), (4, _v4), (5, _v5), (6, _v6)]
+def _v7(c: sqlite3.Connection) -> None:
+    _run_sql(c, V7)
+
+
+MIGRATIONS = [(1, _v1), (2, _v2), (3, _v3), (4, _v4), (5, _v5), (6, _v6), (7, _v7)]
 BACKUPS = {2: "reels.db.bak-v1", 3: "reels.db.bak-v2", 4: "reels.db.bak-v3", 5: "reels.db.bak-v4",
-           6: "reels.db.bak-v5"}  # copy of the database made before that migration
+           6: "reels.db.bak-v5", 7: "reels.db.bak-v6"}  # copy of the database made before that migration
 
 
 def version(db_path: Path) -> int:

@@ -2,7 +2,8 @@
 
 accounts   one connected channel or page per platform: its id, @handle, title, picture and follower count
 uploads    one file sent to an account: what was sent (title, description, tags, privacy), how far it got, the
-           platform's address for the unfinished upload (so it can carry on after a restart) and the video id
+           platform's address for the unfinished upload (so it can carry on after a restart) and the video id; the
+           reel it is (Reel Generator project id) and the custom thumbnail sent with it
 settings   key/value: the channel address the user expects to connect, per platform
 
 Login secrets (the OAuth client and the refresh token) are never stored here: they live in the macOS Keychain
@@ -57,6 +58,12 @@ CREATE TABLE IF NOT EXISTS uploads (
     video_id       TEXT,
     error          TEXT,
     reel_export_id INTEGER,                 -- reels.db exports.id when the file came from the Reel Generator
+    project_id     INTEGER,                 -- reels.db projects.id: the reel this file is (wherever it was saved)
+    thumbnail_path TEXT,                    -- a copy of the custom thumbnail to set once the video is processed
+    thumbnail_status TEXT,                  -- NULL (none) | waiting | set | failed
+    thumbnail_error TEXT,
+    thumbnail_next REAL,                    -- when to look again whether the video is ready for its thumbnail
+    hidden         INTEGER NOT NULL DEFAULT 0,  -- 1: taken off the uploads list (still on the map of where reels are)
     created_at     REAL NOT NULL,
     updated_at     REAL NOT NULL,
     finished_at    REAL
@@ -68,7 +75,9 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 """
 
-UPLOAD_FIELDS = {"status", "bytes_sent", "session_url", "video_id", "error", "finished_at"}
+UPLOAD_FIELDS = {"status", "bytes_sent", "session_url", "video_id", "error", "finished_at", "thumbnail_path",
+                 "thumbnail_status", "thumbnail_error", "thumbnail_next", "project_id"}
+THUMBS_DIR = config.DATA_DIR / "platform-thumbnails"
 
 
 def _connect() -> sqlite3.Connection:
@@ -96,6 +105,12 @@ def init() -> None:
         for col, kind in (("email", "TEXT"), ("signed_in_at", "REAL"), ("sign_in_ends", "REAL")):
             if col not in have:
                 c.execute(f"ALTER TABLE accounts ADD COLUMN {col} {kind}")
+        have = {r["name"] for r in c.execute("PRAGMA table_info(uploads)")}
+        for col, kind in (("project_id", "INTEGER"), ("thumbnail_path", "TEXT"), ("thumbnail_status", "TEXT"),
+                          ("thumbnail_error", "TEXT"), ("thumbnail_next", "REAL"),
+                          ("hidden", "INTEGER NOT NULL DEFAULT 0")):
+            if col not in have:
+                c.execute(f"ALTER TABLE uploads ADD COLUMN {col} {kind}")
         # an upload cut off by quitting the app carries on from where the platform says it got to
         c.execute("UPDATE uploads SET status='queued' WHERE status='uploading'")
 
@@ -183,19 +198,21 @@ def add_upload(account_pk: int, item: dict) -> int:
     with connect() as c:
         cur = c.execute(
             """INSERT INTO uploads(account_id, file_path, file_name, file_size, fingerprint, title, description, tags_json,
-                                   privacy, category_id, made_for_kids, reel_export_id, created_at, updated_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                   privacy, category_id, made_for_kids, reel_export_id, project_id, created_at,
+                                   updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (account_pk, item["file_path"], item["file_name"], item["file_size"], item.get("fingerprint"), item["title"],
              item.get("description", ""), json.dumps(item.get("tags", []), ensure_ascii=False), item["privacy"],
-             item.get("category_id", "22"), int(bool(item.get("made_for_kids"))), item.get("reel_export_id"), now, now),
+             item.get("category_id", "22"), int(bool(item.get("made_for_kids"))), item.get("reel_export_id"),
+             item.get("project_id"), now, now),
         )
         return cur.lastrowid
 
 
 def uploads(account_pk: int | None = None, limit: int = 50) -> list[dict]:
-    sql, args = "SELECT * FROM uploads", []
+    sql, args = "SELECT * FROM uploads WHERE hidden=0", []
     if account_pk is not None:
-        sql += " WHERE account_id=?"
+        sql += " AND account_id=?"
         args.append(account_pk)
     with connect() as c:
         return [_upload(r) for r in c.execute(sql + " ORDER BY id DESC LIMIT ?", [*args, limit])]
@@ -216,6 +233,19 @@ def claim_next_upload() -> dict | None:
     up = _upload(row)
     up["status"] = "uploading"
     return up
+
+
+def all_uploads() -> list[dict]:
+    with connect() as c:
+        return [_upload(r) for r in c.execute("SELECT * FROM uploads ORDER BY id DESC")]
+
+
+def claim_due_thumbnail() -> dict | None:
+    """A finished upload whose thumbnail waits for YouTube to finish processing the video, and is due a look."""
+    with connect() as c:
+        row = c.execute("SELECT * FROM uploads WHERE status='done' AND thumbnail_status='waiting' "
+                        "AND COALESCE(thumbnail_next, 0) <= ? ORDER BY thumbnail_next LIMIT 1", (time.time(),)).fetchone()
+    return _upload(row) if row else None
 
 
 def update_upload(upload_id: int, **fields) -> None:
@@ -243,6 +273,12 @@ def cancel_queued(upload_id: int) -> bool:
 
 
 def delete_upload(upload_id: int) -> bool:
+    """Take an upload off the list: a finished one stays on the map of where each reel is (it is on the platform),
+    a failed or canceled one is deleted."""
     with connect() as c:
-        cur = c.execute("DELETE FROM uploads WHERE id=? AND status IN ('done', 'failed', 'canceled')", (upload_id,))
+        if c.execute("UPDATE uploads SET hidden=1 WHERE id=? AND status='done'", (upload_id,)).rowcount:
+            return True
+        cur = c.execute("DELETE FROM uploads WHERE id=? AND status IN ('failed', 'canceled')", (upload_id,))
+        if cur.rowcount:
+            (THUMBS_DIR / f"{upload_id}.jpg").unlink(missing_ok=True)
         return cur.rowcount > 0

@@ -600,11 +600,18 @@ and hashtags written from what is said in the reel (the transcript, with your co
 4. **Check.** A checklist scores it: title length, the main phrase early in the title, a first line that answers,
    description length, tags, hashtags, whether a real search phrase is used, the chapters (YouTube's rules, also
    after you edit them), whether title, description and tags share the main phrase, whether every tag is about the
-   video, and whether the hashtags repeat its main words.
+   video, whether the hashtags repeat its main words, and whether it is free of filler.
+   - **No SEO slop.** The AI is told to write plainly, with something specific from the narration in every
+     sentence, and no hype or filler: no "perfect for…", "journey", "unlock", "powerful", "life-changing", "in this
+     video", emojis, or generic calls like "like and subscribe". The description ends with one specific question
+     viewers can answer in a comment. What still slips through is removed: emojis, short sentences that are only
+     filler, and sentences said twice. A title without hype words is put first. A check names any filler left
+     (also after your edits) and warns when the main phrase is repeated more than 3 times.
 
 Not happy with a part? Type what you want in the box above it (*shorter*, *more emotional*, *add a hadith
 reference*…) and press **New titles**, **Rewrite** or **New tags**: only that part is written again. Earlier titles
-stay under **Other options**. Everything can be edited by hand and saves by itself; **Copy** and **Copy all** put it
+stay under **Other options**, and the description each rewrite replaces stays under **Earlier descriptions** (the last
+5), to use again in one click. Everything can be edited by hand and saves by itself; **Copy** and **Copy all** put it
 on the clipboard with the hashtags at the end of the description. **Write in** chooses the language (the narration's
 by default). **Write everything again** plans and researches again and replaces your edits.
 
@@ -619,6 +626,24 @@ it's done. Each reel is written in its narration's language; to change one, use 
 
 The SEO is kept with the reel in the `reel_seo` table of `reels.db` (version 5; `reels.db.bak-v4` is the copy made
 before it) and is deleted with the reel.
+
+**Thumbnail.** The SEO panel has a **Thumbnail** card: **Make thumbnail** (or **Edit thumbnail**) opens the editor.
+
+- **Picture:** a frame of the reel. Click one of the moments offered (the middle of each footage clip) or slide to
+  any moment. Tick **From the exported video** to use the exported reel with its captions. Or **Use my own
+  picture** (JPEG, PNG or WebP). Drag the picture to move it; **Zoom** and **Darken** adjust it.
+- **Text:** big words over it. **Suggest text** asks the AI for 4 short texts (2-5 words, in the narration's
+  language, no hype words) from what is said; the SEO title is offered too. Size, place (top, middle, bottom),
+  colour, style (outline, shadow or box) and a shade behind the text so it reads on any picture. Arabic text is
+  written right to left.
+- **Shape:** vertical 9:16 (1080 × 1920, for Shorts) or wide 16:9 (1920 × 1080, for videos), as YouTube
+  recommends. A small preview shows how it looks in a list.
+- **Make one for me** picks a frame from the middle of the reel and the AI's first text, ready to adjust.
+
+It is saved as `thumbnail.jpg` (under 2 MB) in the reel's folder, with how it was built (and your own picture, if
+used), so **Edit thumbnail** opens it as you left it. The upload panel on Platforms has the same editor. YouTube only
+allows custom thumbnails on verified channels (phone verification at youtube.com/verify). Kept in `reel_thumbnail`,
+`reels.db` version 6; `reels.db.bak-v5` is the copy made before it.
 
 **Platforms** fills in the title, description (with the hashtags) and tags from it when you pick a video of that reel
 to upload, wherever the file is now. It finds the reel by the path it was exported to; else by the file's
@@ -741,12 +766,39 @@ visibility and category on the right; the channel to upload to at the top. The f
 ⌘ Return uploads. Closing the panel (Esc, Close or a click outside) keeps the draft; the button then says
 **Continue upload**. Uploads carry on in the background and show in the Uploads list.
 
+When the video is a reel (found as described under Reel Generator → SEO), the panel also has:
+
+- **Other titles** (click to use) and **Other descriptions** (the SEO's earlier ones), with the hashtags.
+- **New titles**, **New description**, **New tags** and **Regenerate all SEO**: the AI writes that part again (about
+  15 seconds; everything takes about a minute), with an optional instruction (*shorter*, *warmer*…). The result
+  fills the form and is saved with the reel, so the Reel Generator shows it too. A reel with no SEO yet has
+  **Write SEO for this reel**.
+- **Thumbnail:** the reel's thumbnail, **Make one** or **Edit** (the same editor as in the Reel Generator), and
+  **Send it with this upload**. YouTube only applies a Short's custom thumbnail after it has processed the video, so
+  the app waits for that (looking every 20 seconds, for up to 2 hours) and then sends it. The upload shows
+  *waiting for YouTube to finish processing*, then *Custom thumbnail set*, or why it wasn't (for example, an
+  unverified channel). **Send thumbnail** on a finished upload sends the reel's current thumbnail, for example after
+  you changed it. A copy of what was sent is kept in `data/platform-thumbnails/`.
+- **Already uploaded:** where the reel already is (channel, privacy, when, a Watch link), so it isn't uploaded
+  twice by mistake.
+
+**Where your reels are.** A card on the channel page maps every reel against every channel: each cell shows the
+upload's state (✓ with its privacy and a Watch link, uploading, or failed with the reason on hover) and whether
+its thumbnail was set. Facebook, TikTok and Instagram have columns marked coming soon. **Show reels not uploaded
+yet** lists every reel. Videos that aren't a reel are listed apart. **Remove from this list** in Uploads hides a
+finished upload there but keeps it on this map, because the video is still on YouTube. The Reel Generator's reel
+list marks uploaded reels **On YouTube** (hover for the channels). Uploads made before this was added are matched
+to their reel the first time the map is shown.
+
 The Reel Generator's reel list has an **Upload** button that opens the upload panel with the exported file chosen
 (`/platforms?file=<path>`).
 
 `data/platforms.db` holds `accounts` (connected channels: id, @handle, title, subscribers, status), `uploads` (every
-file sent: title, description, tags, privacy, progress, the YouTube video id, and `reel_export_id` linking to
-`reels.db` exports) and `settings` (the channel address you expect).
+file sent: title, description, tags, privacy, progress, the YouTube video id, `reel_export_id` linking to
+`reels.db` exports, `project_id` (the reel), the thumbnail sent and its state, and `hidden` for uploads taken off
+the list) and `settings` (the channel address you expect). Sources: YouTube Data API
+[thumbnails.set](https://developers.google.com/youtube/v3/docs/thumbnails/set) and YouTube Help
+[Add video thumbnails](https://support.google.com/youtube/answer/72431).
 
 ---
 

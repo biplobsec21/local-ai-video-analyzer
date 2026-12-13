@@ -11,6 +11,9 @@ transaction, so a failed upgrade leaves the database exactly as it was.
    reels.db is copied to reels.db.bak-v3 first.
 5  YouTube SEO per reel (reel_seo): title, title options, description, tags, hashtags, the plan made from the
    transcript and the searches looked up. reels.db is copied to reels.db.bak-v4 first.
+6  earlier descriptions of a reel's SEO (reel_seo.descriptions_json), and its thumbnail (reel_thumbnail): the
+   picture file and how it was built (frame or own image, text, look), so it can be edited again.
+   reels.db is copied to reels.db.bak-v5 first.
 """
 
 import json
@@ -255,6 +258,21 @@ CREATE TABLE reel_seo (
 );
 """
 
+V6 = """
+ALTER TABLE reel_seo ADD COLUMN descriptions_json TEXT;  -- earlier descriptions, newest first
+CREATE TABLE reel_thumbnail (
+    project_id     INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    file_path      TEXT NOT NULL,          -- the JPEG (in the reel's folder)
+    width          INTEGER NOT NULL,
+    height         INTEGER NOT NULL,
+    size_bytes     INTEGER NOT NULL,
+    spec_json      TEXT,                   -- how it was built: background (frame or own image), text, look
+    source_path    TEXT,                   -- the own image it was built on, kept to edit it again
+    created_at     REAL NOT NULL,
+    updated_at     REAL NOT NULL
+);
+"""
+
 
 class MigrationError(RuntimeError):
     pass
@@ -324,8 +342,13 @@ def _v5(c: sqlite3.Connection) -> None:
     _run_sql(c, V5)
 
 
-MIGRATIONS = [(1, _v1), (2, _v2), (3, _v3), (4, _v4), (5, _v5)]
-BACKUPS = {2: "reels.db.bak-v1", 3: "reels.db.bak-v2", 4: "reels.db.bak-v3", 5: "reels.db.bak-v4"}  # copy of the database made before that migration
+def _v6(c: sqlite3.Connection) -> None:
+    _run_sql(c, V6)
+
+
+MIGRATIONS = [(1, _v1), (2, _v2), (3, _v3), (4, _v4), (5, _v5), (6, _v6)]
+BACKUPS = {2: "reels.db.bak-v1", 3: "reels.db.bak-v2", 4: "reels.db.bak-v3", 5: "reels.db.bak-v4",
+           6: "reels.db.bak-v5"}  # copy of the database made before that migration
 
 
 def version(db_path: Path) -> int:

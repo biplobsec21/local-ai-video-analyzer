@@ -366,7 +366,7 @@ html.drawer-open { overflow: hidden; }
 
 .ups { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; max-height: 560px; overflow-y: auto; }
 .ups .empty { grid-column: 1 / -1; }
-.up { display: grid; gap: 4px; padding: 11px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); }
+.up { display: grid; min-width: 0; gap: 4px; padding: 11px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); }
 .up-top { display: flex; align-items: center; gap: 8px; }
 .up-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .up small { font-size: 12px; }
@@ -383,7 +383,7 @@ html.drawer-open { overflow: hidden; }
 .bar span { display: block; height: 100%; background: var(--accent); border-radius: 99px; transition: width .5s var(--ease); }
 .up.queued .bar span { background: var(--muted); }
 .up-err { margin: 2px 0 0; font-size: 12.5px; color: var(--bad); }
-.up-acts { display: flex; gap: 6px; align-items: center; justify-content: flex-end; margin-top: 4px; }
+.up-acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; margin-top: 4px; }
 .up-acts:empty { display: none; }
 .up-acts .icon-btn { width: 28px; height: 28px; }
 .empty { display: grid; justify-items: center; gap: 8px; padding: 28px 16px; text-align: center; border: 1.5px dashed var(--line); border-radius: 12px; }
@@ -465,3 +465,58 @@ dialog::backdrop { background: rgb(10 14 12 / 38%); backdrop-filter: blur(2px); 
   .vgrid { grid-template-columns: 1fr 1fr; gap: 10px; }
   .toast { left: 50%; }
 }
+
+/* ---------- upload form: thumbnail, where the reel already is, the reel's SEO ---------- */
+.thumb-row, .where-row { display: flex; gap: 12px; align-items: center; margin: 10px 2px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; font-size: 13px; }
+.thumb-row .grow { display: grid; gap: 2px; }
+.thumb-row.muted { border-style: dashed; }
+.thumb-pic { flex: none; padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--soft); display: grid; place-items: center; color: var(--muted); }
+.thumb-pic.tall, .thumb-pic.empty { width: 46px; aspect-ratio: 9 / 16; }
+.thumb-pic.wide { width: 86px; aspect-ratio: 16 / 9; }
+.thumb-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+button.thumb-pic:hover { border-color: var(--accent); }
+.thumb-send { display: flex; gap: 6px; align-items: center; }
+.thumb-send input { accent-color: var(--accent); }
+.where-row { align-items: flex-start; background: var(--info-soft); border-color: transparent; }
+.where-row > div { display: grid; gap: 3px; }
+.where-row span { display: inline-flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+.where-row .ic { width: 16px; height: 16px; }
+.ai-bar { display: grid; gap: 7px; padding: 10px 12px; margin-bottom: 12px; border-radius: 12px; background: var(--accent-soft); }
+.ai-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.ai-bar input { width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 13px; }
+.ai-bar .spin { width: 13px; height: 13px; }
+.opts-pick { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: -6px 0 14px; }
+.opts-pick.desc { display: block; }
+.opts-pick summary { cursor: pointer; padding: 2px 0; }
+.pick-chip { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); font-size: 12.5px; text-align: left; }
+.pick-chip:hover, .pick-desc:hover { border-color: var(--accent); }
+.pick-desc { display: grid; gap: 1px; width: 100%; margin-top: 6px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); text-align: left; font-size: 13px; }
+.pick-desc span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.up-thumb { display: flex; align-items: center; gap: 7px; margin: 6px 0 0; font-size: 12.5px; color: var(--ink-2); }
+.up-thumb img { width: 28px; height: 28px; object-fit: cover; border-radius: 5px; }
+.up-thumb.ok { color: var(--accent); }
+.up-thumb.bad { color: var(--bad); }
+.up-thumb .spin { width: 12px; height: 12px; }
+
+/* ---------- where your reels are ---------- */
+.card.map .card-title { flex-wrap: wrap; }
+.map-all { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--ink-2); }
+.map-all input { accent-color: var(--accent); }
+.map-wrap { overflow-x: auto; }
+.map-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.map-table th, .map-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.map-table thead th { font-weight: 600; white-space: nowrap; }
+.map-table thead th small, .map-table tbody th small { display: block; font-weight: 400; }
+.map-table tbody th { font-weight: 400; min-width: 180px; }
+.map-table tbody th b { font-weight: 600; }
+.map-table .mch { display: inline-flex; gap: 5px; align-items: center; }
+.map-table .mch .ic { width: 16px; height: 16px; }
+.map-table .soon { opacity: .5; }
+.map-table td.none { color: var(--muted); }
+.map-table tr.sep th { padding-top: 16px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.mcell { display: grid; grid-template-columns: auto 1fr; gap: 0 5px; align-items: center; }
+.mcell small { grid-column: 2; }
+.mcell .ic { width: 15px; height: 15px; }
+.mcell.ok { color: var(--accent); }
+.mcell.bad { color: var(--bad); }
+.mcell a { color: inherit; }

@@ -121,15 +121,31 @@ def chapter_slots(segments: list[dict], duration: float) -> list[dict]:
     return []
 
 
+# Words a chapter name can't end on: what is left when a sentence is cut, not a name ("… taught us to", "… أول جمعة من").
+DANGLING = frozenset(re.split(r"\s+", """
+    a an the and or but so to of in on at for from with by as that this these is are was were be we us you your our i my
+    me he his she her it its they them who which when than then if not
+    و ف في من على إلى الى أن وأن ان عن مع ثم أو او لكل كل التي الذي هذه هذا ما لا لم قد يا""".strip()))
+
+
 def chapter_title(t: str) -> str:
-    """A short chapter name: at most 6 words and 50 characters, cut between words, no trailing punctuation."""
-    words = re.sub(r"(^|\s)#\S+", " ", _plain(t)).split()[:6]
-    out = ""
+    """A short chapter name: at most 6 words and 50 characters, cut between words, no trailing punctuation, not
+    ending on a word that leaves it hanging."""
+    words = re.sub(r"(^|\s)#\S+", " ", _plain(EMOJI.sub("", t))).split()[:6]
+    out: list[str] = []
     for w in words:
-        if len(out) + len(w) + 1 > 50:
+        if len(" ".join([*out, w])) > 50:
             break
-        out = f"{out} {w}".strip()
-    return out.strip(" .,:;!?-–—،؛")
+        out.append(w)
+    while out and out[-1].strip(" .,:;!?-–—،؛").lower() in DANGLING:
+        out.pop()
+    return " ".join(out).strip(" .,:;!?-–—،؛")
+
+
+def quoted(title: str, text: str) -> bool:
+    """A chapter "name" that is only the narration's words copied in order (4 or more of them), not a name."""
+    t = " ".join(WORD.findall(title.lower()))
+    return len(t.split()) >= 4 and t in " ".join(WORD.findall(text.lower()))
 
 
 TIMESTAMP_LINE = re.compile(r"^\s*[\[(]?((?:\d{1,2}:)?\d{1,2}:\d{2})[\])]?\s*[-–—:|]?\s*(.*)$")
@@ -263,8 +279,12 @@ def _suggest(query: str, youtube: bool, hl: str) -> list[str]:
 WORD = re.compile(r"[^\W_]+", re.UNICODE)
 
 
+DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹০১২৩৪৫৬৭৮৯", "0123456789" * 3)
+
+
 def _norm(w: str) -> str:
-    """One form per word: "flowers" -> "flower", Arabic "والجمعة" / "الجمعة" -> "جمعة"."""
+    """One form per word: "flowers" -> "flower", Arabic "والجمعة" / "الجمعة" -> "جمعة", "١٠" -> "10"."""
+    w = w.translate(DIGITS)
     if len(w) > 3 and w.endswith("s") and w.isascii():
         return w[:-1]
     for pre in ("وال", "بال", "فال", "لل", "ال"):
@@ -297,8 +317,8 @@ def topic_words(b: dict, s: dict, *texts: str) -> set[str]:
 def on_topic(phrase: str, known: set[str]) -> bool:
     """A tag or search fits when each of its real words is one the video is about: "isha prayer dua" doesn't fit
     a video about the dua after Fajr, "dua after fajr in english" does."""
-    words = {w for w in _words(phrase) if len(w) > 2 and w not in FORMAT_WORDS}
-    return not words - known
+    words = {w for w in _words(phrase) if (len(w) > 2 or any(ch.isdigit() for ch in w)) and w not in FORMAT_WORDS}
+    return not words - known  # a number counts too: "dua 10 muharram" doesn't fit a video about the first Friday
 
 
 def research(s: dict, b: dict, hl: str) -> dict:
@@ -334,14 +354,15 @@ RULES = {
   first 40 characters.
 - Specific and true to the narration; it should make the viewer feel the vibe ({vibe}) and want to watch.
 - Capitalised like a headline (Dua After Fajr Prayer for Knowledge), not all lowercase.
-- No hashtags, no clickbait the video does not deliver, no words in ALL CAPS except short acronyms, at most one emoji.
+- No hashtags, no emojis, no clickbait the video does not deliver, no hype words (powerful, amazing, must watch),
+  no words in ALL CAPS except short acronyms.
 - Give 3 different options: one keyword-first, one emotional or curiosity-led, one phrased as the viewer's question.""",
     "description": """DESCRIPTION rules:
 - First line: answer the main question or state the core message directly, using the main search phrase, in at most
   150 characters. This line shows in search results and is what AI answers quote.
 - Then 2-4 short lines with the key points or a short quote from the narration, naturally using related phrases and
   named things. No keyword lists.
-- Then one short line that invites a comment or a save, about the topic.
+- Then one short line: a specific question about this topic that a viewer can answer in a comment.
 - Put each part on its own line (use line breaks). 300-900 characters in all. Do not put hashtags or timestamps in
   the description (they are added separately).""",
     "tags": """TAGS rules:
@@ -361,15 +382,58 @@ PART_SCHEMA = {
              "hashtags": {"type": "array", "items": {"type": "string"}}},
 }
 
+STYLE = """STYLE (no "SEO slop"):
+- Write plainly, like a knowledgeable friend. Every sentence says something specific from the narration: a name, the
+  words said, what it asks for, when or why to say it. If a sentence would fit any other video, leave it out.
+- No hype or filler words: {slop}. The same in {lang_name}: no empty praise words or flowery phrases.
+- No emojis. Do not repeat the title in other words. Use the main search phrase at most twice in the description.
+- No generic calls ("like and subscribe", "share if it helped", "comment below", "let us know"). End with one
+  specific question about this topic that a viewer can answer in a comment."""
+
 CONNECTED = """ONE MESSAGE: the title, the description, the chapters, the tags and the hashtags are about the same
 thing and use the same words. The main search phrase "{kw}" appears in the title, in the first line of the
 description and as the first tag. The description explains what the title promises. Words people search for in the
 title come back in the description and the tags; the hashtags repeat the main phrase and the strongest tags."""
 
 CHAPTER_RULES = """CHAPTERS: the video is split into {n} parts (timestamps are added for you). Give exactly {n} chapter
-titles, in order, 2-6 words each, saying what that part is about, using words from the title and tags where they
-fit. Not "Intro" or "Part 1".
+titles, in order, 2-5 words each: a short label like a heading that names what that part is about (for example
+"When to say it", "The words of the dua", "Asking for healing"). Do not copy the narration's words in order, do not
+end in the middle of a sentence. Use words from the title and tags where they fit. Not "Intro" or "Part 1".
 {parts}"""
+
+CHAPTER_PROMPT = """Name the chapters of a short video, in {lang_name}. Each part's words are below. For each part give
+a label like a heading, 2-5 words, that says what it is about (for example "When to say it", "The words of the dua",
+"Asking for healing"), not its first words copied. The video is about: {kw}.
+
+{parts}
+
+Give exactly {n} labels, in order."""
+
+
+def name_chapters(slots: list[dict], lang_name: str, kw: str) -> list[str]:
+    """Ask again for chapter names alone (a few seconds) when the model copied the narration instead."""
+    prompt = CHAPTER_PROMPT.format(lang_name=lang_name, kw=kw, n=len(slots), parts="\n".join(
+        f'{i}. "{c["text"]}"' for i, c in enumerate(slots, 1)))
+    schema = {"type": "object", "properties": {"chapters": {"type": "array", "items": {"type": "string"}}},
+              "required": ["chapters"]}
+    try:
+        return [str(x) for x in _ask(prompt, schema, temperature=0.4, num_predict=200).get("chapters") or []]
+    except AnalysisError:
+        return []
+
+
+def chapter_names(slots: list[dict], titles: list[str], lang_name: str, kw: str) -> list[str]:
+    """Good chapter names for the slots: the model's, with any that are copied narration or empty asked again."""
+    titles = [chapter_title(t) for t in titles][:len(slots)]
+    titles += [""] * (len(slots) - len(titles))
+    bad = [i for i, (t, c) in enumerate(zip(titles, slots, strict=True)) if not t or quoted(t, c["text"])]
+    if bad:
+        again = [chapter_title(t) for t in name_chapters(slots, lang_name, kw)]
+        for i in bad:
+            if i < len(again) and again[i] and not quoted(again[i], slots[i]["text"]):
+                titles[i] = again[i]
+        log.info("chapter names asked again: %d of %d copied the narration", len(bad), len(slots))
+    return titles
 
 WRITE_PROMPT = """You write YouTube SEO for a short vertical video. Everything must come from what is said in it.
 
@@ -383,6 +447,8 @@ What people search right now (YouTube and Google suggestions, best fits first):
 {searches}
 
 Write in {lang_name}. Tags may mix {lang_name} and the English or transliterated words people search with.
+
+{style}
 
 {connected}
 
@@ -437,11 +503,13 @@ def write(b: dict, s: dict, r: dict | None, lang_name: str, parts: list[str], cu
     known = topic_words(b, s)
     prompt = WRITE_PROMPT.format(narration=_narration(b), context=_context(b), plan=_plan_text(s),
                                  searches=_searches_text(r, known), lang_name=lang_name, rules=rules, extra=extra,
-                                 connected=CONNECTED.format(kw=s.get("primary_keyword") or ""))
+                                 connected=CONNECTED.format(kw=s.get("primary_keyword") or ""),
+                                 style=STYLE.format(slop=SLOP_EXAMPLES, lang_name=lang_name))
     raw = _ask(prompt, schema, temperature=0.55 if len(parts) == 3 else 0.8, num_predict=1600)
     out = clean_parts(raw)
     if "description" in out:
-        out["description"] = with_chapters(out["description"], slots, raw.get("chapters") or [])[:DESC_MAX]
+        names = chapter_names(slots, raw.get("chapters") or [], lang_name, s.get("primary_keyword") or "") if slots else []
+        out["description"] = with_chapters(out["description"], slots, names)[:DESC_MAX]
     if "tags" in out:  # drop tags about something else (another prayer, month or person)
         cur = current or {}
         fits = topic_words(b, s, *(out.get("titles") or [cur.get("title") or ""]),
@@ -479,6 +547,56 @@ def connect(out: dict, s: dict) -> dict:
 
 def _plain(text: str) -> str:
     return unicodedata.normalize("NFC", " ".join(str(text or "").split()))
+
+
+# ---------- SEO slop: hype, filler and generic calls ----------
+
+SLOP = [  # English phrases that say nothing about the video (other languages: the prompt asks for the same)
+    r"perfect for", r"dive (?:in|into)", r"delve", r"unlock", r"unleash", r"embark", r"journey", r"elevate",
+    r"game[- ]changer", r"must[- ]watch", r"life[- ]changing", r"mind[- ]blowing", r"you won'?t believe",
+    r"soul[- ]stirring", r"transformative", r"timeless", r"profound", r"heartfelt", r"testament to",
+    r"in today'?s (?:fast[- ]paced )?world", r"resonates?", r"seekers?", r"in this video", r"this is it",
+    r"don'?t forget to", r"like,? (?:and|&) subscribe", r"hit the bell", r"smash (?:that|the) like",
+    r"stay tuned", r"share if (?:it|this) helped(?: you)?", r"comment below", r"let us know", r"check (?:it|this) out",
+    r"powerful", r"amazing", r"incredible", r"stunning", r"breathtaking", r"ultimate", r"with reverence",
+]
+SLOP_RE = re.compile(r"\b(?:" + "|".join(SLOP) + r")\b", re.IGNORECASE)
+SLOP_EXAMPLES = ", ".join(f'"{x}"' for x in ("perfect for", "journey", "unlock", "dive into", "powerful",
+                                               "life-changing", "seekers", "heartfelt", "in this video", "this is it"))
+# pictographs and symbols, not letters: ﷺ and other Arabic ligatures stay
+EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u2190-\u21FF\uFE0F\u200D\u20E3]")
+
+
+def slop_found(text: str) -> list[str]:
+    return list(dict.fromkeys(m.group(0).lower() for m in SLOP_RE.finditer(text or "")))
+
+
+def deslop(text: str, keep_first: bool = True) -> str:
+    """Take filler out of a description: emojis go; a sentence that is only filler (hype words, generic calls,
+    "This is it.") goes, except in the first line, which is the answer; a sentence said twice goes."""
+    out_lines, seen = [], set()
+    for i, line in enumerate((text or "").split("\n")):
+        line = re.sub(r"\s+([.,!?؟،;:])", r"\1", " ".join(EMOJI.sub("", line).split()))
+        if TIMESTAMP_LINE.match(line) or (i == 0 and keep_first):
+            seen.update(_squash(x) for x in SENTENCE_END.split(line))
+            out_lines.append(line)
+            continue
+        kept = []
+        for sent in SENTENCE_END.split(line):
+            key = _squash(sent)
+            if not key or key in seen:
+                continue
+            if SLOP_RE.search(sent) and len(_words(sent)) <= 14:
+                continue
+            seen.add(key)
+            kept.append(sent)
+        out_lines.append(" ".join(kept))
+    # one closing question to answer in the comments (the last one asked), not a string of them
+    asks = [(i, q) for i, line in enumerate(out_lines) if i and not TIMESTAMP_LINE.match(line)
+            for q in SENTENCE_END.split(line) if re.search(r"[?؟]\s*$", q)]
+    for i, q in asks[:-1]:
+        out_lines[i] = " ".join(x for x in SENTENCE_END.split(out_lines[i]) if x != q)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out_lines)).strip()
 
 
 SMALL_WORDS = {"a", "an", "the", "and", "or", "but", "for", "to", "of", "in", "on", "at", "by", "with", "from", "as", "is"}
@@ -540,9 +658,10 @@ def clean_description(d: str) -> str:
 def clean_parts(raw: dict) -> dict:
     out = {}
     if "titles" in raw:
-        out["titles"] = [t for t in dict.fromkeys(clean_title(x) for x in raw.get("titles") or []) if t][:3]
+        titles = [t for t in dict.fromkeys(clean_title(EMOJI.sub("", x)) for x in raw.get("titles") or []) if t][:3]
+        out["titles"] = sorted(titles, key=lambda t: bool(slop_found(t)))  # a title without hype words first
     if "description" in raw:
-        out["description"] = clean_description(raw.get("description"))
+        out["description"] = clean_description(deslop(clean_description(raw.get("description"))))
     if "tags" in raw:
         out["tags"] = clean_tags(raw.get("tags"))
     if "hashtags" in raw:
@@ -621,6 +740,12 @@ def checks(seo: dict, duration: float | None = None) -> list[dict]:
         out.append({"id": "searches", "ok": bool(used), "label": "Uses a real search people type",
                     "tip": "At least one phrase from the YouTube or Google suggestions in the title or tags."})
     out.append(chapter_check(desc, duration))
+    slop = slop_found(title + "\n" + desc)
+    stuffed = kw and len(re.findall(re.escape(kw.lower()), desc.lower())) > 3
+    out.append({"id": "no_slop", "ok": not slop and not stuffed, "label": "No filler or hype words",
+                "tip": (f"Take out: {', '.join(chr(8220) + x + chr(8221) for x in slop[:5])}. " if slop else "")
+                + (f"“{kw}” is repeated more than 3 times in the description." if stuffed else "")
+                if slop or stuffed else "Plain and specific: nothing that would fit any other video."})
     # do the parts tell one story?
     if kw:
         where = [n for n, ok in (("title", _has_phrase(title, kw)), ("description", _has_phrase(desc, kw)),
@@ -639,6 +764,42 @@ def checks(seo: dict, duration: float | None = None) -> list[dict]:
                 "tip": f"Not in the title, description or tags: {', '.join('#' + h for h in off)}." if off
                 else "Each hashtag is a phrase from the title, description or tags."})
     return out
+
+
+# ---------- thumbnail text ----------
+
+THUMB_PROMPT = """Write text for the thumbnail of a short vertical video: big words over a picture, read in one
+second. Everything must come from what is said in it.
+
+{narration}
+
+Its title: {title}
+Its main search phrase: {kw}
+
+Give 4 different options in {lang_name}, each 2-5 words: the core of the message, a phrase the viewer would want to
+hear, or the question the video answers. Plain words, no emojis, no hashtags, no hype words (powerful, amazing, must
+watch), no full stop at the end."""
+
+
+def thumbnail_texts(p: dict, language: str = "auto") -> list[str]:
+    """Short texts for the reel's thumbnail, in the narration's (or the SEO's) language."""
+    b = brief(p, [])
+    if not b["text"]:
+        raise NoTranscript("This reel has no transcript yet: the thumbnail text is written from what is said.")
+    seo = store.seo_get(p["id"]) or {}
+    _, lang_name = out_language(b, seo.get("language") or language)
+    prompt = THUMB_PROMPT.format(narration=_narration(b), title=seo.get("title") or b["name"],
+                                 kw=(seo.get("strategy") or {}).get("primary_keyword") or "", lang_name=lang_name)
+    schema = {"type": "object", "properties": {"texts": {"type": "array", "items": {"type": "string"}}},
+              "required": ["texts"]}
+    with gpu.model_lock:
+        raw = _ask(prompt, schema, temperature=0.8, num_predict=200)
+    out = []
+    for t in raw.get("texts") or []:
+        t = " ".join(EMOJI.sub("", re.sub(r"#\S+", "", _plain(t))).split()).strip(" .\"'“”")
+        if t and 1 <= len(t.split()) <= 7 and t not in out and not slop_found(t):
+            out.append(t[:60])
+    return out[:4]
 
 
 # ---------- one reel, start to finish (the SEO panel and the background "seo" job) ----------
@@ -677,7 +838,10 @@ def run(p: dict, part: str = "all", instruction: str = "", language: str = "auto
     parts = ["title", "description", "tags"] if whole else [part]
     with gpu.model_lock:
         new = write(b, plan, found, lang_name, parts, current, " ".join(instruction.split()))
-    seo = {k: current.get(k) for k in ("title", "description", "tags", "hashtags", "titles")}
+    seo = {k: current.get(k) for k in ("title", "description", "tags", "hashtags", "titles", "descriptions")}
+    old = current.get("description")
+    if new.get("description") and old and old != new["description"]:  # the replaced one stays as an option
+        seo["descriptions"] = [old, *[d for d in current.get("descriptions") or [] if d not in (old, new["description"])]][:5]
     if new.get("titles"):
         seo["titles"] = (new["titles"] + [t for t in current.get("titles") or [] if t not in new["titles"]])[:12]
         seo["title"] = new["titles"][0]

@@ -3,6 +3,7 @@
    a description, tags and hashtags. Each part can be written again, with an instruction; everything can be edited
    by hand and is saved with the reel. */
 import { $, api, esc, send, toast } from './common.js';
+import { openThumbEditor } from '/static/shared/thumb-editor.js';
 
 const dlg = $('#seo');
 const RESEARCH_KEY = 'rgSeoResearch';
@@ -18,12 +19,14 @@ const I = {
   alert: svg('<path d="M12 8v5M12 16.5v.5"/><circle cx="12" cy="12" r="9"/>'),
   redo: svg('<path d="M20 11a8 8 0 10-2.3 5.7M20 4v7h-7"/>'),
   up: svg('<path d="M12 19V5m0 0l-6 6m6-6l6 6"/>'),
+  img: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-8 8"/>'),
 };
 
 const st = {
   id: null, name: '', exportPath: null, seo: null, hasText: false, languages: {}, language: 'auto',
   busy: null, step: 0, stepTimer: 0, saveTimer: 0, research: localStorage.getItem(RESEARCH_KEY) !== '0',
   pending: null, pollTimer: 0, // being written in the background ("Write SEO for all reels" on the list)
+  thumb: null, // the reel's thumbnail {url, width, height}
 };
 
 export async function openSeo({ id, name, exportPath }) {
@@ -34,7 +37,7 @@ export async function openSeo({ id, name, exportPath }) {
   try {
     const r = await api(`/projects/${id}/seo`);
     if (st.id !== id) return;
-    Object.assign(st, { seo: r.seo, hasText: r.has_text, languages: r.languages, busy: null, pending: r.pending });
+    Object.assign(st, { seo: r.seo, hasText: r.has_text, languages: r.languages, busy: null, pending: r.pending, thumb: r.thumbnail });
     if (r.seo?.language) st.language = r.seo.language;
   } catch (e) {
     st.busy = null;
@@ -129,8 +132,10 @@ async function flush() {
   try {
     const r = await send(`/projects/${st.id}/seo`, 'PUT', { title: s.title || '', description: s.description || '', tags: s.tags || [], hashtags: s.hashtags || [] });
     // keep what is being typed; take the checks and cleaned lists
+    const swapped = JSON.stringify(r.seo.descriptions || []) !== JSON.stringify(s.descriptions || []);
     st.seo = { ...r.seo, title: s.title, description: s.description };
-    renderChecks();
+    if (swapped) rerenderKeepScroll(); // an earlier description was picked: the list changed
+    else renderChecks();
     const el = $('#seo-saved');
     if (el) el.textContent = 'Saved';
   } catch (e) {
@@ -161,8 +166,18 @@ function bodyHtml() {
     return `<div class="seo-empty">${I.alert}<h3>No transcript yet</h3>
       <p class="muted">SEO is written from what is said in the reel. Wait until the narration is transcribed, or check that it has speech.</p></div>`;
   }
-  return `<aside class="seo-side">${controlsHtml()}${st.seo ? planHtml(st.seo.strategy) + searchesHtml(st.seo.research) : ''}</aside>
+  return `<aside class="seo-side">${thumbHtml()}${controlsHtml()}${st.seo ? planHtml(st.seo.strategy) + searchesHtml(st.seo.research) : ''}</aside>
     <section class="seo-main">${st.busy === 'all' ? busyHtml() : st.seo ? resultHtml(st.seo) : introHtml()}</section>`;
+}
+
+function thumbHtml() {
+  const t = st.thumb;
+  return `<div class="seo-card seo-thumb">
+    <h3>Thumbnail</h3>
+    ${t ? `<button type="button" class="seo-thumb-img ${t.width > t.height ? 'wide' : 'tall'}" data-seo="thumb" title="Edit the thumbnail"><img src="${esc(t.url)}" alt="The reel's thumbnail"></button>`
+    : '<p class="muted small">Build one from a frame of the reel or your own picture, with big text. It is sent with the YouTube upload.</p>'}
+    <button type="button" class="btn small block" data-seo="thumb">${I.img}${t ? 'Edit thumbnail' : 'Make thumbnail'}</button>
+  </div>`;
 }
 
 function controlsHtml() {
@@ -269,6 +284,8 @@ function resultHtml(s) {
       ${partHead('description', 'Description', `<span class="seo-count" id="c-desc">${(s.description || '').length}/5000</span>`)}
       <textarea id="seo-desc" class="seo-input" rows="8" maxlength="5000" aria-label="Description">${esc(s.description || '')}</textarea>
       <p class="muted small">The first line shows in search results and is what AI answers quote. The timestamps are chapters on YouTube's timeline: keep 0:00 first, rename them freely. Hashtags are added at the end when you copy or upload.</p>
+      ${(s.descriptions || []).length ? `<details class="seo-earlier"><summary>Earlier descriptions (${s.descriptions.length}) <small class="muted">click one to use it again</small></summary>
+        <div class="seo-options">${s.descriptions.map((d, i) => `<button type="button" data-desc="${i}" class="seo-desc-opt"><span>${esc(d.replace(/\s+/g, ' '))}</span><small>${d.length}</small></button>`).join('')}</div></details>` : ''}
     </div>
 
     <div class="seo-card seo-part">
@@ -338,11 +355,27 @@ dlg.addEventListener('click', (e) => {
   const t = e.target.closest('button');
   if (!t) return;
   if (t.dataset.seo === 'close') { close(); return; }
+  if (t.dataset.seo === 'thumb') {
+    const id = st.id;
+    openThumbEditor({ projectId: id, name: st.name, onSaved: (thumb) => {
+      if (st.id !== id) return;
+      st.thumb = thumb;
+      if (dlg.open) rerenderKeepScroll();
+      toast(thumb ? 'Thumbnail saved' : 'Thumbnail removed');
+    } });
+    return;
+  }
   if (t.dataset.gen) { generate(t.dataset.gen); return; }
   if (t.dataset.copy) { copy(t.dataset.copy); return; }
   const s = st.seo;
   if (!s) return;
   readFields();
+  if (t.dataset.desc !== undefined) {
+    s.description = s.descriptions[Number(t.dataset.desc)];
+    rerenderKeepScroll();
+    saveLater();
+    return;
+  }
   if (t.dataset.title !== undefined) {
     s.title = t.dataset.title;
     rerenderKeepScroll();

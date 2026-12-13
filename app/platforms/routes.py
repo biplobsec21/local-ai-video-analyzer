@@ -2,6 +2,7 @@
 
 import logging
 import os
+import shutil
 import subprocess
 from html import escape
 from pathlib import Path
@@ -244,6 +245,37 @@ class UploadBody(BaseModel):
     category_id: str = Field(default="22", max_length=4)
     made_for_kids: bool | None = None
     reel_export_id: int | None = None
+    project_id: int | None = None   # the reel (Reel Generator project); looked up from the file when not given
+    thumbnail: bool = False         # send the reel's custom thumbnail once the video is processed
+
+
+def _reel_of(path: Path, fp: str | None, project_id: int | None) -> int | None:
+    if reel_store.MIGRATION_ERROR:
+        return None
+    try:
+        if project_id and reel_store.get_project(project_id):
+            return project_id
+        match = reel_store.reel_for_file(str(path), fp)
+    except Exception:  # the Reel Generator's database may not exist yet
+        log.exception("could not look up the reel of %s", path.name)
+        return None
+    return match and match["project_id"]
+
+
+def _queue_thumbnail(upload_id: int, project_id: int | None, now: bool = False) -> bool:
+    """Copy the reel's thumbnail for this upload (later edits don't change what was sent). now: the video is already
+    on YouTube, send it at the next chance."""
+    t = reel_store.thumbnail_get(project_id) if project_id else None
+    if not t or not Path(t["file_path"]).is_file():
+        return False
+    store.THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+    dest = store.THUMBS_DIR / f"{upload_id}.jpg"
+    shutil.copyfile(t["file_path"], dest)
+    fields = {"thumbnail_path": str(dest), "thumbnail_error": None}
+    if now:
+        fields.update(thumbnail_status="waiting", thumbnail_next=0)
+    store.update_upload(upload_id, **fields)
+    return True
 
 
 @router.post("/youtube/accounts/{account_pk}/uploads")
@@ -265,8 +297,12 @@ def add_upload(account_pk: int, body: UploadBody):
         fp = media.fingerprint(path)
     except OSError:
         fp = None
+    project_id = _reel_of(path, fp, body.project_id)
     up_id = store.add_upload(a["id"], {**details, "file_path": str(path), "file_name": path.name, "file_size": size,
-                                       "fingerprint": fp, "reel_export_id": body.reel_export_id})
+                                       "fingerprint": fp, "reel_export_id": body.reel_export_id,
+                                       "project_id": project_id})
+    if body.thumbnail:
+        _queue_thumbnail(up_id, project_id)
     worker.wake()
     return _with_progress(store.get_upload(up_id))
 
@@ -290,6 +326,70 @@ def cancel_upload(upload_id: int):
     if not worker.cancel(upload_id):
         raise HTTPException(409, "That upload already finished.")
     return {"ok": True}
+
+
+@router.post("/uploads/{upload_id}/thumbnail")
+def resend_thumbnail(upload_id: int):
+    """Send the reel's current thumbnail to a video already uploaded (a new one, or one that failed)."""
+    up = store.get_upload(upload_id)
+    if not up or up["status"] != "done" or not up.get("video_id"):
+        raise HTTPException(409, "Only a finished upload can get a thumbnail.")
+    if not _queue_thumbnail(upload_id, up.get("project_id"), now=True):
+        raise HTTPException(400, "This reel has no thumbnail. Make one first (Reel Generator → SEO → Thumbnail).")
+    worker.wake()
+    return _with_progress(store.get_upload(upload_id))
+
+
+@router.get("/uploads/{upload_id}/thumbnail.jpg")
+def upload_thumbnail(upload_id: int):
+    up = store.get_upload(upload_id)
+    if not up or not up.get("thumbnail_path") or not Path(up["thumbnail_path"]).is_file():
+        raise HTTPException(404, "No thumbnail was sent with this upload.")
+    return FileResponse(up["thumbnail_path"], media_type="image/jpeg")
+
+
+# ---------- where each reel is ----------
+
+@router.get("/map")
+def reel_map():
+    """Every reel and where it is uploaded: per platform and channel, the video, its state and its thumbnail.
+    Uploads of files that aren't a reel are listed apart. Coming-soon platforms have no channels yet."""
+    ups = store.all_uploads()
+    accounts = {a["id"]: a for a in store.accounts()}
+    reels: dict[int, dict] = {}
+    if not reel_store.MIGRATION_ERROR:
+        try:
+            for p in reel_store.list_projects():
+                reels[p["id"]] = {"project_id": p["id"], "name": p["name"], "duration": p.get("duration"),
+                                  "updated_at": p.get("updated_at"), "uploads": []}
+        except Exception:
+            log.exception("could not read Reel Generator projects")
+    other = []
+    for up in ups:
+        if up["status"] == "canceled":
+            continue
+        pid = up.get("project_id")
+        if pid is None:  # uploaded before reels were recorded: look it up once and keep it
+            pid = _reel_of(Path(up["file_path"]), up.get("fingerprint"), None)
+            if pid:
+                store.update_upload(up["id"], project_id=pid)
+        a = accounts.get(up["account_id"]) or {}
+        item = {"upload_id": up["id"], "platform": a.get("platform", "youtube"), "account_id": up["account_id"],
+                "account": a.get("title") or a.get("handle"), "handle": a.get("handle"), "status": up["status"],
+                "privacy": up["privacy"], "title": up["title"], "video_id": up.get("video_id"),
+                "url": f"https://www.youtube.com/watch?v={up['video_id']}" if up.get("video_id") else None,
+                "thumbnail_status": up.get("thumbnail_status"), "thumbnail_error": up.get("thumbnail_error"),
+                "error": up.get("error"), "at": up.get("finished_at") or up["created_at"], "file_name": up["file_name"]}
+        if pid in reels:
+            reels[pid]["uploads"].append(item)
+        else:
+            other.append(item)
+    channels = [{"id": a["id"], "platform": a["platform"], "title": a.get("title"), "handle": a.get("handle"),
+                 "thumbnail": a.get("thumbnail"), "status": a["status"]} for a in accounts.values()]
+    platforms = [{"id": "youtube", "name": "YouTube", "ready": True},
+                 *({"id": c["id"], "name": c["name"], "ready": False} for c in COMING)]
+    return {"channels": channels, "platforms": platforms,
+            "reels": sorted(reels.values(), key=lambda r: (not r["uploads"], -(r["updated_at"] or 0))), "other": other}
 
 
 @router.delete("/uploads/{upload_id}")
@@ -355,8 +455,23 @@ def _upload_seo(project_id: int | None) -> dict | None:
     if not (seo and seo.get("title")):
         return None
     hashtags = " ".join(f"#{h}" for h in seo.get("hashtags") or [])
-    return {"title": seo["title"], "tags": seo.get("tags") or [],
-            "description": "\n\n".join(x for x in (seo.get("description") or "", hashtags) if x)}
+
+    def with_tags(d: str) -> str:
+        return "\n\n".join(x for x in (d or "", hashtags) if x)
+
+    t = reel_store.thumbnail_get(project_id)
+    return {"title": seo["title"], "tags": seo.get("tags") or [], "project_id": project_id,
+            "language": seo.get("language") or "auto",
+            "description": with_tags(seo.get("description")),
+            "titles": [x for x in seo.get("titles") or [] if x != seo["title"]],  # other titles to pick
+            "descriptions": [with_tags(d) for d in seo.get("descriptions") or [] if d],  # earlier descriptions
+            "thumbnail": _thumb(project_id, t)}
+
+
+def _thumb(project_id: int | None, t: dict | None = None) -> dict | None:
+    t = t or (reel_store.thumbnail_get(project_id) if project_id else None)
+    return {"url": f"/api/reel-generator/projects/{project_id}/thumbnail.jpg?v={int(t['updated_at'])}",
+            "width": t["width"], "height": t["height"]} if t else None
 
 
 @router.get("/reel-seo")
@@ -375,7 +490,8 @@ def reel_seo(path: str):
     except Exception:  # the Reel Generator's database may not exist yet
         log.exception("could not look up the reel of %s", p.name)
         return {"match": None, "seo": None}
-    return {"match": match, "seo": _upload_seo(match and match["project_id"])}
+    pid = match and match["project_id"]
+    return {"match": match, "seo": _upload_seo(pid), "thumbnail": _thumb(pid)}
 
 
 @router.get("/preview")

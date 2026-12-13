@@ -6,7 +6,19 @@ import {
 import { openEditor, closeEditor } from './editor.js';
 import { openBulk } from './bulk.js';
 
-const state = { projects: [], active: [], batches: [], batch: null, status: null, timer: 0, renaming: null, cards: null };
+const state = { projects: [], active: [], batches: [], batch: null, status: null, timer: 0, renaming: null, cards: null,
+  where: {}, whereAt: 0 }; // where: project id -> its uploads (Platforms), looked up every 30 s
+
+async function loadWhere() {
+  if (Date.now() - state.whereAt < 30000) return;
+  state.whereAt = Date.now();
+  try {
+    const r = await fetch('/api/platforms/map');
+    if (!r.ok) return;
+    const m = await r.json();
+    state.where = Object.fromEntries(m.reels.filter((x) => x.uploads.length).map((x) => [x.project_id, x.uploads]));
+  } catch { /* Platforms isn't there: no markers */ }
+}
 
 /* ---------- router ---------- */
 function route() {
@@ -93,7 +105,7 @@ async function refresh() {
   clearTimeout(state.timer);
   if ($('#home').hidden) return;
   try {
-    const [data, b] = await Promise.all([api('/projects'), api('/batches').catch(() => ({ batches: [] }))]);
+    const [data, b] = await Promise.all([api('/projects'), api('/batches').catch(() => ({ batches: [] })), loadWhere()]);
     state.projects = data.projects;
     state.active = data.active;
     state.batches = b.batches;
@@ -139,6 +151,11 @@ function card(p) {
   if (!note && exportJob?.status === 'failed') note = `Export failed: ${esc(exportJob.error || '')}`;
   if (!note && p.jobs?.seo?.status === 'failed' && !p.has_seo) note = `SEO not written: ${esc(p.jobs.seo.error || '')}`;
   if (p.has_seo) meta.push('<span class="seo-done" title="YouTube SEO written: open the reel and press SEO">SEO ✓</span>');
+  const ups = (state.where[p.id] || []).filter((u) => u.status !== 'failed');
+  if (ups.length) {
+    const where = [...new Set(ups.map((u) => `${u.account || u.platform}${u.status === 'done' ? '' : ' (uploading)'}`))];
+    meta.push(`<a class="seo-done" href="/platforms" title="Uploaded to: ${esc(where.join(', '))}. See where each reel is on Platforms.">On YouTube${ups.length > 1 ? ` ×${ups.length}` : ''}</a>`);
+  }
   if (!note && p.speech === 'no_speech' && !p.clips) note = 'No speech found';
   const busy = ['waiting', 'transcribing', 'transcribed', 'suggesting'].includes(p.stage);
   const canOpen = !busy || p.segments;

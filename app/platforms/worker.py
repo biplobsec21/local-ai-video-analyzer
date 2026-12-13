@@ -1,16 +1,20 @@
 """Platforms' upload queue: one upload at a time, in its own thread.
 
 An upload cut off by quitting the app is queued again on the next start (store.init) and carries on from what the
-platform says it already has.
+platform says it already has. Between uploads it sets the custom thumbnails of finished ones, once YouTube has
+processed each video (a Short's thumbnail may not be applied before that).
 """
 
 import logging
 import threading
 import time
+from pathlib import Path
 
 from . import store, youtube
 
 log = logging.getLogger("platforms.worker")
+THUMB_EVERY = 20          # seconds between looks at a video still processing
+THUMB_GIVE_UP = 2 * 3600  # after this long processing, stop waiting
 
 
 class UploadWorker:
@@ -45,6 +49,9 @@ class UploadWorker:
         while not self._stop.is_set():
             up = store.claim_next_upload()
             if up is None:
+                if thumb := store.claim_due_thumbnail():
+                    self._thumbnail(thumb)
+                    continue
                 self._wake.wait(3)
                 self._wake.clear()
                 continue
@@ -87,3 +94,35 @@ class UploadWorker:
         store.update_upload(up["id"], status="done", video_id=video_id, bytes_sent=up["file_size"],
                             session_url=None, finished_at=time.time())
         log.info("upload %s done: YouTube video %s", up["id"], video_id)
+        if up.get("thumbnail_path"):
+            store.update_upload(up["id"], thumbnail_status="waiting", thumbnail_error=None,
+                                thumbnail_next=time.time() + THUMB_EVERY)
+
+    def _thumbnail(self, up: dict) -> None:
+        """Set a finished upload's thumbnail once YouTube says the video is processed; look again later if not."""
+        account = store.get_account(up["account_id"])
+        path = Path(up.get("thumbnail_path") or "")
+
+        def fail(msg: str) -> None:
+            log.warning("thumbnail of upload %s: %s", up["id"], msg)
+            store.update_upload(up["id"], thumbnail_status="failed", thumbnail_error=msg, thumbnail_next=None)
+
+        if not account or account["status"] != "connected":
+            return fail("The channel isn't connected. Connect it, then send the thumbnail again.")
+        if not path.is_file():
+            return fail("The thumbnail picture isn't there any more. Make it again, then send it.")
+        try:
+            state = youtube.processing_status(account, up["video_id"])
+            if state in ("failed", "terminated"):
+                return fail("YouTube couldn't process the video, so its thumbnail can't be set.")
+            if state not in ("succeeded", None) and time.time() - (up.get("finished_at") or 0) < THUMB_GIVE_UP:
+                store.update_upload(up["id"], thumbnail_next=time.time() + THUMB_EVERY)
+                return None
+            youtube.set_thumbnail(account, up["video_id"], path)
+        except youtube.YouTubeError as e:
+            return fail(e.message)
+        except OSError as e:
+            return fail(f"Couldn't read the thumbnail: {e}")
+        store.update_upload(up["id"], thumbnail_status="set", thumbnail_error=None, thumbnail_next=None)
+        log.info("upload %s: thumbnail set", up["id"])
+        return None

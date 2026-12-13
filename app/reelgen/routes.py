@@ -10,11 +10,11 @@ import subprocess
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
-from .. import analyzer, config, folders, media, transcribe
+from .. import analyzer, config, db, folders, media, transcribe
 from . import effects, matcher, store, subtitles, timeline
 from . import seo as reel_seo
 from . import transcript as tx
@@ -631,7 +631,10 @@ def _seo_out(seo: dict | None, p: dict) -> dict:
     has_text = bool((p.get("transcript") or {}).get("segments"))
     job = store.latest_job(p["id"], "seo")
     pending = job if job and job["status"] in ("queued", "running") else None
+    t = store.thumbnail_get(p["id"])
     out = {"seo": {**seo, "checks": reel_seo.checks(seo, p.get("duration"))} if seo else None, "has_text": has_text,
+           "thumbnail": {"url": f"{API}/projects/{p['id']}/thumbnail.jpg?v={int(t['updated_at'])}",
+                         "width": t["width"], "height": t["height"]} if t else None,
            "languages": reel_seo.LANGUAGES,
            "pending": {"status": pending["status"], "note": pending.get("error")} if pending else None}
     return out
@@ -718,4 +721,165 @@ def seo_edit(project_id: int, body: SeoEdit):
            "description": reel_seo.clean_description(body.description),
            "tags": reel_seo.clean_tags(body.tags), "hashtags": reel_seo.clean_hashtags(body.hashtags), "edited": True}
     seo.setdefault("titles", [seo["title"]] if seo["title"] else [])
+    earlier, old = current.get("descriptions") or [], current.get("description")
+    if seo["description"] in earlier and old and old != seo["description"]:  # an earlier one picked: swap them
+        seo["descriptions"] = [old, *[d for d in earlier if d not in (old, seo["description"])]][:5]
     return _seo_out(store.seo_save(project_id, seo), p)
+
+
+# ---------- thumbnail (built in the SEO panel's editor, sent with the YouTube upload) ----------
+
+API = "/api/reel-generator"
+THUMB_MAX = 2 * 1024 * 1024  # YouTube's API has long allowed 2 MB; the page makes JPEGs well under it
+THUMB_SOURCE_MAX = 25 * 1024 * 1024
+IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+
+
+def jpeg_size(data: bytes) -> tuple[int, int] | None:
+    """(width, height) of a JPEG from its frame header, or None when it isn't one."""
+    if data[:2] != b"\xff\xd8":
+        return None
+    i = 2
+    while i + 9 < len(data):
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        marker = data[i + 1]
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3):
+            return int.from_bytes(data[i + 7:i + 9], "big"), int.from_bytes(data[i + 5:i + 7], "big")
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+            i += 2
+            continue
+        i += 2 + int.from_bytes(data[i + 2:i + 4], "big")
+    return None
+
+
+def _thumb_out(p: dict) -> dict:
+    t = store.thumbnail_get(p["id"])
+    clips = [{"video_id": c["video_id"], "start": c["start"], "end": c["end"], "in_point": c.get("in_point") or 0}
+             for c in p.get("timeline") or [] if c.get("video_id")]
+    seo = store.seo_get(p["id"]) or {}
+    if t:
+        v = int(t["updated_at"])
+        t = {"url": f"{API}/projects/{p['id']}/thumbnail.jpg?v={v}", "width": t["width"], "height": t["height"],
+             "size_bytes": t["size_bytes"], "spec": t["spec"], "updated_at": t["updated_at"],
+             "source_url": f"{API}/projects/{p['id']}/thumbnail/source?v={v}" if t.get("source_path") else None}
+    aspect = effects.clean_settings(p.get("settings")).get("aspect", "9:16")
+    last = p.get("last_export_path")
+    return {"thumbnail": t, "clips": clips, "duration": p.get("duration") or 0, "aspect": aspect,
+            "has_export": bool(last and Path(last).is_file()),
+            "title": seo.get("title") or p["name"], "language": p.get("language") or ""}
+
+
+@router.get("/projects/{project_id}/thumbnail")
+def thumbnail_info(project_id: int):
+    return _thumb_out(_project_or_404(project_id))
+
+
+@router.get("/projects/{project_id}/thumbnail.jpg")
+def thumbnail_file(project_id: int):
+    t = store.thumbnail_get(project_id)
+    if not t or not Path(t["file_path"]).is_file():
+        raise HTTPException(404, "This reel has no thumbnail.")
+    return FileResponse(t["file_path"], media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
+
+
+@router.get("/projects/{project_id}/thumbnail/source")
+def thumbnail_source(project_id: int):
+    t = store.thumbnail_get(project_id)
+    if not t or not t.get("source_path") or not Path(t["source_path"]).is_file():
+        raise HTTPException(404, "No own image was used.")
+    return FileResponse(t["source_path"], headers={"Cache-Control": "no-cache"})
+
+
+@router.post("/projects/{project_id}/thumbnail")
+async def thumbnail_save(project_id: int, image: UploadFile = File(...), spec: str = Form(""),  # noqa: B008
+                         source: UploadFile | None = File(None), keep_source: bool = Form(False)):  # noqa: B008
+    """Save the thumbnail the editor drew (a JPEG), how it was built, and the own image it was built on (if any)."""
+    p = _project_or_404(project_id)
+    data = await image.read(THUMB_MAX + 1)
+    if len(data) > THUMB_MAX:
+        raise HTTPException(400, "The thumbnail is over 2 MB: make it simpler or smaller.")
+    size = jpeg_size(data)
+    if not size or min(size) < 320:
+        raise HTTPException(400, "That isn't a JPEG picture of at least 640 × 360.")
+    try:
+        spec_obj = json.loads(spec) if spec else None
+    except ValueError:
+        spec_obj = None
+    folder = store.project_dir(project_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    old = store.thumbnail_get(project_id) or {}
+    source_path = old.get("source_path") if keep_source else None
+    if source is not None and source.filename:
+        ext = IMAGE_TYPES.get(source.content_type or "")
+        raw = await source.read(THUMB_SOURCE_MAX + 1)
+        if not ext or len(raw) > THUMB_SOURCE_MAX:
+            raise HTTPException(400, "Use a JPEG, PNG or WebP picture under 25 MB.")
+        for f in folder.glob("thumbnail-source.*"):
+            f.unlink(missing_ok=True)
+        dest = folder / f"thumbnail-source{ext}"
+        dest.write_bytes(raw)
+        source_path = str(dest)
+    elif not keep_source:
+        for f in folder.glob("thumbnail-source.*"):
+            f.unlink(missing_ok=True)
+    path = folder / "thumbnail.jpg"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+    store.thumbnail_save(project_id, str(path), size[0], size[1], len(data), spec_obj, source_path)
+    return _thumb_out(p)
+
+
+@router.delete("/projects/{project_id}/thumbnail")
+def thumbnail_remove(project_id: int):
+    p = _project_or_404(project_id)
+    folder = store.project_dir(project_id)
+    for f in [*folder.glob("thumbnail.jpg"), *folder.glob("thumbnail-source.*")]:
+        f.unlink(missing_ok=True)
+    store.thumbnail_delete(project_id)
+    return _thumb_out(p)
+
+
+@router.post("/projects/{project_id}/thumbnail/text")
+def thumbnail_text(project_id: int):
+    """A few short texts for the thumbnail, written from what is said (the local AI, a few seconds)."""
+    p = _project_or_404(project_id)
+    try:
+        return {"texts": reel_seo.thumbnail_texts(p)}
+    except reel_seo.NoTranscript as e:
+        raise HTTPException(400, str(e)) from e
+    except analyzer.EngineUnavailable as e:
+        raise HTTPException(503, str(e)) from e
+    except analyzer.AnalysisError as e:
+        raise HTTPException(502, f"The AI could not write it: {e}") from e
+
+
+@router.get("/projects/{project_id}/thumbnail/frame")
+def thumbnail_frame(project_id: int, t: float = 0.0, source: str = "footage"):
+    """One full-size frame of the reel at t seconds, to build the thumbnail on: from the footage playing then
+    (source=footage, no captions), or from the last export (source=export, as viewers see it)."""
+    p = _project_or_404(project_id)
+    t = max(0.0, float(t))
+    path, seek = None, t
+    if source == "export":
+        last = p.get("last_export_path")
+        if last and Path(last).is_file():
+            path = Path(last)
+    else:
+        clip = next((c for c in p.get("timeline") or [] if c.get("video_id") and c["start"] <= t < c["end"]), None)
+        clip = clip or next((c for c in reversed(p.get("timeline") or []) if c.get("video_id")), None)
+        video = db.get_video(clip["video_id"]) if clip else None
+        if video and Path(video["file_path"]).is_file():
+            path = Path(video["file_path"])
+            seek = float(clip.get("in_point") or 0) + max(0.0, min(t, clip["end"] - 0.05) - clip["start"])
+    if path is None:
+        raise HTTPException(404, "No footage to take a frame from (is the drive connected, or the reel exported?).")
+    res = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{seek:.3f}", "-i", str(path), "-frames:v", "1",
+         "-vf", "scale='min(2160,iw)':-2", "-q:v", "2", "-f", "image2", "-c:v", "mjpeg", "pipe:1"],
+        capture_output=True, timeout=60, check=False)
+    if res.returncode != 0 or not res.stdout:
+        raise HTTPException(500, "Couldn't take a frame from the video.")
+    return Response(res.stdout, media_type="image/jpeg", headers={"Cache-Control": "max-age=600"})

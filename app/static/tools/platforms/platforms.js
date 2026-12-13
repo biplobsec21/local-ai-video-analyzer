@@ -3,6 +3,7 @@
    YouTube goes through three states: set up (add the Google OAuth client file), connect (sign in in the browser),
    connected (channel, upload form, uploads, recent videos). Secrets never reach this page. */
 import { esc } from '../../shared/html.js';
+import { openThumbEditor } from '../../shared/thumb-editor.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const API = '/api/platforms';
@@ -21,6 +22,9 @@ const state = {
   reels: [],
   waiting: null, // { url, since } while the user signs in in the browser
   form: blankForm(),
+  map: null, // where each reel is uploaded: { channels, platforms, reels, other }
+  mapAll: localStorage.getItem('pfMapAll') === '1', // show reels not uploaded anywhere too
+  regen: null, // the SEO part being written again from the upload form
   drawn: '', // which YouTube view is on screen, to avoid redrawing the form while typing
 };
 
@@ -35,6 +39,7 @@ function blankForm() {
     account_id: null, // the channel it goes to (the one on screen by default)
     made_for_kids: localStorage.getItem('pfKids') === null ? null : localStorage.getItem('pfKids') === '1',
     category_id: localStorage.getItem('pfCategory') || '22',
+    sendThumb: true, // send the reel's thumbnail with the upload
   };
 }
 
@@ -60,6 +65,9 @@ const I = {
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7l8.5 6 8.5-6"/>',
+  spark: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"/>',
+  img: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-8 8"/>',
+  map: '<path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
   unplug: '<path d="M7 17l-3 3M17 7l3-3M9 11l-2 2a3 3 0 004 4l2-2M15 13l2-2a3 3 0 00-4-4l-2 2M4 4l16 16"/>',
 };
 const icon = (n) => svg(I[n] || '');
@@ -161,6 +169,8 @@ function renderPanel() {
       $('#panel').innerHTML = connectedView();
       state.drawn = `connected:${state.account.id}`;
       renderVideos();
+      if (state.map) renderMap();
+      loadMap();
     }
     renderAccounts();
     renderFind();
@@ -251,6 +261,11 @@ function connectedView() {
     <div class="card queue">
       <div class="card-title"><h3>Uploads</h3><span id="yt-up-sub" class="muted"></span></div>
       <div id="yt-uploads" class="ups"></div>
+    </div>
+    <div class="card map">
+      <div class="card-title"><h3>Where your reels are</h3><span id="map-sub" class="muted"></span>
+        <label class="map-all"><input type="checkbox" id="map-all" ${state.mapAll ? 'checked' : ''}> Show reels not uploaded yet</label></div>
+      <div id="yt-map" class="map-wrap"></div>
     </div>
     <div class="card videos">
       <div class="card-title"><h3>Recent videos</h3>
@@ -489,10 +504,13 @@ function renderForm() {
 
       <section class="dr-details" aria-labelledby="h-details">
         <h3 id="h-details" class="sec"><span class="num">2</span>Details</h3>
+        <div id="f-ai">${aiBar()}</div>
         <label class="field"><span>Title <b class="req" aria-hidden="true">*</b><span class="count" id="c-title"></span></span>
           <input id="f-title" type="text" maxlength="100" value="${esc(f.title)}" placeholder="Something people would search for" required autocomplete="off"></label>
+        <div id="f-titles">${titleOpts()}</div>
         <label class="field"><span>Description <span class="count" id="c-desc"></span></span>
           <textarea id="f-desc" rows="6" placeholder="Tell viewers what the video is about. #Hashtags here show above the title.">${esc(f.description)}</textarea></label>
+        <div id="f-descs">${descOpts()}</div>
         <div class="field"><span id="l-tags">Tags <span class="opt">Enter or comma after each</span><span class="count" id="c-tags"></span></span>
           <div class="tags" id="f-tagbox">
             ${f.tags.map((t, i) => `<span class="tag">${esc(t)}<button type="button" data-tag="${i}" aria-label="Remove tag ${esc(t)}">${icon('x')}</button></span>`).join('')}
@@ -545,7 +563,7 @@ function videoPane() {
         ${icon('file')}<div class="grow"><b title="${esc(f.file.path)}">${esc(f.file.name)}</b>
           <small class="muted">${[f.file.reel_export_id ? 'From Reel Generator' : '', bytes(f.file.size), f.file.duration ? secs(f.file.duration) : ''].filter(Boolean).join(' · ')}</small></div>
         <button id="f-change" class="btn small" type="button">Change</button>
-      </div>${seoNote(f.file)}`;
+      </div>${seoNote(f.file)}${thumbRow(f.file)}${whereRow(f.file)}`;
   }
   const reels = state.reels.slice(0, 8);
   return `${reels.length ? `<p class="hint">Your latest reels from the Reel Generator</p>
@@ -566,6 +584,186 @@ function seoNote(file) {
   return file.seo
     ? `<p class="seo-note ok">${icon('check')}<span>Title, description and tags from the SEO of the reel <b>${esc(m.name)}</b>, found ${how}.</span></p>`
     : `<p class="seo-note muted">This is the reel <b>${esc(m.name)}</b> (found ${how}). It has no SEO yet: write it in Reel Generator → SEO.</p>`;
+}
+
+/* The reel's thumbnail: make or edit it here, and send it with the upload. */
+function thumbRow(file) {
+  if (file.looking) return '';
+  const pid = file.match?.project_id;
+  if (!pid) return '<p class="thumb-row muted small">A custom thumbnail can be made for reels from the Reel Generator. Otherwise YouTube picks one.</p>';
+  const t = file.thumb;
+  return `<div class="thumb-row">
+    ${t ? `<button type="button" id="f-thumb-img" class="thumb-pic ${t.width > t.height ? 'wide' : 'tall'}" title="Edit the thumbnail"><img src="${esc(t.url)}" alt="Thumbnail"></button>`
+    : `<span class="thumb-pic empty">${icon('img')}</span>`}
+    <div class="grow"><b>Thumbnail</b>
+      ${t ? `<label class="thumb-send"><input type="checkbox" id="f-sendthumb" ${state.form.sendThumb ? 'checked' : ''}> Send it with this upload</label>
+        <small class="muted">Set once YouTube has processed the video. The channel must be verified.</small>`
+      : '<small class="muted">None yet: YouTube will pick a frame.</small>'}
+    </div>
+    <button type="button" id="f-thumb" class="btn small">${icon('img')} ${t ? 'Edit' : 'Make one'}</button>
+  </div>`;
+}
+
+/* Where this reel is already: so it isn't uploaded twice by mistake. */
+function whereRow(file) {
+  const pid = file.match?.project_id;
+  const reel = pid && state.map?.reels.find((r) => r.project_id === pid);
+  const ups = (reel?.uploads || []).filter((u) => u.status !== 'failed');
+  if (!ups.length) return '';
+  return `<div class="where-row">${icon('map')}<div><b>Already uploaded</b>
+    ${ups.map((u) => `<span>${glyph(u.platform)} ${esc(u.account || '')}${u.handle ? ` <small class="muted">${esc(u.handle)}</small>` : ''} · ${u.status === 'done' ? `${esc(u.privacy)}, ${ago(u.at)}${u.url ? ` · ${ext(u.url, 'Watch', 'link')}` : ''}` : 'uploading now'}</span>`).join('')}
+  </div></div>`;
+}
+
+/* The reel's SEO from the upload form: other titles and earlier descriptions to pick, and the AI writing again. */
+function aiBar() {
+  const file = state.form.file;
+  const pid = file?.match?.project_id;
+  if (!pid || file.looking) return '';
+  const busy = state.regen;
+  const b = (part, label, hint) => `<button type="button" class="btn small" data-regen="${part}" title="${hint}" ${busy ? 'disabled' : ''}>${busy === part ? '<span class="spin"></span>' : icon('spark')} ${label}</button>`;
+  return `<div class="ai-bar">
+    <div class="ai-acts">
+      ${file.seo ? `${b('title', 'New titles', 'The AI writes 3 new titles from the transcript')}
+        ${b('description', 'New description', 'The AI writes the description again (the current one is kept as an option)')}
+        ${b('tags', 'New tags', 'The AI writes the tags and hashtags again')}
+        ${b('all', 'Regenerate all SEO', 'Plans again from the transcript, looks up searches again, and writes everything again')}`
+      : b('all', 'Write SEO for this reel', 'The AI plans from the transcript, looks up searches and writes the title, description and tags')}
+    </div>
+    <input type="text" id="f-ask" maxlength="300" placeholder="Ask for something different (optional): shorter, warmer, a question…" ${busy ? 'disabled' : ''}>
+    ${busy ? `<p class="muted small">${busy === 'all' ? 'Planning, looking up searches and writing… about a minute.' : 'Writing… about 15 seconds.'} Saved with the reel too.</p>` : ''}
+  </div>`;
+}
+
+function titleOpts() {
+  const seo = state.form.file?.seo;
+  const opts = [seo?.title, ...(seo?.titles || [])].filter((t, i, a) => t && a.indexOf(t) === i && t !== state.form.title);
+  if (!opts.length) return '';
+  return `<div class="opts-pick"><small class="muted">Other titles: click to use</small>
+    ${opts.slice(0, 8).map((t) => `<button type="button" class="pick-chip" data-pick-title="${esc(t)}">${esc(t)}</button>`).join('')}</div>`;
+}
+
+function descOpts() {
+  const seo = state.form.file?.seo;
+  const cur = state.form.description;
+  const opts = [seo?.description, ...(seo?.descriptions || [])].filter((d, i, a) => d && a.indexOf(d) === i && d !== cur);
+  if (!opts.length) return '';
+  return `<details class="opts-pick desc"><summary><small class="muted">Other descriptions (${opts.length}): click one to use it</small></summary>
+    ${opts.map((d, i) => `<button type="button" class="pick-desc" data-pick-desc="${i}"><span>${esc(d.replace(/\s+/g, ' '))}</span><small class="muted">${d.length} characters</small></button>`).join('')}</details>`;
+}
+
+function descChoices() {
+  const seo = state.form.file?.seo;
+  const cur = state.form.description;
+  return [seo?.description, ...(seo?.descriptions || [])].filter((d, i, a) => d && a.indexOf(d) === i && d !== cur);
+}
+
+function renderSeoBits() {
+  for (const [id, fn] of [['#f-ai', aiBar], ['#f-titles', titleOpts], ['#f-descs', descOpts]]) {
+    const el = $(id);
+    if (el) el.innerHTML = fn();
+  }
+}
+
+async function lookUp(file) {
+  const r = await api(`/reel-seo?path=${encodeURIComponent(file.path)}`);
+  file.seo = r.seo;
+  file.match = r.match;
+  file.thumb = r.thumbnail;
+  file.fetched = true;
+}
+
+async function regenerate(part) {
+  readForm();
+  const file = state.form.file;
+  const pid = file?.match?.project_id;
+  if (!pid || state.regen) return;
+  state.regen = part;
+  renderSeoBits();
+  try {
+    const res = await fetch(`/api/reel-generator/projects/${pid}/seo`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ part, instruction: $('#f-ask')?.value || '', language: file.seo?.language || 'auto', research: true }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `Error ${res.status}`);
+    await lookUp(file);
+    if (state.form.file !== file) return;
+    readForm();
+    const f = state.form;
+    const seo = file.seo;
+    if (seo && (part === 'title' || part === 'all')) f.title = seo.title.slice(0, 100);
+    if (seo && (part === 'description' || part === 'all')) f.description = seo.description.slice(0, 4500);
+    if (seo && (part === 'tags' || part === 'all')) {
+      f.tags = [...seo.tags];
+      if (part === 'tags') f.description = seo.description.slice(0, 4500); // the hashtags at its end changed
+    }
+    f.auto = { title: f.title, description: f.description, tags: JSON.stringify(f.tags) };
+    if ($('#upload')?.open) {
+      $('#f-title').value = f.title;
+      $('#f-desc').value = f.description;
+      redrawTags();
+      renderVideoPane();
+    }
+    toast(part === 'all' ? 'SEO written again' : 'Written again: the earlier one is under “Other…”');
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    state.regen = null;
+    renderSeoBits();
+  }
+}
+
+function editThumb() {
+  const file = state.form.file;
+  const pid = file?.match?.project_id;
+  if (!pid) return;
+  openThumbEditor({ projectId: pid, name: file.match.name, onSaved: (t) => {
+    file.thumb = t;
+    if (t) state.form.sendThumb = true;
+    if (state.form.file === file && $('#upload')?.open) renderVideoPane();
+  } });
+}
+
+/* ---------- where each reel is ---------- */
+async function loadMap() {
+  try {
+    state.map = await api('/map');
+  } catch { return; }
+  renderMap();
+  if (state.form.file && $('#upload')?.open) renderVideoPane();
+}
+
+function renderMap() {
+  const el = $('#yt-map');
+  if (!el || !state.map) return;
+  const m = state.map;
+  const chans = m.channels.filter((c) => c.status !== 'disconnected' || m.reels.some((r) => r.uploads.some((u) => u.account_id === c.id)));
+  const soon = m.platforms.filter((p) => !p.ready);
+  const uploaded = m.reels.filter((r) => r.uploads.some((u) => u.status !== 'failed'));
+  const rows = state.mapAll ? m.reels : m.reels.filter((r) => r.uploads.length);
+  $('#map-sub').textContent = m.reels.length ? `${uploaded.length} of ${m.reels.length} reels uploaded` : '';
+  if (!rows.length && !m.other.length) {
+    el.innerHTML = `<p class="muted pad">${m.reels.length ? 'No reel is uploaded yet. Each upload shows here, by channel.' : 'Reels you make in the Reel Generator show here with every channel they are on.'}</p>`;
+    return;
+  }
+  const cell = (ups) => {
+    if (!ups.length) return '<td class="none">—</td>';
+    return `<td>${ups.map((u) => {
+      const s = u.status === 'done' ? ['ok', icon('check'), u.privacy] : u.status === 'failed' ? ['bad', icon('x'), 'failed'] : ['busy', '<i class="dot"></i>', u.status === 'queued' ? 'queued' : 'uploading'];
+      const th = u.thumbnail_status === 'set' ? ' · thumbnail ✓' : u.thumbnail_status === 'waiting' ? ' · thumbnail soon' : u.thumbnail_status === 'failed' ? ' · thumbnail ✕' : '';
+      const tip = `${u.title}${u.error ? ` — ${u.error}` : ''}${u.thumbnail_error ? ` — thumbnail: ${u.thumbnail_error}` : ''}`;
+      return `<span class="mcell ${s[0]}" title="${esc(tip)}">${s[1]}${u.url ? `<a href="${esc(u.url)}" data-ext>${esc(s[2])}</a>` : esc(s[2])}<small class="muted">${esc(ago(u.at))}${th}</small></span>`;
+    }).join('')}</td>`;
+  };
+  const head = `<tr><th scope="col">Reel</th>${chans.map((c) => `<th scope="col"><span class="mch">${glyph(c.platform)}${esc(c.title || c.handle || '')}</span>${c.handle ? `<small class="muted">${esc(c.handle)}</small>` : ''}</th>`).join('')}
+    ${soon.map((p) => `<th scope="col" class="soon"><span class="mch">${glyph(p.id)}${esc(p.name)}</span><small class="muted">coming soon</small></th>`).join('')}</tr>`;
+  const body = rows.map((r) => `<tr><th scope="row"><b>${esc(r.name)}</b>${r.duration ? `<small class="muted">${secs(r.duration)}</small>` : ''}</th>
+    ${chans.map((c) => cell(r.uploads.filter((u) => u.account_id === c.id))).join('')}${soon.map(() => '<td class="none soon">—</td>').join('')}</tr>`).join('');
+  const other = m.other.length ? `<tr class="sep"><th colspan="${1 + chans.length + soon.length}">Other videos (not from a reel)</th></tr>
+    ${m.other.map((u) => `<tr><th scope="row"><b>${esc(u.title)}</b><small class="muted">${esc(u.file_name)}</small></th>
+      ${chans.map((c) => cell(u.account_id === c.id ? [u] : [])).join('')}${soon.map(() => '<td class="none soon">—</td>').join('')}</tr>`).join('')}` : '';
+  el.innerHTML = `<table class="map-table"><thead>${head}</thead><tbody>${body}${other}</tbody></table>`;
 }
 
 function renderVideoPane() {
@@ -648,13 +846,11 @@ function formMsg(text) {
 async function chooseFile(file) {
   readForm();
   state.form.file = file;
-  if (!file.seo && !file.match && file.path) {
+  if (!file.fetched && file.path) {
     file.looking = true;
-    if ($('#upload')?.open) renderVideoPane();
+    if ($('#upload')?.open) { renderVideoPane(); renderSeoBits(); }
     try {
-      const r = await api(`/reel-seo?path=${encodeURIComponent(file.path)}`);
-      file.seo = r.seo;
-      file.match = r.match;
+      await lookUp(file);
     } catch { /* no reel: the file name is the title */ }
     file.looking = false;
     if (state.form.file !== file) return; // another file was picked meanwhile
@@ -676,6 +872,7 @@ async function chooseFile(file) {
     $('#f-desc').value = f.description;
     redrawTags();
     renderVideoPane();
+    renderSeoBits();
     $('#f-title').focus();
   }
 }
@@ -684,7 +881,7 @@ function chooseReel(id) {
   const r = state.reels.find((x) => String(x.id) === String(id));
   if (!r) return;
   chooseFile({ path: r.file_path, name: r.file_name, size: r.size_bytes, duration: r.duration, reel_export_id: r.id,
-    title: r.project_name, text: r.text, seo: r.seo, match: { project_id: r.project_id, name: r.project_name, how: 'path' } });
+    title: r.project_name, text: r.text });
 }
 
 async function submitUpload(e) {
@@ -703,6 +900,7 @@ async function submitUpload(e) {
     await send(`/youtube/accounts/${to.id}/uploads`, 'POST', {
       file_path: f.file.path, title: f.title, description: f.description, tags: f.tags,
       privacy: f.privacy, category_id: f.category_id, made_for_kids: f.made_for_kids, reel_export_id: f.file.reel_export_id || null,
+      project_id: f.file.match?.project_id || null, thumbnail: Boolean(f.file.thumb && f.sendThumb),
     });
     localStorage.setItem('pfKids', f.made_for_kids ? '1' : '0');
     localStorage.setItem('pfCategory', f.category_id);
@@ -711,6 +909,7 @@ async function submitUpload(e) {
     toast(`Uploading to ${to.title || to.handle}. You can keep working.`);
     if (to.id !== state.account.id) selectAccount(to.id);
     else loadUploads();
+    loadMap();
     tick(); // poll quickly while it uploads
   } catch (err) {
     formMsg(err.message);
@@ -748,15 +947,25 @@ function renderUploads() {
       ${busy ? `<div class="bar"><span style="width:${pct}%"></span></div>
         <small class="muted tnum">${u.status === 'queued' ? (u.bytes_sent ? `Paused at ${pct}%` : 'Starts after the one before it') : `${pct}% · ${bytes(u.bytes_sent)} of ${bytes(u.file_size)}`}</small>` : ''}
       ${u.error ? `<p class="up-err">${esc(u.error)}</p>` : ''}
+      ${thumbState(u)}
       <div class="up-acts">
         ${u.url ? ext(u.url, 'Watch') : ''}
         ${u.studio_url ? ext(u.studio_url, 'Edit in Studio') : ''}
         ${busy ? '<button class="btn small" data-act="cancel" type="button">Cancel</button>' : ''}
         ${['failed', 'canceled'].includes(u.status) ? '<button class="btn small" data-act="retry" type="button">Try again</button>' : ''}
-        ${busy ? '' : `<button class="icon-btn" data-act="remove" type="button" title="Remove from this list" aria-label="Remove ${esc(u.title)} from this list">${icon('x')}</button>`}
+        ${u.status === 'done' && u.project_id && u.thumbnail_status !== 'waiting' ? `<button class="btn small" data-act="thumb" type="button" title="Send the reel's current thumbnail to this video">${u.thumbnail_status === 'set' ? 'Send new thumbnail' : 'Send thumbnail'}</button>` : ''}
+        ${busy ? '' : `<button class="icon-btn" data-act="remove" type="button" title="Remove from this list (it stays on the map of where your reels are)" aria-label="Remove ${esc(u.title)} from this list">${icon('x')}</button>`}
       </div>
     </article>`;
   }).join('');
+}
+
+function thumbState(u) {
+  if (!u.thumbnail_status) return '';
+  const pic = u.thumbnail_path ? `<img src="${API}/uploads/${u.id}/thumbnail.jpg" alt="">` : '';
+  if (u.thumbnail_status === 'set') return `<p class="up-thumb ok">${pic}${icon('check')} Custom thumbnail set</p>`;
+  if (u.thumbnail_status === 'waiting') return `<p class="up-thumb">${pic}<span class="spin"></span> Thumbnail: waiting for YouTube to finish processing the video</p>`;
+  return `<p class="up-thumb bad">${pic}Thumbnail not set: ${esc(u.thumbnail_error || 'unknown error')}</p>`;
 }
 
 async function uploadAction(btn) {
@@ -772,6 +981,9 @@ async function uploadAction(btn) {
       return;
     } else if (act === 'remove') {
       await api(`/uploads/${id}`, { method: 'DELETE' });
+    } else if (act === 'thumb') {
+      await send(`/uploads/${id}/thumbnail`, 'POST');
+      toast('The thumbnail will be sent in a moment.');
     }
     await loadUploads();
   } catch (err) {
@@ -848,12 +1060,18 @@ async function loadUploads() {
   try {
     const d = await api(`/uploads?account_id=${state.account.id}`);
     const was = new Map(state.uploads.map((u) => [u.id, u.status]));
+    const thumbWas = new Map(state.uploads.map((u) => [u.id, u.thumbnail_status]));
     state.uploads = d.items;
     state.uploading = d.uploading;
     for (const u of d.items) {
       if (was.get(u.id) && was.get(u.id) !== u.status) {
         if (u.status === 'done') { toast(`Uploaded “${u.title}”`); loadVideos(); }
+        loadMap();
         if (u.status === 'failed') toast(`Upload failed: ${u.error}`, true);
+      } else if (thumbWas.has(u.id) && thumbWas.get(u.id) !== u.thumbnail_status) {
+        if (u.thumbnail_status === 'set') toast(`Thumbnail set on “${u.title}”`);
+        if (u.thumbnail_status === 'failed') toast(`Thumbnail not set: ${u.thumbnail_error}`, true);
+        loadMap();
       }
     }
     renderUploads();
@@ -983,6 +1201,19 @@ function bind() {
     if (t.dataset.act) { uploadAction(t); return; }
     if (t.dataset.account) { selectAccount(Number(t.dataset.account)); return; }
     if (t.dataset.reel) { chooseReel(t.dataset.reel); return; }
+    if (t.dataset.regen) { regenerate(t.dataset.regen); return; }
+    if (t.dataset.pickTitle !== undefined) {
+      $('#f-title').value = t.dataset.pickTitle;
+      readForm();
+      renderSeoBits();
+      counts();
+      return;
+    }
+    if (t.dataset.pickDesc !== undefined) {
+      const d = descChoices()[Number(t.dataset.pickDesc)];
+      if (d) { $('#f-desc').value = d; readForm(); renderSeoBits(); counts(); }
+      return;
+    }
     if (t.dataset.dir !== undefined) { browse(t.dataset.dir); return; }
     if (t.dataset.file) {
       $('#picker').close();
@@ -1015,6 +1246,7 @@ function bind() {
           .then((ok) => ok && api('/youtube/client', { method: 'DELETE' }).then(load));
         break;
       case 'f-pick': case 'f-change': openPicker(); break;
+      case 'f-thumb': case 'f-thumb-img': editThumb(); break;
       case 'f-clear':
         ask('Discard this draft?', 'The chosen video, title, description and tags are cleared. Nothing is uploaded.', 'Discard')
           .then((ok) => { if (ok) { const to = state.form.account_id; state.form = blankForm(); state.form.account_id = to; renderForm(); } });
@@ -1033,6 +1265,8 @@ function bind() {
   });
   document.addEventListener('change', (e) => {
     if (e.target.id === 'f-account') { readForm(); renderForm(); }
+    if (e.target.id === 'f-sendthumb') state.form.sendThumb = e.target.checked;
+    if (e.target.id === 'map-all') { state.mapAll = e.target.checked; localStorage.setItem('pfMapAll', state.mapAll ? '1' : '0'); renderMap(); }
     if (e.target.name === 'kids' || e.target.name === 'privacy') counts();
     if (e.target.id === 'client-file') addClient(e.target.files[0]);
     if (e.target.id === 'yt-expected') saveExpected(e.target);

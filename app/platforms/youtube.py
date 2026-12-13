@@ -40,6 +40,7 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 API = "https://www.googleapis.com/youtube/v3"
 UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
+THUMBNAIL_URL = "https://www.googleapis.com/upload/youtube/v3/thumbnails/set"
 SCOPES = ("https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.readonly")
 # also asked for, not required: the email of the Google account that signs in, shown next to its channel
 IDENTITY_SCOPES = ("openid", "email")
@@ -580,7 +581,40 @@ REASONS = {
     "invalidTags": "YouTube didn't accept the tags.",
     "invalidCategoryId": "YouTube didn't accept the category.",
     "mediaBodyRequired": "YouTube didn't receive the video file.",
+    "invalidImage": "YouTube didn't accept the thumbnail picture.",
+    "uploadRateLimitExceeded": "This channel set too many thumbnails recently. Try again tomorrow.",
+    "videoNotFound": "YouTube can't find the video (deleted?).",
+    "forbidden": "YouTube doesn't let this channel set custom thumbnails yet: verify the channel with a phone "
+                 "number at youtube.com/verify, then send the thumbnail again.",
 }
+
+
+# ---------- thumbnail ----------
+
+def processing_status(account: dict, video_id: str) -> str | None:
+    """processing | succeeded | failed | terminated, or None when YouTube doesn't say (or the video is gone)."""
+    items = _get(account, "videos", {"part": "processingDetails", "id": video_id}).get("items") or []
+    if not items:
+        raise YouTubeError("YouTube can't find the video (deleted?).", 404, "videoNotFound")
+    return (items[0].get("processingDetails") or {}).get("processingStatus")
+
+
+def set_thumbnail(account: dict, video_id: str, path: Path) -> None:
+    """Send the custom thumbnail of an uploaded video (for a Short, after YouTube finished processing it, or it may
+    not be applied)."""
+    data = path.read_bytes()
+    mime = "image/png" if data[:4] == b"\x89PNG" else "image/jpeg"
+    for attempt in (0, 1):
+        token = access_token(account, force=attempt == 1)
+        with _http() as h:
+            r = h.post(THUMBNAIL_URL, params={"videoId": video_id, "uploadType": "media"},
+                       headers={"Authorization": f"Bearer {token}", "Content-Type": mime}, content=data)
+        if r.status_code == 401 and attempt == 0:
+            continue
+        if r.status_code == 200:
+            return
+        raise _api_error(r.status_code, _json(r))
+    raise YouTubeError("YouTube didn't accept the sign-in.", 401)
 
 
 def _api_error(status: int, data: dict) -> YouTubeError:

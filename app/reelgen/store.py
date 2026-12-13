@@ -149,7 +149,7 @@ def made_from(paths: list[str], fingerprints: list[str] = ()) -> dict[str, int]:
 
 # ---------- YouTube SEO ----------
 
-SEO_JSON = ("tags", "hashtags", "titles", "strategy", "research")
+SEO_JSON = ("tags", "hashtags", "titles", "descriptions", "strategy", "research")
 
 
 def seo_get(project_id: int) -> dict | None:
@@ -211,6 +211,38 @@ def seo_save(project_id: int, seo: dict) -> dict:
             [project_id, *[int(v) if isinstance(v, bool) else v for v in values], now, now],
         )
     return seo_get(project_id)
+
+
+# ---------- thumbnail ----------
+
+def thumbnail_get(project_id: int) -> dict | None:
+    with connect() as c:
+        r = c.execute("SELECT * FROM reel_thumbnail WHERE project_id=?", (project_id,)).fetchone()
+    if not r:
+        return None
+    out = dict(r)
+    out["spec"] = json.loads(out.pop("spec_json") or "null")
+    return out
+
+
+def thumbnail_save(project_id: int, file_path: str, width: int, height: int, size: int, spec: dict | None,
+                   source_path: str | None) -> dict:
+    now = time.time()
+    with connect() as c:
+        c.execute(
+            """INSERT INTO reel_thumbnail(project_id, file_path, width, height, size_bytes, spec_json, source_path,
+                                          created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(project_id) DO UPDATE SET file_path=excluded.file_path, width=excluded.width,
+                 height=excluded.height, size_bytes=excluded.size_bytes, spec_json=excluded.spec_json,
+                 source_path=excluded.source_path, updated_at=excluded.updated_at""",
+            (project_id, file_path, width, height, size, json.dumps(spec, ensure_ascii=False) if spec else None,
+             source_path, now, now))
+    return thumbnail_get(project_id)
+
+
+def thumbnail_delete(project_id: int) -> None:
+    with connect() as c:
+        c.execute("DELETE FROM reel_thumbnail WHERE project_id=?", (project_id,))
 
 
 # ---------- the bucket ----------

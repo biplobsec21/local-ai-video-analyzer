@@ -635,11 +635,14 @@ function chooseFile(file) {
   readForm();
   const f = state.form;
   f.file = file;
-  if (!f.title.trim()) f.title = (file.title || file.name.replace(/\.[^.]+$/, '')).slice(0, 100);
-  if (!f.description.trim() && file.text) f.description = file.text.slice(0, 4500);
+  const seo = file.seo; // written in Reel Generator → SEO
+  if (!f.title.trim()) f.title = (seo?.title || file.title || file.name.replace(/\.[^.]+$/, '')).slice(0, 100);
+  if (!f.description.trim() && (seo?.description || file.text)) f.description = (seo?.description || file.text).slice(0, 4500);
+  if (!f.tags.length && seo?.tags?.length) f.tags = [...seo.tags];
   if ($('#upload')?.open) {
     $('#f-title').value = f.title;
     $('#f-desc').value = f.description;
+    redrawTags();
     renderVideoPane();
     $('#f-title').focus();
   }
@@ -649,7 +652,7 @@ function chooseReel(id) {
   const r = state.reels.find((x) => String(x.id) === String(id));
   if (!r) return;
   chooseFile({ path: r.file_path, name: r.file_name, size: r.size_bytes, duration: r.duration, reel_export_id: r.id,
-    title: r.project_name, text: r.text });
+    title: r.project_name, text: r.text, seo: r.seo });
 }
 
 async function submitUpload(e) {

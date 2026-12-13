@@ -9,6 +9,8 @@ transaction, so a failed upgrade leaves the database exactly as it was.
    v_batches counts each batch's reels by stage. reels.db is copied to reels.db.bak-v2 first.
 4  the bucket: videos set aside to make reels of later (from Footage Analyzer's Downloads or the bulk panel).
    reels.db is copied to reels.db.bak-v3 first.
+5  YouTube SEO per reel (reel_seo): title, title options, description, tags, hashtags, the plan made from the
+   transcript and the searches looked up. reels.db is copied to reels.db.bak-v4 first.
 """
 
 import json
@@ -235,6 +237,25 @@ CREATE INDEX idx_bucket_added ON bucket(added_at);
 """
 
 
+V5 = """
+CREATE TABLE reel_seo (
+    project_id     INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    title          TEXT,
+    description    TEXT,
+    tags_json      TEXT,                   -- ["tag", ...]
+    hashtags_json  TEXT,                   -- ["Tag", ...] without #
+    titles_json    TEXT,                   -- every title option written, newest first
+    strategy_json  TEXT,                   -- topic, intent, audience, vibe, keywords, entities, questions
+    research_json  TEXT,                   -- YouTube / Google search suggestions looked up
+    language       TEXT,                   -- language written in
+    model          TEXT,
+    edited         INTEGER NOT NULL DEFAULT 0,  -- 1 once changed by hand
+    created_at     REAL NOT NULL,
+    updated_at     REAL NOT NULL
+);
+"""
+
+
 class MigrationError(RuntimeError):
     pass
 
@@ -299,8 +320,12 @@ def _v4(c: sqlite3.Connection) -> None:
     _run_sql(c, V4)
 
 
-MIGRATIONS = [(1, _v1), (2, _v2), (3, _v3), (4, _v4)]
-BACKUPS = {2: "reels.db.bak-v1", 3: "reels.db.bak-v2", 4: "reels.db.bak-v3"}  # copy of the database made before that migration
+def _v5(c: sqlite3.Connection) -> None:
+    _run_sql(c, V5)
+
+
+MIGRATIONS = [(1, _v1), (2, _v2), (3, _v3), (4, _v4), (5, _v5)]
+BACKUPS = {2: "reels.db.bak-v1", 3: "reels.db.bak-v2", 4: "reels.db.bak-v3", 5: "reels.db.bak-v4"}  # copy of the database made before that migration
 
 
 def version(db_path: Path) -> int:

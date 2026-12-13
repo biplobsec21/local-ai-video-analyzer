@@ -146,6 +146,40 @@ def made_from(paths: list[str], fingerprints: list[str] = ()) -> dict[str, int]:
     return out
 
 
+# ---------- YouTube SEO ----------
+
+SEO_JSON = ("tags", "hashtags", "titles", "strategy", "research")
+
+
+def seo_get(project_id: int) -> dict | None:
+    with connect() as c:
+        r = c.execute("SELECT * FROM reel_seo WHERE project_id=?", (project_id,)).fetchone()
+    if not r:
+        return None
+    out = dict(r)
+    for k in SEO_JSON:
+        out[k] = json.loads(out.pop(f"{k}_json") or "null")
+    out["edited"] = bool(out["edited"])
+    return out
+
+
+def seo_save(project_id: int, seo: dict) -> dict:
+    """Write the reel's SEO (every field of it), keeping when it was first made."""
+    now = time.time()
+    cols = ("title", "description", "language", "model", "edited")
+    values = [seo.get(k) for k in cols] + [json.dumps(seo.get(k), ensure_ascii=False) for k in SEO_JSON]
+    names = list(cols) + [f"{k}_json" for k in SEO_JSON]
+    with connect() as c:
+        c.execute(
+            f"""INSERT INTO reel_seo(project_id, {", ".join(names)}, created_at, updated_at)
+                VALUES(?, {", ".join("?" * len(names))}, ?, ?)
+                ON CONFLICT(project_id) DO UPDATE SET {", ".join(f"{n}=excluded.{n}" for n in names)},
+                    updated_at=excluded.updated_at""",
+            [project_id, *[int(v) if isinstance(v, bool) else v for v in values], now, now],
+        )
+    return seo_get(project_id)
+
+
 # ---------- the bucket ----------
 
 BUCKET_FIELDS = ("path", "title", "download_file_id", "cover_file_id", "platform", "username", "duration", "size_bytes")

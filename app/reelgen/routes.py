@@ -14,8 +14,9 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
-from .. import analyzer, config, folders, media, transcribe
+from .. import analyzer, config, folders, gpu, media, transcribe
 from . import effects, matcher, store, subtitles, timeline
+from . import seo as reel_seo
 from . import transcript as tx
 from .worker import ReelWorker
 
@@ -612,3 +613,93 @@ def reveal(body: RevealBody):
         raise HTTPException(404, "That file isn't there any more.")
     subprocess.run(["open", "-R", body.path], check=False)
     return {"ok": True}
+
+
+# ---------- YouTube SEO, from what is said ----------
+
+def _seo_brief(p: dict) -> dict:
+    ids = [c["video_id"] for c in p.get("timeline") or [] if c.get("video_id")]
+    seen: list[str] = []
+    for v in matcher.cards(list(dict.fromkeys(ids))).values():
+        label = " ".join(str(v.get(k) or "").replace("_", " ") for k in ("category", "subcategory")).strip()
+        if label and label not in seen:
+            seen.append(label)
+    return reel_seo.brief(p, seen)
+
+
+def _seo_out(seo: dict | None, p: dict) -> dict:
+    has_text = bool((p.get("transcript") or {}).get("segments"))
+    if not seo:
+        return {"seo": None, "has_text": has_text, "languages": reel_seo.LANGUAGES}
+    return {"seo": {**seo, "checks": reel_seo.checks(seo)}, "has_text": has_text, "languages": reel_seo.LANGUAGES}
+
+
+@router.get("/projects/{project_id}/seo")
+def seo_get(project_id: int):
+    p = _project_or_404(project_id)
+    return _seo_out(store.seo_get(project_id), p)
+
+
+class SeoBody(BaseModel):
+    part: str = Field("all", pattern="^(all|title|description|tags)$")
+    instruction: str = Field("", max_length=300)
+    language: str = Field("auto", max_length=8)
+    research: bool = True  # look up YouTube and Google search suggestions (only short search phrases are sent)
+
+
+@router.post("/projects/{project_id}/seo")
+def seo_write(project_id: int, body: SeoBody):
+    """Write the reel's SEO ("all": plan, research, then title, description and tags), or one part again."""
+    p = _project_or_404(project_id)
+    b = _seo_brief(p)
+    if not b["text"]:
+        raise HTTPException(400, "This reel has no transcript yet: SEO is written from what is said.")
+    current = store.seo_get(project_id) or {}
+    code, lang_name = reel_seo.out_language(b, body.language)
+    whole = body.part == "all" or not current.get("strategy") or current.get("language") != code
+    started = time.time()
+    try:
+        if whole:
+            with gpu.model_lock:
+                plan = reel_seo.strategy(b, lang_name)
+            research = reel_seo.research(plan, b, code if code in reel_seo.LANGUAGES else "en") if body.research else None
+        else:
+            plan, research = current["strategy"], current.get("research")
+        parts = ["title", "description", "tags"] if whole else [body.part]
+        with gpu.model_lock:
+            new = reel_seo.write(b, plan, research, lang_name, parts, current, " ".join(body.instruction.split()))
+    except analyzer.EngineUnavailable as e:
+        raise HTTPException(503, str(e)) from e
+    except analyzer.AnalysisError as e:
+        raise HTTPException(502, f"The AI could not write it: {e}") from e
+    seo = {k: current.get(k) for k in ("title", "description", "tags", "hashtags", "titles")}
+    if new.get("titles"):
+        seo["titles"] = (new["titles"] + [t for t in current.get("titles") or [] if t not in new["titles"]])[:12]
+        seo["title"] = new["titles"][0]
+    for k in ("description", "tags", "hashtags"):
+        if new.get(k):
+            seo[k] = new[k]
+    seo.update(strategy=plan, research=research, language=code, model=config.TEXT_MODEL,
+               edited=False if whole else current.get("edited", False))
+    saved = store.seo_save(project_id, seo)
+    log.info("SEO for reel %s (%s) written in %.1fs", project_id, ",".join(parts), time.time() - started)
+    return _seo_out(saved, p)
+
+
+class SeoEdit(BaseModel):
+    title: str = Field("", max_length=300)
+    description: str = Field("", max_length=6000)
+    tags: list[str] = Field(default_factory=list, max_length=60)
+    hashtags: list[str] = Field(default_factory=list, max_length=20)
+
+
+@router.put("/projects/{project_id}/seo")
+def seo_edit(project_id: int, body: SeoEdit):
+    """Save changes made by hand."""
+    p = _project_or_404(project_id)
+    current = store.seo_get(project_id) or {}
+    seo = {**current, "title": reel_seo.clean_title(body.title),
+           "description": reel_seo.clean_description(body.description),
+           "tags": reel_seo.clean_tags(body.tags), "hashtags": reel_seo.clean_hashtags(body.hashtags), "edited": True}
+    seo.setdefault("titles", [seo["title"]] if seo["title"] else [])
+    return _seo_out(store.seo_save(project_id, seo), p)

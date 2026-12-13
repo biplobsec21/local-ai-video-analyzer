@@ -571,6 +571,33 @@ left, **Cancel** stops it and deletes the unfinished file, and several exports w
 **Show in Finder** opens the folder. Before starting, the app checks that every clip's file is still there and names
 the ones that aren't.
 
+**6. YouTube SEO.** Press **SEO** in the editor. A panel slides in from the right with a title, description, tags
+and hashtags written from what is said in the reel (the transcript, with your corrections):
+
+1. **Plan.** The AI model on this Mac reads the transcript and works out the topic, why people would watch
+   (learn, how-to, inspiration, reminder, story, news, entertainment), who it is for, the vibe, the main phrase people
+   search, related phrases, the names in it (people, places, prayers) and the questions it answers.
+2. **Research.** With **Look up what people search on YouTube and Google** on, it asks YouTube's and Google's public
+   search suggestions what people type for those phrases right now and ranks them by how often they come up and how
+   close they are to what is said. Only short search phrases leave the Mac, never the transcript. Turn it off to work
+   offline. Click a search to add it as a tag.
+3. **Write.** Three titles (headline case, the main phrase within the first 40 characters, 70 characters or fewer),
+   a description whose first line answers the viewer's question (what search results and AI answers show), then the
+   key points and a closing line, 8-18 tags within YouTube's 500 characters, and 3-5 specific hashtags.
+4. **Check.** A checklist scores it: title length, the main phrase early in the title, a first line that answers,
+   description length, tags, hashtags and whether a real search phrase is used.
+
+Not happy with a part? Type what you want in the box above it (*shorter*, *more emotional*, *add a hadith
+reference*…) and press **New titles**, **Rewrite** or **New tags**: only that part is written again. Earlier titles
+stay under **Other options**. Everything can be edited by hand and saves by itself; **Copy** and **Copy all** put it
+on the clipboard with the hashtags at the end of the description. **Write in** chooses the language (the narration's
+by default). **Write everything again** plans and researches again and replaces your edits.
+
+The SEO is kept with the reel in the `reel_seo` table of `reels.db` (version 5; `reels.db.bak-v4` is the copy made
+before it) and is deleted with the reel. **Platforms** fills in the upload form from it when you pick that reel's
+export. Sources for the rules: YouTube Help pages [57404](https://support.google.com/youtube/answer/57404),
+[187594](https://support.google.com/youtube/answer/187594) and [12948449](https://support.google.com/youtube/answer/12948449).
+
 Exporting needs the full ffmpeg build, which has the libass library for the subtitles: `brew install ffmpeg-full`.
 The page says so (*Animated subtitles need the full ffmpeg build. Install it with: brew install ffmpeg-full*) until
 it finds one. It looks in `/opt/homebrew/opt/ffmpeg-full/bin`, then `/usr/local/opt/ffmpeg-full/bin`, then the

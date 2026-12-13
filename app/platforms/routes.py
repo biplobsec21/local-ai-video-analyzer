@@ -342,7 +342,14 @@ def reels(limit: int = 30):
         return {"items": []}
     keep = ("id", "project_id", "project_name", "file_path", "file_name", "size_bytes", "duration", "width", "height",
             "text", "created_at")
-    return {"items": [{k: e.get(k) for k in keep} for e in items if e.get("file_exists")][:limit]}
+    out = [{k: e.get(k) for k in keep} for e in items if e.get("file_exists")][:limit]
+    for e in out:  # the reel's YouTube SEO (Reel Generator → SEO), to fill in the upload form
+        seo = reel_store.seo_get(e["project_id"]) if e.get("project_id") else None
+        if seo and seo.get("title"):
+            hashtags = " ".join(f"#{h}" for h in seo.get("hashtags") or [])
+            e["seo"] = {"title": seo["title"], "tags": seo.get("tags") or [],
+                        "description": "\n\n".join(x for x in (seo.get("description") or "", hashtags) if x)}
+    return {"items": out}
 
 
 @router.get("/preview")

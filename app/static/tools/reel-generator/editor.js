@@ -5,6 +5,7 @@ import {
   $, $$, API, ApiError, api, askExport, clock, confirmBox, esc, send, stream, thumb, timeLeft, toast,
 } from './common.js';
 import { Preview, playback } from './preview.js';
+import { openSeo } from './seo-panel.js';
 import { EMPTY as NO_FOCUS, countLater, focusEvent, focusHtml, loadOptions, summary } from './focus.js';
 import { MAX_OVERLAYS, OverlayStage, label, newOverlay, uid, visibleAt } from './overlays.js';
 
@@ -1483,6 +1484,11 @@ $('#ed-name').addEventListener('change', async (e) => {
   } catch (err) { toast(err.message, { bad: true }); }
 });
 $('#ed-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
+$('#seo-open').addEventListener('click', async () => {
+  if (ed.seq !== ed.savedSeq) await save();
+  openSeo({ id: ed.id, name: ed.project.name, exportPath: ed.project.last_export_path || null });
+});
+
 $('#export').addEventListener('click', async () => {
   if (ed.seq !== ed.savedSeq) await save();
   const status = await api('/status');
@@ -1500,7 +1506,7 @@ document.addEventListener('keydown', (e) => {
   if (!ed.open) return;
   const inField = e.target.closest('input, textarea, select, [contenteditable]');
   const mod = e.metaKey || e.ctrlKey;
-  if (mod && e.key.toLowerCase() === 'z' && !inField) {
+  if (mod && e.key.toLowerCase() === 'z' && !inField && !document.querySelector('dialog[open]')) {
     e.preventDefault();
     if (e.shiftKey) redo(); else undo();
     return;

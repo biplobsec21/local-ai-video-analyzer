@@ -1,0 +1,408 @@
+"""YouTube SEO for a reel, from what is said in it.
+
+1. strategy(): the local text model reads the transcript and plans: topic, search intent, audience, vibe, the main
+   search phrase, related phrases, named things (entities), the questions the video answers, and a few search seeds.
+2. research(): the seeds are looked up in YouTube's and Google's public search suggestions (what people actually
+   type right now). Only those short phrases leave this Mac, and only when research is on.
+3. write(): titles, a description, tags and hashtags, written from the transcript, the plan and the real searches.
+   One part (title, description or tags) can be written again, with an instruction ("more emotional").
+4. checks(): a checklist of the rules below, so a weak result is easy to see.
+
+The rules follow YouTube's limits (title 100 characters, description 5,000, tags 500) and common Shorts practice:
+the main search phrase early in the title (about 40 characters show before it is cut), a description that answers
+the topic in its first line (shown in search, and what AI answers quote), 3-5 specific hashtags, no tag stuffing.
+"""
+
+import json
+import logging
+import re
+import time
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
+
+import httpx
+
+from .. import config
+from ..analyzer import AnalysisError
+from ..seo import _chat
+
+log = logging.getLogger("reelgen.seo")
+
+TITLE_MAX = 100
+TITLE_GOOD = 70
+TITLE_FRONT = 40
+DESC_MAX = 5000
+TAGS_MAX = 500
+TAGS_AIM = 450
+HASHTAGS = (3, 5)
+TEXT_LIMIT = 3000  # characters of narration given to the model (a long narration is cut)
+GENERIC_HASHTAGS = {"viral", "fyp", "foryou", "foryoupage", "trending", "explore", "explorepage", "viralvideo",
+                    "like", "follow", "subscribe", "youtube", "video"}
+INTENTS = ["learn", "how_to", "inspiration", "reminder", "story", "news", "entertainment"]
+SUGGEST_URL = "https://suggestqueries.google.com/complete/search"
+LANGUAGES = {"en": "English", "bn": "Bangla", "ar": "Arabic", "ur": "Urdu", "hi": "Hindi", "id": "Indonesian",
+             "ms": "Malay", "tr": "Turkish", "fr": "French", "es": "Spanish", "de": "German"}
+
+
+def _ask(prompt: str, schema: dict, temperature: float, num_predict: int) -> dict:
+    """One model request. Ollama answers 500 when another app reloads the same model with other options while
+    this request runs; then it is asked once more."""
+    for attempt in (1, 2):
+        try:
+            raw, _ = _chat(config.TEXT_MODEL, prompt, schema, temperature=temperature, num_predict=num_predict)
+            return raw
+        except AnalysisError as e:
+            if attempt == 2 or "Ollama error 500" not in str(e):
+                raise
+            log.warning("Ollama dropped the SEO request (%s); asking again", str(e)[:120])
+            time.sleep(2)
+    raise AssertionError("unreachable")
+
+
+# ---------- what the model is given ----------
+
+def brief(project: dict, footage: list[str]) -> dict:
+    """The reel's narration and context. `footage`: categories / scenes of the clips it uses."""
+    tr = project.get("transcript") or {}
+    text = " ".join(" ".join((s.get("text") or "").split()) for s in tr.get("segments") or []).strip()
+    return {
+        "name": project.get("name") or "",
+        "language": tr.get("language") or project.get("language") or "en",
+        "language_name": tr.get("language_name") or project.get("language_name") or "",
+        "duration": round(project.get("duration") or 0),
+        "text": text[:TEXT_LIMIT],
+        "cut": len(text) > TEXT_LIMIT,
+        "footage": footage[:8],
+    }
+
+
+def out_language(b: dict, choice: str) -> tuple[str, str]:
+    """(code, name) of the language to write in: the narration's, or the one chosen."""
+    code = b["language"] if choice in ("", "auto") else choice
+    return code, LANGUAGES.get(code) or b["language_name"] or code
+
+
+def _context(b: dict) -> str:
+    bits = [f"Reel name: {b['name']}" if b["name"] else "", f"Length: {b['duration']} seconds" if b["duration"] else "",
+            f"Footage shown: {', '.join(b['footage'])}" if b["footage"] else ""]
+    return "\n".join(x for x in bits if x)
+
+
+def _narration(b: dict) -> str:
+    lang = b["language_name"] or b["language"]
+    return (f"Narration ({lang}; an automatic transcript{', cut short' if b['cut'] else ''}, it may have recognition "
+            f"errors):\n\"\"\"{b['text']}\"\"\"")
+
+
+# ---------- 1. strategy ----------
+
+STRATEGY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "topic": {"type": "string"},
+        "intent": {"type": "string", "enum": INTENTS},
+        "audience": {"type": "string"},
+        "vibe": {"type": "string"},
+        "primary_keyword": {"type": "string"},
+        "secondary_keywords": {"type": "array", "items": {"type": "string"}},
+        "entities": {"type": "array", "items": {"type": "string"}},
+        "questions": {"type": "array", "items": {"type": "string"}},
+        "search_seeds": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["topic", "intent", "audience", "vibe", "primary_keyword", "secondary_keywords", "entities",
+                 "questions", "search_seeds"],
+}
+
+STRATEGY_PROMPT = """You are a YouTube search strategist for short vertical videos (Shorts and Reels).
+Read the narration of one video and plan how people would search for it. Base everything on what is said;
+do not add facts the narration does not contain.
+
+{narration}
+{context}
+
+Answer in {lang_name}, except search phrases, which use the words people type (often English or transliterated).
+- topic: what the video is about, one plain sentence.
+- intent: why people watch it: learn, how_to, inspiration, reminder, story, news or entertainment.
+- audience: who it is for, a short phrase.
+- vibe: the mood and tone in 2-4 words (for example "calm and hopeful").
+- primary_keyword: the 2-5 word phrase someone would type into YouTube search to find exactly this video.
+- secondary_keywords: 4-6 related search phrases: synonyms, longer variants, other spellings or transliterations
+  (fajr / fajar, dua / duaa), the question form.
+- entities: up to 8 names, places, books, practices or ideas the narration names or clearly means.
+- questions: 1-3 questions this video answers, the way a viewer would ask them.
+- search_seeds: 3-4 short phrases (2-4 words) to look up in YouTube search suggestions."""
+
+
+def _clean_list(items, n: int, length: int = 80) -> list[str]:
+    out = []
+    for x in items or []:
+        x = " ".join(str(x).split())[:length].strip(" .,#")
+        if x and x.lower() not in {o.lower() for o in out}:
+            out.append(x)
+    return out[:n]
+
+
+def strategy(b: dict, lang_name: str) -> dict:
+    prompt = STRATEGY_PROMPT.format(narration=_narration(b), context=_context(b), lang_name=lang_name)
+    raw = _ask(prompt, STRATEGY_SCHEMA, temperature=0.3, num_predict=700)
+    s = {
+        "topic": " ".join(str(raw.get("topic") or "").split())[:240],
+        "intent": raw.get("intent") if raw.get("intent") in INTENTS else "learn",
+        "audience": " ".join(str(raw.get("audience") or "").split())[:120],
+        "vibe": " ".join(str(raw.get("vibe") or "").split())[:60],
+        "primary_keyword": " ".join(str(raw.get("primary_keyword") or "").split())[:80].strip(" .,#"),
+        "secondary_keywords": _clean_list(raw.get("secondary_keywords"), 6),
+        "entities": _clean_list(raw.get("entities"), 8, 60),
+        "questions": _clean_list(raw.get("questions"), 3, 160),
+        "search_seeds": _clean_list(raw.get("search_seeds"), 4, 50),
+    }
+    if not s["primary_keyword"]:
+        s["primary_keyword"] = (s["secondary_keywords"] or [b["name"]])[0]
+    return s
+
+
+# ---------- 2. research: what people search ----------
+
+def _suggest(query: str, youtube: bool, hl: str) -> list[str]:
+    params = {"client": "firefox", "hl": hl, "q": query}
+    if youtube:
+        params["ds"] = "yt"
+    try:
+        with httpx.Client(timeout=6, headers={"User-Agent": "Mozilla/5.0"}) as client:
+            res = client.get(SUGGEST_URL, params=params)
+        if res.status_code != 200:
+            return []
+        data = res.json()
+        return [str(x) for x in data[1]][:10] if isinstance(data, list) and len(data) > 1 else []
+    except (httpx.HTTPError, ValueError, IndexError):
+        return []
+
+
+WORD = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+def _words(text: str) -> set[str]:
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in WORD.findall(text.lower())}
+
+
+def research(s: dict, b: dict, hl: str) -> dict:
+    """Search suggestions for the seeds, from YouTube and Google, ranked by how often they come up and how
+    close they are to what is said."""
+    seeds = _clean_list([s["primary_keyword"], *s["search_seeds"]], 5, 50)
+    jobs = [(q, yt) for q in seeds for yt in (True, False)]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda j: (j, _suggest(j[0], j[1], hl)), jobs))
+    found: dict[str, dict] = {}
+    for (_, yt), items in results:
+        for text in items:
+            key = " ".join(text.lower().split())
+            f = found.setdefault(key, {"text": key, "youtube": False, "google": False, "hits": 0})
+            f["youtube"] |= yt
+            f["google"] |= not yt
+            f["hits"] += 1
+    spoken = _words(b["text"]) | _words(" ".join([s["primary_keyword"], *s["secondary_keywords"], *s["entities"]]))
+    for f in found.values():
+        w = _words(f["text"])
+        f["fit"] = round(len(w & spoken) / max(1, len(w)), 2)
+        f["score"] = f["hits"] + 2 * f["fit"] + (1 if f["youtube"] and f["google"] else 0)
+    ranked = sorted(found.values(), key=lambda f: (-f["score"], len(f["text"])))
+    ok = any(items for _, items in results)
+    return {"seeds": seeds, "queries": ranked[:24], "ok": ok, "at": time.time(), "hl": hl}
+
+
+# ---------- 3. writing ----------
+
+RULES = {
+    "title": """TITLE rules:
+- Up to 70 characters (never over 100). Put the main search phrase, or a close real search from the list, in the
+  first 40 characters.
+- Specific and true to the narration; it should make the viewer feel the vibe ({vibe}) and want to watch.
+- Capitalised like a headline (Dua After Fajr Prayer for Knowledge), not all lowercase.
+- No hashtags, no clickbait the video does not deliver, no words in ALL CAPS except short acronyms, at most one emoji.
+- Give 3 different options: one keyword-first, one emotional or curiosity-led, one phrased as the viewer's question.""",
+    "description": """DESCRIPTION rules:
+- First line: answer the main question or state the core message directly, using the main search phrase, in at most
+  150 characters. This line shows in search results and is what AI answers quote.
+- Then 2-4 short lines with the key points or a short quote from the narration, naturally using related phrases and
+  named things. No keyword lists.
+- Then one short line that invites a comment or a save, about the topic.
+- Put each part on its own line (use line breaks). 300-900 characters in all. Do not put hashtags in the description (they are written separately).""",
+    "tags": """TAGS rules:
+- 10-18 tags, all together under 450 characters: the main search phrase, related phrases, real searches from the
+  list that fit, named things, and common other spellings or transliterations.
+- Lowercase, no # signs, no tags unrelated to the narration.
+HASHTAGS rules:
+- 3-5 hashtags, the most important first, specific to the topic (no #viral, #fyp or #trending). Words joined
+  without spaces. #shorts may be one of them.""",
+}
+
+PART_SCHEMA = {
+    "title": {"titles": {"type": "array", "items": {"type": "string"}}},
+    "description": {"description": {"type": "string"}},
+    "tags": {"tags": {"type": "array", "items": {"type": "string"}},
+             "hashtags": {"type": "array", "items": {"type": "string"}}},
+}
+
+WRITE_PROMPT = """You write YouTube SEO for a short vertical video. Everything must come from what is said in it.
+
+{narration}
+{context}
+
+The plan:
+{plan}
+
+What people search right now (YouTube and Google suggestions, best fits first):
+{searches}
+
+Write in {lang_name}. Tags may mix {lang_name} and the English or transliterated words people search with.
+
+{rules}{extra}"""
+
+
+def _plan_text(s: dict) -> str:
+    return json.dumps({k: s[k] for k in ("topic", "intent", "audience", "vibe", "primary_keyword",
+                                         "secondary_keywords", "entities", "questions")},
+                      ensure_ascii=False, indent=1)
+
+
+def _searches_text(r: dict | None) -> str:
+    qs = [q["text"] for q in (r or {}).get("queries") or [] if q.get("fit", 0) >= 0.34][:15]
+    return "\n".join(f"- {q}" for q in qs) if qs else "(not looked up)"
+
+
+def write(b: dict, s: dict, r: dict | None, lang_name: str, parts: list[str], current: dict | None = None,
+          instruction: str = "") -> dict:
+    """Write the given parts ("title", "description", "tags"). `current` is what the reel has now: when a part
+    is written again it must differ from it."""
+    extra = ""
+    if current and parts != ["title", "description", "tags"]:
+        prev = {}
+        if "title" in parts:
+            prev["titles already written (write different ones)"] = (current.get("titles") or [])[:6]
+        if "description" in parts and current.get("description"):
+            prev["current description (write a new, better one)"] = current["description"]
+        if "tags" in parts and current.get("tags"):
+            prev["current tags (improve them)"] = current["tags"]
+        extra += "\n\nWhat the video has now:\n" + json.dumps(prev, ensure_ascii=False, indent=1)
+    if instruction:
+        extra += f"\n\nThe creator asks: {instruction}"
+    props = {k: v for p in parts for k, v in PART_SCHEMA[p].items()}
+    schema = {"type": "object", "properties": props, "required": list(props)}
+    rules = "\n\n".join(RULES[p].format(vibe=s.get("vibe") or "the narration's") for p in parts)
+    prompt = WRITE_PROMPT.format(narration=_narration(b), context=_context(b), plan=_plan_text(s),
+                                 searches=_searches_text(r), lang_name=lang_name, rules=rules, extra=extra)
+    raw = _ask(prompt, schema, temperature=0.55 if len(parts) == 3 else 0.8, num_predict=1400)
+    return clean_parts(raw)
+
+
+# ---------- cleaning ----------
+
+def _plain(text: str) -> str:
+    return unicodedata.normalize("NFC", " ".join(str(text or "").split()))
+
+
+SMALL_WORDS = {"a", "an", "the", "and", "or", "but", "for", "to", "of", "in", "on", "at", "by", "with", "from", "as", "is"}
+
+
+def headline(t: str) -> str:
+    """An all-lowercase Latin title in headline case ("dua after fajr" -> "Dua After Fajr"); others as they are."""
+    if re.search(r"[A-Z]", t) or not re.search(r"[a-z]", t):
+        return t
+    words = t.split(" ")
+    return " ".join(w if (i and w in SMALL_WORDS) or not w[:1].isascii() else w[:1].upper() + w[1:]
+                    for i, w in enumerate(words))
+
+
+def clean_title(t: str) -> str:
+    t = re.sub(r"(^|\s)#[^\s#]+", " ", _plain(t)).strip(" \"'“”")
+    t = re.sub(r"[<>]", "", t)  # YouTube refuses these
+    return headline(" ".join(t.split())[:TITLE_MAX])
+
+
+def clean_tags(tags) -> list[str]:
+    out: list[str] = []
+    for t in tags or []:
+        t = re.sub(r"[<>,#]", " ", _plain(t)).strip().lower()
+        t = " ".join(t.split())[:60]
+        if len(t) >= 2 and t not in out:
+            out.append(t)
+    while out and tags_length(out) > TAGS_MAX:
+        out.pop()
+    return out
+
+
+def clean_hashtags(items) -> list[str]:
+    out: list[str] = []
+    for h in items or []:
+        h = re.sub(r"[^\w]", "", _plain(h).replace(" ", ""), flags=re.UNICODE)
+        if h and h.lower() not in GENERIC_HASHTAGS and h.lower() not in {o.lower() for o in out}:
+            out.append(h[:40])
+    return out[:HASHTAGS[1]]
+
+
+SENTENCE_END = re.compile(r"(?<=[.!?؟।])\s+")
+
+
+def clean_description(d: str) -> str:
+    lines = [" ".join(ln.split()) for ln in str(d or "").replace("\r", "").split("\n")]
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    if "\n" not in text:  # one block: the answer on its own line, then the points, then the closing line
+        parts = SENTENCE_END.split(text)
+        if len(parts) >= 3:
+            text = "\n\n".join([parts[0], " ".join(parts[1:-1]), parts[-1]])
+    return re.sub(r"[<>]", "", text)[:DESC_MAX]
+
+
+def clean_parts(raw: dict) -> dict:
+    out = {}
+    if "titles" in raw:
+        out["titles"] = [t for t in dict.fromkeys(clean_title(x) for x in raw.get("titles") or []) if t][:3]
+    if "description" in raw:
+        out["description"] = clean_description(raw.get("description"))
+    if "tags" in raw:
+        out["tags"] = clean_tags(raw.get("tags"))
+    if "hashtags" in raw:
+        out["hashtags"] = clean_hashtags(raw.get("hashtags"))
+    return out
+
+
+def tags_length(tags: list[str]) -> int:
+    """How YouTube counts the tag box: a tag with a space counts its quotes too, plus a comma between tags."""
+    return sum(len(t) + (2 if " " in t else 0) for t in tags) + max(0, len(tags) - 1)
+
+
+# ---------- 4. checks ----------
+
+def _has_phrase(text: str, phrase: str) -> bool:
+    want = _words(phrase)
+    return bool(want) and len(want & _words(text)) >= max(1, round(len(want) * 0.67))
+
+
+def checks(seo: dict) -> list[dict]:
+    s = seo.get("strategy") or {}
+    kw = s.get("primary_keyword") or ""
+    title = seo.get("title") or ""
+    desc = seo.get("description") or ""
+    tags = seo.get("tags") or []
+    hashtags = seo.get("hashtags") or []
+    searches = [q["text"] for q in (seo.get("research") or {}).get("queries") or [] if q.get("fit", 0) >= 0.5]
+    first = SENTENCE_END.split(desc.split("\n")[0])[0]
+    out = [
+        {"id": "title_len", "ok": 0 < len(title) <= TITLE_GOOD,
+         "label": f"Title is {len(title)} characters", "tip": f"Up to {TITLE_GOOD} reads in full; YouTube allows {TITLE_MAX}."},
+        {"id": "title_kw", "ok": bool(kw) and _has_phrase(title[:TITLE_FRONT + 10], kw),
+         "label": "Main search phrase early in the title", "tip": f"“{kw}” in the first {TITLE_FRONT} characters, before it is cut."},
+        {"id": "desc_first", "ok": bool(kw) and _has_phrase(first[:200], kw) and len(first) <= 200,
+         "label": "Description opens with the answer", "tip": "The first line uses the main phrase and says what the video gives."},
+        {"id": "desc_len", "ok": 150 <= len(desc) <= 1500,
+         "label": f"Description is {len(desc)} characters", "tip": "150-1,500 is enough for a short video."},
+        {"id": "tags", "ok": 8 <= len(tags) and tags_length(tags) <= TAGS_MAX,
+         "label": f"{len(tags)} tags, {tags_length(tags)} of {TAGS_MAX} characters", "tip": "8-18 tags that fit, under 500 characters."},
+        {"id": "hashtags", "ok": HASHTAGS[0] <= len(hashtags) <= HASHTAGS[1],
+         "label": f"{len(hashtags)} hashtags", "tip": "3-5 specific hashtags; the first 3 show above the title."},
+    ]
+    if searches:
+        used = [q for q in searches if _has_phrase(title + " " + " ".join(tags), q)]
+        out.append({"id": "searches", "ok": bool(used), "label": "Uses a real search people type",
+                    "tip": "At least one phrase from the YouTube or Google suggestions in the title or tags."})
+    return out

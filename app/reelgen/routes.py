@@ -2,20 +2,24 @@
 
 import array
 import json
+import logging
+import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
-from .. import analyzer, config, transcribe
+from .. import analyzer, config, folders, media, transcribe
 from . import effects, matcher, store, subtitles, timeline
 from . import transcript as tx
 from .worker import ReelWorker
 
+log = logging.getLogger("reelgen.routes")
 router = APIRouter(prefix="/api/reel-generator", tags=["reel-generator"])
 worker = ReelWorker()
 MEDIA_EXTENSIONS = config.VIDEO_EXTENSIONS | config.AUDIO_EXTENSIONS
@@ -123,6 +127,164 @@ def upload(files: list[UploadFile] = File(...)):  # noqa: B008 (FastAPI's way to
     return {"created": created, "skipped": skipped}
 
 
+# ---------- bulk drafts: many narrations at once, from a folder or from Download Any Content ----------
+
+BULK_MAX = 500
+
+
+def _place_narration(src: Path, dest: Path) -> None:
+    """Give the project its own narration file: a hard link when it's on the same disk (no extra space; deleting
+    the reel later leaves the original alone), otherwise a copy."""
+    try:
+        os.link(src, dest)
+    except OSError:
+        shutil.copy2(src, dest)
+
+
+@router.get("/sources/folder")
+def source_folder(path: str = ""):
+    """Subfolders and audio/video files of a folder, each file marked if it already became a reel."""
+    if not path.strip():
+        return {"path": "", "parent": None, "dirs": folders.places(), "files": []}
+    folder = Path(path.strip()).expanduser()
+    if not folder.is_dir():
+        raise HTTPException(404, f"Folder not found: {folder}")
+    dirs, files = [], []
+    try:
+        entries = sorted(os.scandir(folder), key=lambda e: e.name.lower())
+    except PermissionError as e:
+        raise HTTPException(403, "macOS did not allow reading this folder") from e
+    for entry in entries:
+        if entry.name.startswith("."):
+            continue
+        try:
+            if entry.is_dir():
+                dirs.append({"name": entry.name, "path": entry.path, "kind": "folder"})
+            elif Path(entry.name).suffix.lower() in MEDIA_EXTENSIONS:
+                st = entry.stat()
+                files.append({"name": entry.name, "path": entry.path, "size": st.st_size, "modified": st.st_mtime,
+                              "audio_only": Path(entry.name).suffix.lower() in config.AUDIO_EXTENSIONS})
+        except OSError:
+            continue
+    files = files[:2000]
+    made = store.made_from([f["path"] for f in files])
+    for f in files:
+        f["reel_id"] = made.get(f["path"])
+    parent = str(folder.parent) if folder.parent != folder else ""
+    return {"path": str(folder), "parent": parent, "dirs": dirs[:1000], "files": files}
+
+
+class MadeBody(BaseModel):
+    paths: list[str] = Field(default_factory=list, max_length=5000)
+
+
+@router.post("/sources/made")
+def source_made(body: MadeBody):
+    """Which of these files already became a reel (by path): {path: reel id}."""
+    return {"made": store.made_from(body.paths)}
+
+
+@router.get("/sources/file")
+def source_file(path: str):
+    """A narration video, for its preview in the picker."""
+    p = Path(path).expanduser()
+    if p.suffix.lower() not in config.VIDEO_EXTENSIONS or not p.is_file():
+        raise HTTPException(404, "Not a video file here.")
+    return FileResponse(p)
+
+
+class BulkItem(BaseModel):
+    path: str
+    title: str | None = Field(None, max_length=300)
+    download_file_id: int | None = None
+
+
+class BulkBody(BaseModel):
+    name: str = Field("", max_length=120)
+    source_kind: str = Field("files", pattern="^(downloads|folder|files)$")
+    source_ref: str | None = Field(None, max_length=2000)
+    items: list[BulkItem] = Field(..., min_length=1, max_length=BULK_MAX)
+    skip_made: bool = True
+
+
+@router.post("/bulk")
+def bulk(body: BulkBody):
+    """Make a draft reel of every file: each is transcribed, then matched with library footage, one after
+    another in the background. Files that already became a reel are skipped (unless skip_made is off)."""
+    settings = default_settings()
+    seen: set[str] = set()
+    todo: list[tuple[BulkItem, Path, str | None]] = []
+    skipped: list[dict] = []
+    for it in body.items:
+        src = Path(it.path).expanduser()
+        if str(src) in seen:
+            continue
+        seen.add(str(src))
+        if src.suffix.lower() not in MEDIA_EXTENSIONS:
+            skipped.append({"file": src.name, "reason": "Not an audio or video file"})
+            continue
+        if not src.is_file():
+            skipped.append({"file": src.name, "reason": "The file isn't there any more"})
+            continue
+        try:
+            fp = media.fingerprint(src)
+        except OSError:
+            fp = None
+        todo.append((it, src, fp))
+    if body.skip_made and todo:
+        made = store.made_from([str(src) for _, src, _ in todo], [fp for _, _, fp in todo if fp])
+        keep = []
+        for it, src, fp in todo:
+            if str(src) in made or (fp and fp in made):
+                skipped.append({"file": src.name, "reason": "Already a reel", "reel_id": made.get(str(src)) or made[fp]})
+            else:
+                keep.append((it, src, fp))
+        todo = keep
+    if not todo:
+        return {"batch_id": None, "created": [], "skipped": skipped}
+
+    name = " ".join(body.name.split()) or (Path(body.source_ref).name if body.source_kind == "folder" and body.source_ref
+                                           else time.strftime("Batch %d %b %H:%M"))
+    batch_id = store.create_batch(name[:120], body.source_kind, body.source_ref)
+    created = []
+    for it, src, fp in todo:
+        title = " ".join((it.title or "").split())[:120] or src.stem[:120] or "Reel"
+        pid = store.create_project(title, src.name, 0, settings, batch_id=batch_id, source_path=str(src),
+                                   source_fingerprint=fp, source_download_id=it.download_file_id)
+        try:  # a file either becomes a whole draft or leaves nothing behind
+            folder = store.project_dir(pid)
+            folder.mkdir(parents=True, exist_ok=True)
+            dest = folder / ("narration" + src.suffix.lower())
+            _place_narration(src, dest)
+            has_audio, duration = _audio_info(dest)
+            if not has_audio or duration <= 0:
+                store.delete_project(pid)
+                skipped.append({"file": src.name, "reason": "No sound in this file"})
+                continue
+            store.set_audio(pid, dest, round(duration, 3))
+            store.add_job(pid, "transcribe")
+        except OSError as e:
+            store.delete_project(pid)
+            skipped.append({"file": src.name, "reason": f"Couldn't read it ({e.strerror or e})"})
+            continue
+        except Exception as e:  # one bad file must not stop the rest
+            log.exception("bulk draft from %s failed", src)
+            store.delete_project(pid)
+            skipped.append({"file": src.name, "reason": f"Unexpected error: {e}"})
+            continue
+        created.append(pid)
+    if not created:
+        store.delete_batch_if_empty(batch_id)
+        batch_id = None
+    worker.wake()
+    return {"batch_id": batch_id, "name": name, "created": created, "skipped": skipped}
+
+
+@router.get("/batches")
+def batches():
+    return {"batches": store.list_batches()}
+
+
 @router.get("/projects/{project_id}")
 def get_project(project_id: int):
     store.relink_clips(project_id)  # footage re-imported under a new library id is found again
@@ -179,11 +341,13 @@ def save_project(project_id: int, body: ProjectBody):
 
 @router.delete("/projects/{project_id}")
 def delete_project(project_id: int):
-    _project_or_404(project_id)
+    batch = _project_or_404(project_id).get("batch_id")
     for job in store.active_jobs():
         if job["project_id"] == project_id:
             worker.cancel(job["id"])
     store.delete_project(project_id)
+    if batch:
+        store.delete_batch_if_empty(batch)
     return {"deleted": project_id}
 
 

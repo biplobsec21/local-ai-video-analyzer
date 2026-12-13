@@ -4,6 +4,9 @@ transaction, so a failed upgrade leaves the database exactly as it was.
 1  the first Reel Generator schema: reel content as JSON on the projects row
 2  reel content as rows (segments, clips), export records with frozen copies (exports, export_segments,
    export_clips) and two read-only views (v_reels, v_exports). reels.db is copied to reels.db.bak-v1 first.
+3  bulk drafts: batches (one "Generate" of many narrations at once), and on each project where its narration came
+   from (source_path, source_fingerprint, source_download_id = downloads.db files.id) and its batch; the view
+   v_batches counts each batch's reels by stage. reels.db is copied to reels.db.bak-v2 first.
 """
 
 import json
@@ -185,6 +188,33 @@ FROM exports e;
 """
 
 
+V3 = """
+CREATE TABLE batches (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    name         TEXT NOT NULL,
+    source_kind  TEXT NOT NULL,               -- downloads | folder | files
+    source_ref   TEXT,                        -- downloads: downloads.db batches.id; folder: its path
+    created_at   REAL NOT NULL
+);
+ALTER TABLE projects ADD COLUMN batch_id INTEGER REFERENCES batches(id) ON DELETE SET NULL;
+ALTER TABLE projects ADD COLUMN source_path TEXT;          -- the narration file it was made from
+ALTER TABLE projects ADD COLUMN source_fingerprint TEXT;   -- media.fingerprint of it (= library.db / downloads.db)
+ALTER TABLE projects ADD COLUMN source_download_id INTEGER; -- downloads.db files.id, when it came from a download
+CREATE INDEX idx_projects_batch ON projects(batch_id);
+CREATE INDEX idx_projects_source_fp ON projects(source_fingerprint);
+CREATE INDEX idx_projects_source_path ON projects(source_path);
+CREATE VIEW v_batches AS
+SELECT b.id, b.name, b.source_kind, b.source_ref, b.created_at,
+       COUNT(p.id) AS total,
+       SUM(p.stage IN ('waiting', 'transcribing', 'transcribed', 'suggesting')) AS working,
+       SUM(p.stage IN ('ready', 'exporting', 'exported')) AS ready,
+       SUM(p.stage = 'exported') AS exported,
+       SUM(p.stage = 'failed') AS failed
+FROM batches b LEFT JOIN projects p ON p.batch_id = b.id
+GROUP BY b.id;
+"""
+
+
 class MigrationError(RuntimeError):
     pass
 
@@ -241,8 +271,12 @@ def _backfill_exports(c: sqlite3.Connection) -> None:
             log.warning("could not record the earlier export %s: %s", path, e)
 
 
-MIGRATIONS = [(1, _v1), (2, _v2)]
-BACKUPS = {2: "reels.db.bak-v1"}  # copy of the database made before that migration
+def _v3(c: sqlite3.Connection) -> None:
+    _run_sql(c, V3)
+
+
+MIGRATIONS = [(1, _v1), (2, _v2), (3, _v3)]
+BACKUPS = {2: "reels.db.bak-v1", 3: "reels.db.bak-v2"}  # copy of the database made before that migration
 
 
 def version(db_path: Path) -> int:

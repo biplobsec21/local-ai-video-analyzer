@@ -1,6 +1,7 @@
 """Reel Generator's own database (reels.db in the data folder). The library (library.db) is only read.
 
-projects     one reel: its main audio, look (settings), stage and version
+projects     one reel: its main audio (and the file it came from), look (settings), stage and version
+batches      a bulk "Generate": many narrations made into draft reels at once (v_batches counts their stages)
 segments     its sentences; clips: its timeline (see rows.py); exports: every exported file, frozen
 suggestions  ranked library clips for each transcript segment, with the terms that matched
 jobs         background work: transcribe, suggest and export, one at a time
@@ -97,15 +98,52 @@ def set_setting(key: str, value) -> None:
 
 # ---------- projects ----------
 
-def create_project(name: str, source_name: str, duration: float, settings: dict) -> int:
+def create_project(name: str, source_name: str, duration: float, settings: dict, *, batch_id: int | None = None,
+                   source_path: str | None = None, source_fingerprint: str | None = None,
+                   source_download_id: int | None = None) -> int:
     now = time.time()
     with connect() as c:
         cur = c.execute(
-            "INSERT INTO projects(name, source_name, audio_path, duration, settings_json, created_at, updated_at) "
-            "VALUES(?, ?, '', ?, ?, ?, ?)",
-            (name, source_name, duration, json.dumps(settings), now, now),
+            "INSERT INTO projects(name, source_name, audio_path, duration, settings_json, created_at, updated_at, "
+            "batch_id, source_path, source_fingerprint, source_download_id) VALUES(?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?)",
+            (name, source_name, duration, json.dumps(settings), now, now, batch_id, source_path, source_fingerprint,
+             source_download_id),
         )
         return cur.lastrowid
+
+
+# ---------- batches (bulk drafts) ----------
+
+def create_batch(name: str, source_kind: str, source_ref: str | None) -> int:
+    with connect() as c:
+        return c.execute("INSERT INTO batches(name, source_kind, source_ref, created_at) VALUES(?, ?, ?, ?)",
+                         (name, source_kind, source_ref, time.time())).lastrowid
+
+
+def delete_batch_if_empty(batch_id: int) -> None:
+    with connect() as c:
+        c.execute("DELETE FROM batches WHERE id=? AND NOT EXISTS (SELECT 1 FROM projects WHERE batch_id=?)",
+                  (batch_id, batch_id))
+
+
+def list_batches(limit: int = 20) -> list[dict]:
+    """Recent batches that still have reels, newest first, with how many are drafted, working or failed."""
+    with connect() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM v_batches WHERE total > 0 ORDER BY id DESC LIMIT ?",
+                                           (limit,))]
+
+
+def made_from(paths: list[str], fingerprints: list[str] = ()) -> dict[str, int]:
+    """Which of these files already became a reel: {path or fingerprint: project id}."""
+    out: dict[str, int] = {}
+    with connect() as c:
+        for column, values in (("source_path", list(paths)), ("source_fingerprint", [f for f in fingerprints if f])):
+            for i in range(0, len(values), 900):
+                part = values[i:i + 900]
+                marks = ",".join("?" * len(part))
+                for r in c.execute(f"SELECT id, {column} AS k FROM projects WHERE {column} IN ({marks})", part):
+                    out.setdefault(r["k"], r["id"])
+    return out
 
 
 def set_audio(project_id: int, path: Path, duration: float) -> None:
@@ -119,7 +157,7 @@ def get_project(project_id: int) -> dict | None:
 
 
 LIST_COLUMNS = ("id, name, source_name, duration, language, language_name, stage, note, version, last_export_path, "
-                "created_at, updated_at, speech_status AS speech, "
+                "created_at, updated_at, speech_status AS speech, batch_id, source_path, "
                 "(SELECT COUNT(*) FROM segments s WHERE s.project_id = projects.id) AS segments, "
                 "(SELECT COUNT(*) FROM clips c WHERE c.project_id = projects.id) AS clips, "
                 "(SELECT video_id FROM clips c WHERE c.project_id = projects.id ORDER BY position LIMIT 1) AS cover")

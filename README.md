@@ -472,6 +472,15 @@ export an MP4. Everything runs on this Mac, with the same speech and AI models a
 **1. Add narrations.** Drop audio or video files on the page (MP3, M4A, WAV, AAC, FLAC, OGG, MP4, MOV…) or press
 **Choose files…**. Each file becomes its own reel; only its sound is used. Other files are skipped with a message.
 
+**Many at once: Select in bulk….** Opens a panel from the right. On the left are the lists from Download Any
+Content (Facebook, Instagram, TikTok, YouTube…) and **Choose a folder**, which browses any folder or drive on this
+Mac. Click videos to select them, Shift-click for a range, ⌘A for all shown; you can mix several lists and
+folders. Videos that already became a reel are marked **Reel made** and can be hidden. Name the batch and press
+**Generate N drafts** (or ⌘Return): every video becomes its own draft reel, transcribed and matched with footage
+one after the other in the background. The batch appears above your reels with its progress; click it to show
+only its reels, then **Open** any of them to edit. The narration is hard-linked into the reel's folder when it is
+on the same drive (no extra space), otherwise copied; the original file is never changed.
+
 **2. Transcription.** Each narration is transcribed in full (`WHISPER_MAX_SECONDS` doesn't apply here) with the
 time of every word: large-v3-turbo for most languages, the slower large-v3 for Bangla. Reels are worked on one at
 a time, in the order they were added. A file with no speech (music only) is marked **No speech found**: you can
@@ -542,14 +551,16 @@ what was actually published.
 
 | Table | One row per | Main columns |
 | --- | --- | --- |
-| `projects` | reel | name, source_name, audio_path, duration, language, language_name, stage, note, version, speech_status (speech, no_speech, no_audio), transcript_model, settings_json (the look), last_export_path |
+| `projects` | reel | name, source_name, batch_id → `batches`, source_path, source_fingerprint and source_download_id (the file it was made from, so it is marked **Reel made**), audio_path, duration, language, language_name, stage, note, version, speech_status (speech, no_speech, no_audio), transcript_model, settings_json (the look), last_export_path |
 | `segments` | sentence of a reel | project_id, idx, start_sec, end_sec, text, edited (corrected by hand), words_json (each word's time), keywords_json and category (the AI's footage keywords) |
 | `clips` | clip on a reel's timeline | project_id, position, start_sec, end_sec, in_point, segment_idx, manual, video_id → library `videos`, **video_fingerprint**, category and tags_json (copied from the library when saved) |
 | `exports` | exported file (kept when the reel is deleted; project_id becomes empty) | project_id, job_id, project_name, project_version, file_path, file_name, **fingerprint** (of the MP4), size_bytes, duration, width, height, fps, language, text (all sentences), settings_json, segment_count, clip_count, backfilled, created_at |
 | `export_segments` | sentence as it was exported | export_id, idx, start_sec, end_sec, text, edited, words_json, keywords_json, category |
 | `export_clips` | clip as it was exported | export_id, position, start_sec, end_sec, in_point, segment_idx, manual, video_id, **video_fingerprint**, and the library video as it was then: file_name, file_path, video_duration, category, subcategory, tags_json, description |
+| `batches` | bulk run from **Select in bulk** | name, source_kind (downloads, folder, files), source_ref (the download list id or the folder), created_at |
 | `suggestions`, `jobs`, `settings` | footage suggestion, background job, setting | |
 | `v_reels` (view) | reel | name, language, duration, stage, full text, segment and clip counts, the footage's categories and tags (JSON arrays), export count |
+| `v_batches` (view) | batch | name, total, working, ready, exported, failed |
 | `v_exports` (view) | export | file, fingerprint, language, full text, counts, the footage's categories, subcategories and tags (JSON arrays) |
 
 Fingerprints are worked out like Footage Analyzer's `videos.fingerprint` and Download Any Content's

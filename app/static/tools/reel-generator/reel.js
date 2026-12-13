@@ -4,8 +4,9 @@ import {
   $, API, STAGES, ago, api, askExport, clock, confirmBox, esc, send, thumb, timeLeft, toast,
 } from './common.js';
 import { openEditor, closeEditor } from './editor.js';
+import { openBulk } from './bulk.js';
 
-const state = { projects: [], active: [], status: null, timer: 0, renaming: null, cards: null };
+const state = { projects: [], active: [], batches: [], batch: null, status: null, timer: 0, renaming: null, cards: null };
 
 /* ---------- router ---------- */
 function route() {
@@ -92,9 +93,12 @@ async function refresh() {
   clearTimeout(state.timer);
   if ($('#home').hidden) return;
   try {
-    const data = await api('/projects');
+    const [data, b] = await Promise.all([api('/projects'), api('/batches').catch(() => ({ batches: [] }))]);
     state.projects = data.projects;
     state.active = data.active;
+    state.batches = b.batches;
+    if (state.batch && !state.batches.some((x) => x.id === state.batch)) state.batch = null;
+    renderBatches();
     render();
   } catch (e) {
     $('#projects').innerHTML = `<p class="muted">Could not load the reels: ${esc(e.message)}</p>`;
@@ -159,9 +163,40 @@ function card(p) {
   </article>`;
 }
 
+/* Bulk batches: progress while drafts are being made, and a filter to see one batch's reels. */
+function renderBatches() {
+  const el = $('#batches');
+  const recent = state.batches.filter((b) => b.working > 0 || b.id === state.batch || Date.now() / 1000 - b.created_at < 3 * 86400).slice(0, 6);
+  if (!recent.length) { el.innerHTML = ''; return; }
+  el.innerHTML = `<button type="button" class="bt ${state.batch ? '' : 'on'}" data-batch="">All reels <small>${state.projects.length}</small></button>
+    ${recent.map((b) => {
+    const pct = b.total ? Math.round(((b.ready + b.failed) / b.total) * 100) : 0;
+    const line = b.working ? `${b.ready} of ${b.total} drafted` : `${b.ready} draft${b.ready === 1 ? '' : 's'}${b.failed ? ` · ${b.failed} failed` : ''}`;
+    return `<button type="button" class="bt ${state.batch === b.id ? 'on' : ''} ${b.working ? 'busy' : ''}" data-batch="${b.id}" title="Show only this batch's reels">
+      <span class="bt-name">${b.working ? '<span class="spin" aria-hidden="true"></span>' : ''}${esc(b.name)}</span>
+      <small>${line}</small>
+      ${b.working ? `<span class="bt-bar"><span style="width:${pct}%"></span></span>` : ''}
+    </button>`;
+  }).join('')}`;
+}
+
+$('#batches').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-batch]');
+  if (!b) return;
+  state.batch = b.dataset.batch ? Number(b.dataset.batch) : null;
+  state.cards = null;
+  renderBatches();
+  render();
+});
+
+$('#bulk-open').addEventListener('click', () => openBulk({
+  onDone: (batchId) => { state.batch = batchId; state.cards = null; refresh(); },
+}));
+
 function render() {
   const list = $('#projects');
-  $('#count').textContent = state.projects.length ? `${state.projects.length}` : '';
+  const shown = state.batch ? state.projects.filter((p) => p.batch_id === state.batch) : state.projects;
+  $('#count').textContent = state.projects.length ? `${state.batch ? `${shown.length} of ` : ''}${state.projects.length}` : '';
   if (!state.projects.length) {
     state.cards = null;
     list.innerHTML = `<div class="empty-state"><span class="tile"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l11-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></span>
@@ -170,7 +205,7 @@ function render() {
   }
   if (document.activeElement?.classList.contains('rename')) return; // don't redraw under the cursor
   // Replace only the cards that changed, so a click on one reel isn't lost while another one's progress ticks.
-  const cards = state.projects.map((p) => [p.id, card(p)]);
+  const cards = shown.map((p) => [p.id, card(p)]);
   if (!state.cards || [...list.children].some((el) => !state.cards.has(Number(el.dataset.id)))) {
     list.innerHTML = '';
     state.cards = new Map();

@@ -39,11 +39,15 @@
         </ol>
       </div>
       <div class="drop-actions">
-        <button id="pick" class="btn primary" type="button">
+        <button id="bulk-open" class="btn primary" type="button" title="Pick downloaded videos or a folder and make a draft of each">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8"/><path d="M17.25 14v6.5M14 17.25h6.5"/></svg>
+          Select in bulk…
+        </button>
+        <button id="pick" class="btn" type="button">
           <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0l-4 4m4-4l4 4M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg>
           Choose files…
         </button>
-        <span class="muted small">MP3, M4A, WAV, MP4, MOV…</span>
+        <span class="muted small">Downloads, folders, MP3, MP4, MOV…</span>
       </div>
       <input id="files" type="file" multiple accept="audio/*,video/*,.mp3,.m4a,.wav,.aac,.flac,.ogg,.opus,.mp4,.mov,.m4v,.webm,.mkv,.avi" hidden>
       <div id="upload" class="upload" hidden aria-live="polite">
@@ -57,9 +61,15 @@
         <h2 id="list-title">Reels</h2>
         <span id="count" class="muted"></span>
       </div>
+      <div id="batches" class="batches" aria-label="Bulk batches"></div>
       <div id="projects" class="projects"></div>
     </section>
   </main>
+
+  <!-- Bulk drafts: slides in from the right -->
+  <dialog id="bulk" class="bulk" aria-labelledby="bulk-title">
+    <div id="bulk-form" class="bk"></div>
+  </dialog>
 
   <!-- ===================== Editor ===================== -->
   <main id="editor" class="ed" hidden>

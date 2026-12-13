@@ -722,5 +722,6 @@ dialog[open] { animation: pop .16s var(--ease); }
 .focus-box > summary::after { content: "▾"; color: var(--muted); margin-left: auto; transition: transform .15s; }
 .focus-box[open] > summary::after { transform: rotate(180deg); }
 .focus-body { display: grid; gap: 8px; padding: 0 14px 14px; }
-.focus-body > .btn { justify-self: start; margin-top: 4px; }
+.focus-body > .btnrow { margin-top: 4px; flex-wrap: wrap; }
+.focus-body > p.muted { margin: -2px 0 0; }
 .focus-pending { font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 99px; background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); white-space: nowrap; }

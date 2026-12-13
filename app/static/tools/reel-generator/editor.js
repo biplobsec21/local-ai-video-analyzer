@@ -860,8 +860,13 @@ function focusBox() {
     <summary><span><b>Footage focus</b><small class="muted">${esc(summary(f))}</small></span>
       ${changed ? '<span class="focus-pending">Not applied yet</span>' : ''}</summary>
     <div class="focus-body">${focusHtml(f, ed.focus.count)}
-      <button class="btn small ${changed ? 'primary' : ''}" data-a="refocus" ${ed.locked ? 'disabled' : ''}
-        title="Suggest footage again for every segment with this focus (clips you picked stay)">Suggest again with this focus</button>
+      <div class="btnrow">
+        <button class="btn small ${changed ? 'primary' : ''}" data-a="refocus" ${ed.locked ? 'disabled' : ''}
+          title="Suggest footage again for every segment with this focus (clips you picked stay)">Suggest again with this focus</button>
+        <button class="btn small" data-a="regen" ${ed.locked ? 'disabled' : ''}
+          title="Make the reel's footage again from scratch with this focus: the AI reads the transcript again and every clip is replaced">Regenerate with this focus</button>
+      </div>
+      <p class="muted small">Suggest again keeps the clips you picked and is quick. Regenerate starts the footage over.</p>
     </div>
   </details>`;
 }
@@ -957,10 +962,14 @@ $('#tab-footage').addEventListener('click', async (e) => {
   else if (act === 'left') moveClip(-1);
   else if (act === 'right') moveClip(1);
   else if (act === 'remove') removeClip();
-  else if (act === 'refocus') {
+  else if (act === 'refocus' || act === 'regen') {
+    const regen = act === 'regen';
+    if (regen && !(await confirmBox('Regenerate the footage?',
+      'The AI reads the transcript again and every clip is chosen again with this focus, including clips you picked, '
+      + 'trimmed or split by hand. Your text, subtitles and look stay.', 'Regenerate'))) return;
     if (ed.seq !== ed.savedSeq) await save();
     try {
-      await send(`/projects/${ed.id}/suggest`, 'POST', { rerank: true });
+      await send(`/projects/${ed.id}/suggest`, 'POST', regen ? { rebuild: true, replace_manual: true } : { rerank: true });
       ed.focus.applied = JSON.stringify(ed.settings.footage || NO_FOCUS);
       ed.locked = true;
       showNote();

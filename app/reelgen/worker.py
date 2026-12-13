@@ -174,7 +174,7 @@ class ReelWorker:
             keywords[i] = info
         store.save_suggestions(project["id"], ranked, replace_all=wanted is None)
 
-        clips = project.get("timeline")
+        clips = None if params.get("rebuild") else project.get("timeline")
         if not clips:
             picks = matcher.pick(ranked, len(segments), {})
             clips = timeline.build(segments, project["duration"], picks)

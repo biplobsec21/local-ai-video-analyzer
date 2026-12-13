@@ -447,6 +447,7 @@ class SuggestBody(BaseModel):
     segment: int | None = None
     replace_manual: bool = False
     rerank: bool = False  # only the footage focus changed: reuse the keywords the AI already gave
+    rebuild: bool = False  # regenerate: a fresh footage timeline, hand-picked and split clips included
 
 
 @router.post("/projects/{project_id}/suggest")

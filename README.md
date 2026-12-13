@@ -515,6 +515,9 @@ mosque, flower, or type your own) and suggestions favour videos in any of them, 
 up. With **Only use this footage**, nothing else is suggested. Each reel keeps its focus (settings `footage`); change
 it in the editor under **Footage → Footage focus**, then **Suggest again with this focus**: every segment is
 re-scored with the AI's keywords it already has (a second or two, no model call), and clips you picked stay.
+**Regenerate with this focus** (after a confirmation) starts the footage over: the AI reads the transcript again and
+a fresh footage timeline is made with the focus, replacing clips you picked, trimmed or split by hand. Text,
+subtitles and the look stay.
 
 **Bucket** (top of the same panel) holds the videos you set aside in Footage Analyzer → Downloads. Select them like
 any list; with **Take them out of the bucket once drafted** on (the default), the ones that became drafts leave the

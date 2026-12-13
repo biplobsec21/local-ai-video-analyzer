@@ -664,7 +664,7 @@ it.
 [docs/seo-audit.md](docs/seo-audit.md) found:
 
 ```bash
-uv run python -m unittest discover -s tests    # 43 tests, under a second, no model and no network
+uv run python -m unittest discover -s tests    # 47 tests, under a second, no model and no network
 ```
 
 ```bash
@@ -678,7 +678,11 @@ uv run python -m bench.seo_check               # the real model on five sample n
   `--runs 3` repeats each narration (the model varies from run to run). The report goes to
   `bench/results/seo-check.md`. Nothing is saved to your library.
 - A month, a prayer, a weekday or a feast (Ramadan, Fajr, Friday, Eid…, in any spelling or script) counts as the
-  video's subject only when the narration says it, however often the AI's plan repeats it.
+  video's subject only when the narration says it, however often the AI's plan repeats it. So does a word that
+  makes a phrase a search for something else: "good days lyrics" is a song, not a reminder about good days.
+- A hashtag is never made from a search with an add-on ("good days video", "dua in english"). When every title
+  option is over 70 characters a shorter one is made from the best (its part before the colon, or its whole words).
+  A sentence of the description that only repeats the ones above it is removed.
 - A chapter name or a thumbnail text the AI types in Arabic, Urdu, Bangla or Hindi is kept only when every word of it
   is in the narration; otherwise the narration's own words are used.
 - Raise `SEO_RULES` in `app/reelgen/store.py` when a fix makes earlier results worth writing again.

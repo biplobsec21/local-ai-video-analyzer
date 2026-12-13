@@ -383,19 +383,22 @@ YEAR = re.compile(r"(19|20)\d\d")
 
 # Words a search may add without changing what it is about (a language, a format).
 FORMAT_WORDS = _words("english arabic bangla bengali urdu hindi indonesian malay turkish french spanish translation "
-                      "meaning lyrics full short shorts status video audio benefits benefit with and the for of in "
+                      "meaning full short shorts status video benefits benefit with and the for of in "
                       "how what why when which best daily").union(_words(" ".join(LANGUAGES.values())))
 
 
 # Words that name one occasion among several: a month, a prayer, a weekday, a feast. Each group is one of them in its
 # spellings and scripts. A video is about one only when the narration says it: the model's plan can't add it, however
-# often it repeats it ("… in Ramadan" on a reel about Muharram, "isha prayer dua" on a dua after Fajr).
+# often it repeats it ("… in Ramadan" on a reel about Muharram, "isha prayer dua" on a dua after Fajr). The same goes
+# for a word that turns a phrase into a search for something else (a song's lyrics, a film's trailer).
 OCCASIONS = [_words(x) for x in (
     "muharram moharram muharam محرم", "rajab رجب", "shaban shaaban شعبان", "ramadan ramadhan ramzan ramazan رمضان",
     "shawwal شوال", "hajj haj حج", "umrah umra عمرة", "eid عيد", "ashura عاشوراء", "arafah arafat عرفة",
     "fajr fajar subh الفجر الصبح", "dhuhr zuhr zohar الظهر", "asr العصر", "maghrib المغرب", "isha esha العشاء",
     "tahajjud التهجد", "witr الوتر", "jumuah jummah jumma juma friday الجمعة", "monday الاثنين", "tuesday الثلاثاء",
     "wednesday الأربعاء", "thursday الخميس", "saturday السبت", "sunday الأحد",
+    # and words that make it a search for another kind of thing: "good days lyrics" is a song, not this reminder
+    "lyrics lyric", "song", "audio", "movie", "trailer", "episode", "karaoke", "remix", "ringtone",
 )]
 OCCASION = {w: group for group in OCCASIONS for w in group}
 
@@ -531,8 +534,8 @@ def settle_keyword(s: dict, r: dict | None, b: dict) -> dict:
             s["primary_keyword"] = best
         s["keyword_source"] = "search"
         return s
-    fits = sorted((q for q in real if q.get("fit", 0) >= 0.67 and not extra(q)),
-                  key=lambda q: (not q.get("youtube"), -q.get("score", 0), len(q["text"])))
+    fits = sorted((q for q in real if q.get("fit", 0) >= 0.67 and not extra(q)),  # the most specific one first:
+                  key=lambda q: (not q.get("youtube"), -len(_content(q["text"])), -q.get("score", 0), len(q["text"])))
     s["keyword_source"] = "model"
     s["keyword_alt"] = fits[0]["text"] if fits else ""
     return s
@@ -750,6 +753,19 @@ def same_title(a: str, b: str) -> bool:
     return _squash(a) == _squash(b) or (bool(wa) and bool(wb) and len(wa & wb) / len(wa | wb) >= 0.8)
 
 
+def shorten_title(t: str) -> str:
+    """A title that reads in full (TITLE_GOOD characters): its part before a colon or dash when that is a title on
+    its own, else its whole words up to the limit, not ending on a word that leaves it hanging."""
+    for sep in (": ", " — ", " – ", " - ", " | "):
+        head = t.split(sep)[0].strip()
+        if 20 <= len(head) <= TITLE_GOOD:
+            return head
+    words = t[:TITLE_GOOD + 1].split(" ")[:-1]
+    while words and words[-1].strip(" .,:;!?-–—،؛").lower() in HASHTAG_SKIP | {"when", "while", "because"}:
+        words.pop()
+    return " ".join(words).strip(" .,:;!?-–—،؛")
+
+
 def rank_titles(titles: list[str], s: dict, r: dict | None, taken: list[str]) -> list[str]:
     """The title options, best first: the one used is the one that meets the rules, not the one written first.
     Main phrase early, a length that shows in full, no hype words, a real search in it, not another reel's title."""
@@ -823,6 +839,9 @@ def write(b: dict, s: dict, r: dict | None, lang_name: str, parts: list[str], cu
     for key in ("titles", "tags", "hashtags"):  # no word in a third script (Hindi letters in an Urdu title)
         if key in out:
             out[key] = [x for x in dict.fromkeys(own_letters(t, lang_name).strip(" -–—:|") for t in out[key]) if x]
+    if out.get("titles") and all(len(t) > TITLE_GOOD for t in out["titles"]):  # every option is cut off on screen
+        short = shorten_title(out["titles"][0])
+        out["titles"] = [short, *out["titles"]] if len(short) >= 20 else out["titles"]
     if out.get("titles"):
         out["titles"] = rank_titles(list(dict.fromkeys(out["titles"])), s, r, taken)
     if out.get("description") and quotes_narration(b, lang_name, instruction if by_creator else ""):
@@ -856,7 +875,9 @@ def connect(out: dict, s: dict) -> dict:
         # a hashtag is a topic page: a phrase of 4 or more words joined together leads to an empty one
         phrases = [kw, *(out.get("tags") or []), *(out.get("titles") or [])]
         too_long = {_squash(x) for x in phrases if len(x.split()) > HASHTAG_WORDS}
-        out["hashtags"] = [h for h in out["hashtags"] if _squash(h) not in too_long]
+        # nor one made of a search with an add-on ("good days video", "dua in english"): that is not a topic
+        add_on = {_squash(x) for x in phrases if _words(x) & ADD_ONS}
+        out["hashtags"] = [h for h in out["hashtags"] if _squash(h) not in too_long | add_on]
         tag = re.sub(r"[\W_]", "", kw)
         if tag and len(kw.split()) <= HASHTAG_WORDS and not any(h.lower() == tag.lower() for h in out["hashtags"]):
             out["hashtags"] = clean_hashtags([tag, *out["hashtags"]])
@@ -867,7 +888,7 @@ def connect(out: dict, s: dict) -> dict:
         # phrase's own words (#dua, #fajr)
         more = [*(out.get("tags") or []), *(s.get("entities") or []), s.get("keyword_alt") or "",
                 *(s.get("secondary_keywords") or [])]
-        more = [x for x in more if x and len(x.split()) <= HASHTAG_WORDS and _squash(x) in text]
+        more = [x for x in more if x and len(x.split()) <= HASHTAG_WORDS and _squash(x) in text and not _words(x) & ADD_ONS]
         for x in [*more, *[w for w in kw.split() if len(w) > 3 and w.lower() not in HASHTAG_SKIP]]:
             if len(clean_hashtags(keep)) >= HASHTAGS[0]:
                 break
@@ -940,15 +961,27 @@ def deslop(text: str, keep_first: bool = True) -> str:
             seen.add(key)
             kept.append(sent)
         out_lines.append(" ".join(kept))
-    # a long line that says again what the lines above it said (the narration pasted a second time) goes
+    # a sentence that says again what was said above it goes: a long one that is mostly those words (the narration
+    # pasted a second time), or a short one with nothing new ("Allah opens doors after hard days. Allah opens doors
+    # after suffering."). The first line and the closing question stay.
     above: set[str] = set()
     for i, line in enumerate(out_lines):
-        words = _words(line)
-        if (i and words and not TIMESTAMP_LINE.match(line) and len(line.split()) >= 15
-                and len(words & above) / len(words) >= 0.65):
-            out_lines[i] = ""
+        if TIMESTAMP_LINE.match(line):
             continue
-        above |= words
+        if i == 0:
+            above |= _words(line)
+            continue
+        kept = []
+        for sent in SENTENCE_END.split(line):
+            words = _words(sent)
+            n = len(sent.split())
+            again = len(words & above) / len(words) if words else 0
+            asks = bool(re.search(r"[?؟]\s*$", sent))
+            if not asks and ((n >= 15 and again >= 0.65) or (n >= 4 and again >= 0.8)):
+                continue
+            kept.append(sent)
+            above |= words
+        out_lines[i] = " ".join(kept)
     # one closing question to answer in the comments (the last one asked), not a string of them
     asks = [(i, q) for i, line in enumerate(out_lines) if i and not TIMESTAMP_LINE.match(line)
             for q in SENTENCE_END.split(line) if re.search(r"[?؟]\s*$", q)]

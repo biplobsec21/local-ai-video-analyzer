@@ -37,7 +37,7 @@ SAMPLES = [
      "segments": [(0, 10, "Say this dua after the Fajr prayer."),
                   (10, 20, "O Allah, I ask You for beneficial knowledge, pure provision and accepted deeds."),
                   (20, 30, "The Prophet taught us to say it once the Fajr prayer is finished. Start your day with it.")]},
-    {"id": "en-hard-days", "language": "en", "never": ["mosque", "storm", "sunrise", "fajr", "ramadan", "friday"],
+    {"id": "en-hard-days", "language": "en", "never": ["mosque", "storm", "sunrise", "fajr", "ramadan", "friday", "lyrics", "song"],
      "segments": [(0, 8, "Good days always come after the hard days."),
                   (8, 16, "When you thought you were broken and there was no way out, Allah opened a door."),
                   (16, 24, "If today is one of those days, do not worry. A day will come when you will not even remember it.")]},

@@ -149,6 +149,25 @@ class PlanTrust(unittest.TestCase):
         with answers({**raw, "primary_keyword": "dua after fajr prayer"}):  # Fajr is said: it stays
             self.assertEqual(seo.strategy(brief(EN), "English")["primary_keyword"], "dua after fajr prayer")
 
+    def test_a_search_for_a_song_is_not_a_tag_for_a_reminder(self):
+        said = "Good days will always come after the difficult days. Allah Almighty suddenly opens doors."
+        known = seo.topic_words(brief(said), plan("good days after hard days"))
+        self.assertFalse(seo.on_topic("good days lyrics", known))   # the song "Good Days", found by the lookup
+        self.assertTrue(seo.on_topic("good days video", known))     # a format word changes nothing
+        raw = {"tags": ["good days after hard days", "good days lyrics", "good days video", "allah opens doors"],
+               "hashtags": ["gooddayslyrics", "gooddaysvideo", "allahopensdoors"]}
+        with answers(raw):
+            out = seo.write(brief(said), plan("good days after hard days"), None, "English", ["tags"], {"title": "Good Days After Hard Days", "description": said})
+        self.assertNotIn("good days lyrics", out["tags"])
+        self.assertNotIn("gooddayslyrics", out["hashtags"])
+        self.assertNotIn("gooddaysvideo", out["hashtags"])  # a search with an add-on is not a topic to browse
+        self.assertIn("allahopensdoors", out["hashtags"])
+
+    def test_the_real_search_offered_is_the_most_specific(self):
+        b = brief("Good days will always come after the difficult days. Allah Almighty suddenly opens doors.")
+        r = found(("good days", True, 1.0), ("allah opens doors", True, 1.0))
+        self.assertEqual(seo.settle_keyword(plan("good days after hard days"), r, b)["keyword_alt"], "allah opens doors")
+
     def test_a_year_counts_only_when_it_is_said(self):
         known = seo.topic_words(brief(EN), plan("dua after fajr", secondary_keywords=["dua after fajr 2025", "fajr dua 2025"]))
         self.assertFalse(seo.on_topic("dua after fajr 2025", known))
@@ -264,6 +283,17 @@ class Titles(unittest.TestCase):
             seo.write(brief(EN), plan("dua after fajr"), None, "English", ["title"], taken=["Dua After Fajr for Knowledge"])
         self.assertIn("- Dua After Fajr for Knowledge", prompts[0])
 
+    def test_when_every_option_is_too_long_a_shorter_one_is_made(self):
+        long = "Good Days After Hard Days: Allah Opens Door When You Think There’s No Way Out"
+        self.assertEqual(seo.shorten_title(long), "Good Days After Hard Days")
+        self.assertEqual(seo.shorten_title("Why You Should Always Trust Allah With Everything You Have Even When You Lose It All Today"),
+                         "Why You Should Always Trust Allah With Everything You Have Even")
+        with answers({"titles": [long]}):
+            out = seo.write(brief(EN), plan("good days after hard days"), None, "English", ["title"])
+        self.assertEqual(out["titles"], ["Good Days After Hard Days", long])
+        with answers({"titles": ["Dua After Fajr for Knowledge", long]}):  # one fits: nothing is made up
+            self.assertEqual(len(seo.write(brief(EN), plan("dua after fajr"), None, "English", ["title"])["titles"]), 2)
+
     def test_headline_case_for_english_only(self):
         self.assertEqual(seo.headline("Good days after hard days: Allah opens doors", True), "Good Days After Hard Days: Allah Opens Doors")
         self.assertEqual(seo.headline("Pourquoi faire confiance à Allah", False), "Pourquoi faire confiance à Allah")
@@ -374,6 +404,19 @@ class Cleanup(unittest.TestCase):
         self.assertNotIn("Mosque", seo.deslop(text))
         self.assertIn("Talk to Him", seo.deslop("First line.\n\nTalk to Him. Thank Him. He wants to hear you."))
         self.assertFalse(seo.keyword_list("اللهم ارزقني، واشفني، وارحمني، واهدني"))  # short clauses of a dua are sentences
+
+    def test_a_short_line_with_nothing_new_goes(self):
+        text = ("Good days will come after hard days. Allah Almighty suddenly opens doors. Tomorrow, you will even forget what happened.\n\n"
+                "Allah Almighty opens doors after hard days.\n\nYou are not broken. Keep going.\n\nYou will forget it tomorrow.\n\n"
+                "What will Allah open for you after your hardest day?")
+        out = seo.deslop(text)
+        self.assertNotIn("Allah Almighty opens doors after hard days.", out)
+        self.assertNotIn("You will forget it tomorrow.", out)
+        self.assertIn("You are not broken. Keep going.", out)  # says something new
+        self.assertTrue(out.endswith("your hardest day?"))      # the question stays, whatever its words
+        tail = ("Good days will always come after difficult days.\n\nAllah Almighty suddenly opens doors. If you are going through that "
+                "today, don’t worry. Allah opens doors after hard days. Allah opens doors after suffering.\n\nWhich day will be your good day?")
+        self.assertEqual(seo.deslop(tail).split("\n\n")[1], "Allah Almighty suddenly opens doors. If you are going through that today, don’t worry.")
 
     def test_the_narration_pasted_a_second_time_goes(self):
         line = "O Allah heal our sick and have mercy on our dead and open our hearts and make our affairs easy on this Friday."

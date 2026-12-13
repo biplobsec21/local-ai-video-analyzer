@@ -108,12 +108,24 @@ So these faults can't come back unnoticed:
 
 | Guard | What it does |
 |---|---|
-| `tests/test_reel_seo.py` | 43 tests, one group per finding above, using the bad answers the model really gave. No model, no network, under a second: `uv run python -m unittest discover -s tests`. |
+| `tests/test_reel_seo.py` | 47 tests, one group per finding above, using the bad answers the model really gave. No model, no network, under a second: `uv run python -m unittest discover -s tests`. |
 | `bench/seo_check.py` | Writes SEO with the real model for five sample narrations (English, Arabic, Urdu) and lists every fault. For use after a prompt change and before a model change. 10 of 10 results were clean over two runs on `qwen3-vl:4b-instruct`. |
 | Rules version | Each result is saved with the version of the rules (`store.SEO_RULES`, now 2). Older results show **SEO ↻** on the reel list and can be written again in one go; hand-edited SEO is left alone. |
 | Occasions | A month, prayer, weekday or feast counts as the subject only when the narration says it, in any script. The tests found that the "two mentions" rule of finding 3 let a twice-repeated wrong month through; this closes it. The main phrase is checked the same way. |
 | Spelling | Chapter names and thumbnail texts typed by the model in Arabic, Urdu, Bangla or Hindi are kept only when every word is in the narration. Otherwise the narration's own words are used, or no chapters are written. |
 | Faults the check itself found | Its Urdu sample showed three more: the first line repeated the whole narration ("۔" was not treated as a sentence end); a title carried a Hindi-script word inside Urdu text; and when the repeated first line was removed nothing replaced it. All three are fixed and tested: the main phrase now leads a quoted description, and words in a third script are removed. |
+
+### Found when the two real reels were rewritten
+
+Rewriting reels 9 and 20 with the new rules showed three more faults, all fixed and tested:
+
+- **Tags for a song.** Reel 20 got "good days lyrics" and `#gooddayslyrics`: real searches, but for a song named
+  "Good Days". "Lyrics" was treated as a harmless add-on. It and similar words (song, trailer, episode…) now count
+  only when the narration says them, and a hashtag is never made from a search with an add-on.
+- **A title of 77 characters** that the one rewrite didn't shorten. A shorter title is now made when every option
+  is too long.
+- **Three sentences saying the same thing** at the end of a description. Repeats are now removed sentence by
+  sentence, not only line by line.
 
 ## What is still weak
 

@@ -14,7 +14,7 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
-from .. import analyzer, config, folders, gpu, media, transcribe
+from .. import analyzer, config, folders, media, transcribe
 from . import effects, matcher, store, subtitles, timeline
 from . import seo as reel_seo
 from . import transcript as tx
@@ -224,6 +224,8 @@ class BulkBody(BaseModel):
     skip_made: bool = True
     settings: dict | None = None  # the look of every draft (cleaned over the default); None: the default
     clear_bucket: bool = False  # take the videos that became drafts out of the bucket
+    seo: bool = False  # write each draft's YouTube SEO once it is transcribed and has footage
+    seo_research: bool = True  # with it, look up YouTube and Google searches
 
 
 @router.post("/bulk")
@@ -283,6 +285,8 @@ def bulk(body: BulkBody):
                 continue
             store.set_audio(pid, dest, round(duration, 3))
             store.add_job(pid, "transcribe")
+            if body.seo:  # waits behind the transcription and footage suggestions
+                store.add_job(pid, "seo", {"language": "auto", "research": body.seo_research})
         except OSError as e:
             store.delete_project(pid)
             skipped.append({"file": src.name, "reason": f"Couldn't read it ({e.strerror or e})"})
@@ -620,21 +624,17 @@ def reveal(body: RevealBody):
 
 # ---------- YouTube SEO, from what is said ----------
 
-def _seo_brief(p: dict) -> dict:
-    ids = [c["video_id"] for c in p.get("timeline") or [] if c.get("video_id")]
-    seen: list[str] = []
-    for v in matcher.cards(list(dict.fromkeys(ids))).values():
-        label = " ".join(str(v.get(k) or "").replace("_", " ") for k in ("category", "subcategory")).strip()
-        if label and label not in seen:
-            seen.append(label)
-    return reel_seo.brief(p, seen)
+BUSY_STAGES = ("waiting", "transcribing", "transcribed", "suggesting")
 
 
 def _seo_out(seo: dict | None, p: dict) -> dict:
     has_text = bool((p.get("transcript") or {}).get("segments"))
-    if not seo:
-        return {"seo": None, "has_text": has_text, "languages": reel_seo.LANGUAGES}
-    return {"seo": {**seo, "checks": reel_seo.checks(seo)}, "has_text": has_text, "languages": reel_seo.LANGUAGES}
+    job = store.latest_job(p["id"], "seo")
+    pending = job if job and job["status"] in ("queued", "running") else None
+    out = {"seo": {**seo, "checks": reel_seo.checks(seo)} if seo else None, "has_text": has_text,
+           "languages": reel_seo.LANGUAGES,
+           "pending": {"status": pending["status"], "note": pending.get("error")} if pending else None}
+    return out
 
 
 @router.get("/projects/{project_id}/seo")
@@ -654,39 +654,52 @@ class SeoBody(BaseModel):
 def seo_write(project_id: int, body: SeoBody):
     """Write the reel's SEO ("all": plan, research, then title, description and tags), or one part again."""
     p = _project_or_404(project_id)
-    b = _seo_brief(p)
-    if not b["text"]:
-        raise HTTPException(400, "This reel has no transcript yet: SEO is written from what is said.")
-    current = store.seo_get(project_id) or {}
-    code, lang_name = reel_seo.out_language(b, body.language)
-    whole = body.part == "all" or not current.get("strategy") or current.get("language") != code
-    started = time.time()
     try:
-        if whole:
-            with gpu.model_lock:
-                plan = reel_seo.strategy(b, lang_name)
-            research = reel_seo.research(plan, b, code if code in reel_seo.LANGUAGES else "en") if body.research else None
-        else:
-            plan, research = current["strategy"], current.get("research")
-        parts = ["title", "description", "tags"] if whole else [body.part]
-        with gpu.model_lock:
-            new = reel_seo.write(b, plan, research, lang_name, parts, current, " ".join(body.instruction.split()))
+        saved = reel_seo.run(p, body.part, body.instruction, body.language, body.research)
+    except reel_seo.NoTranscript as e:
+        raise HTTPException(400, str(e)) from e
     except analyzer.EngineUnavailable as e:
         raise HTTPException(503, str(e)) from e
     except analyzer.AnalysisError as e:
         raise HTTPException(502, f"The AI could not write it: {e}") from e
-    seo = {k: current.get(k) for k in ("title", "description", "tags", "hashtags", "titles")}
-    if new.get("titles"):
-        seo["titles"] = (new["titles"] + [t for t in current.get("titles") or [] if t not in new["titles"]])[:12]
-        seo["title"] = new["titles"][0]
-    for k in ("description", "tags", "hashtags"):
-        if new.get(k):
-            seo[k] = new[k]
-    seo.update(strategy=plan, research=research, language=code, model=config.TEXT_MODEL,
-               edited=False if whole else current.get("edited", False))
-    saved = store.seo_save(project_id, seo)
-    log.info("SEO for reel %s (%s) written in %.1fs", project_id, ",".join(parts), time.time() - started)
     return _seo_out(saved, p)
+
+
+class SeoBulkBody(BaseModel):
+    project_ids: list[int] = Field(..., min_length=1, max_length=1000)
+    overwrite: bool = False  # also replace SEO already written (hand edits included)
+    language: str = Field("auto", max_length=8)
+    research: bool = True
+
+
+@router.post("/seo/bulk")
+def seo_bulk(body: SeoBulkBody):
+    """Write the YouTube SEO of many reels in the background, one after another (reels still being transcribed
+    wait for it). Reels without speech are left out; so are reels that have SEO, unless overwrite."""
+    queued = had = no_text = 0
+    params = {"language": body.language, "research": body.research, "overwrite": body.overwrite}
+    for pid in dict.fromkeys(body.project_ids):
+        p = store.get_project(pid)
+        if not p:
+            continue
+        has_text = bool((p.get("transcript") or {}).get("segments"))
+        if not has_text and p["stage"] not in BUSY_STAGES:
+            no_text += 1
+            continue
+        current = store.seo_get(pid)
+        if current and current.get("title") and not body.overwrite:
+            had += 1
+            continue
+        store.add_job(pid, "seo", params)
+        queued += 1
+    worker.wake()
+    return {"queued": queued, "had_seo": had, "no_text": no_text}
+
+
+@router.post("/seo/stop")
+def seo_stop():
+    """Stop writing SEO in the background: the waiting reels are left; the one being written finishes."""
+    return {"canceled": store.cancel_queued_kind("seo")}
 
 
 class SeoEdit(BaseModel):

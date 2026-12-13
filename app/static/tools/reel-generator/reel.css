@@ -829,3 +829,18 @@ textarea.seo-input { resize: vertical; min-height: 150px; }
   .seo-side, .seo-main { overflow: visible; }
   .seo-side { border-right: 0; border-bottom: 1px solid var(--line); }
 }
+
+/* ---------- YouTube SEO for many reels (list) ---------- */
+.list-head { align-items: center; flex-wrap: wrap; }
+.list-head .grow { flex: 1; }
+.seo-progress { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); min-width: 0; }
+.seo-progress > span:not(.spin) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 42ch; }
+.seo-progress .spin { width: 12px; height: 12px; flex: none; }
+.seo-done { color: var(--accent); font-weight: 600; }
+.seob .check { align-items: flex-start; gap: 8px; margin: 10px 0; font-size: 13px; color: var(--ink); cursor: pointer; }
+.seob .check input { margin-top: 3px; }
+.seob .check small { display: block; font-weight: 400; font-size: 12px; }
+.seob-counts { margin: 10px 0 6px; padding-left: 18px; font-size: 13.5px; display: grid; gap: 3px; }
+.bk-check small { display: block; font-weight: 400; font-size: 11.5px; }
+.seo-pending { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 12px; background: color-mix(in srgb, var(--accent) 10%, transparent); font-size: 13px; }
+.seo-pending .spin { width: 13px; height: 13px; }

@@ -269,7 +269,8 @@ LIST_COLUMNS = ("id, name, source_name, duration, language, language_name, stage
                 "created_at, updated_at, speech_status AS speech, batch_id, source_path, "
                 "(SELECT COUNT(*) FROM segments s WHERE s.project_id = projects.id) AS segments, "
                 "(SELECT COUNT(*) FROM clips c WHERE c.project_id = projects.id) AS clips, "
-                "(SELECT video_id FROM clips c WHERE c.project_id = projects.id ORDER BY position LIMIT 1) AS cover")
+                "(SELECT video_id FROM clips c WHERE c.project_id = projects.id ORDER BY position LIMIT 1) AS cover, "
+                "EXISTS(SELECT 1 FROM reel_seo s WHERE s.project_id = projects.id AND s.title <> '') AS has_seo")
 
 
 def list_projects() -> list[dict]:
@@ -435,12 +436,12 @@ def add_job(project_id: int, kind: str, params: dict | None = None) -> int:
 
 def claim_next_job() -> dict | None:
     """The oldest waiting job that may run now: footage suggestions (quick) first, then transcriptions,
-    then exports."""
+    then exports, then YouTube SEO."""
     now = time.time()
     with connect() as c:
         row = c.execute(
             "SELECT * FROM jobs WHERE status='queued' AND (retry_at IS NULL OR retry_at <= ?) "
-            "ORDER BY kind='export', kind='transcribe', id LIMIT 1", (now,)).fetchone()
+            "ORDER BY kind='seo', kind='export', kind='transcribe', id LIMIT 1", (now,)).fetchone()
         if row is None:
             return None
         c.execute("UPDATE jobs SET status='running', started_at=?, error=NULL WHERE id=?", (now, row["id"]))
@@ -491,6 +492,13 @@ def has_job(project_id: int, kind: str) -> bool:
     with connect() as c:
         return c.execute("SELECT 1 FROM jobs WHERE project_id=? AND kind=? AND status IN ('queued','running')",
                          (project_id, kind)).fetchone() is not None
+
+
+def cancel_queued_kind(kind: str) -> int:
+    """Cancel every waiting job of a kind (the one running finishes). -> how many."""
+    with connect() as c:
+        return c.execute("UPDATE jobs SET status='canceled', finished_at=? WHERE kind=? AND status='queued'",
+                         (time.time(), kind)).rowcount
 
 
 def cancel_queued(job_id: int) -> bool:

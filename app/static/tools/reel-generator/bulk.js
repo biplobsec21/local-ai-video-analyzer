@@ -65,6 +65,7 @@ const st = {
   name: '',
   nameTouched: false,
   skipMade: true,
+  seo: localStorage.getItem('rgBulkSeo') === '1', // write each draft's YouTube SEO once it is ready (remembered)
   busy: false,
   onDone: null,
   defaults: null, // the settings new reels get (from /catalog)
@@ -359,9 +360,11 @@ function renderTray() {
         <span>Skip videos that are already reels</span></label>
       ${items.some((x) => x.source.kind === 'bucket' || (st.bucket || []).some((b) => b.path === x.path)) ? `<label class="bk-check"><input type="checkbox" id="bk-clear-bucket" ${st.clearBucket ? 'checked' : ''}>
         <span>Take them out of the bucket once drafted</span></label>` : ''}
+      <label class="bk-check"><input type="checkbox" id="bk-seo" ${st.seo ? 'checked' : ''}>
+        <span>Write the YouTube SEO of each one too <small class="muted">title, description and tags, once it's transcribed (about 15 s each)</small></span></label>
     </div>
     <div class="bk-go">
-      <p class="muted small">${n ? `About ${Math.max(1, Math.round((secs * 0.6 + n * 20) / 60))} min on this Mac. You can keep working; drafts appear in your list as they're ready.` : 'Nothing selected yet.'}</p>
+      <p class="muted small">${n ? `About ${Math.max(1, Math.round((secs * 0.6 + n * (st.seo ? 35 : 20)) / 60))} min on this Mac. You can keep working; drafts appear in your list as they're ready.` : 'Nothing selected yet.'}</p>
       <button type="button" class="btn primary big" data-bk="go" ${n && !st.busy ? '' : 'disabled'}>
         ${st.busy ? '<span class="spin"></span> Adding…' : `${I.spark} Generate ${n || ''} draft${n === 1 ? '' : 's'}`}</button>
     </div>`;
@@ -463,6 +466,8 @@ async function generate() {
       skip_made: st.skipMade,
       settings: { ...(st.defaults ? lookSettings() : {}), footage: st.footage },
       clear_bucket: st.clearBucket,
+      seo: st.seo,
+      seo_research: localStorage.getItem('rgSeoResearch') !== '0',
       items: items.map((x) => ({ path: x.path, title: x.title, download_file_id: x.download_file_id || null })),
     });
     const made = r.created.length;
@@ -574,6 +579,7 @@ dlg.addEventListener('change', (e) => {
   if (onFocus(e)) return;
   if (e.target.id === 'bk-skip') st.skipMade = e.target.checked;
   if (e.target.id === 'bk-clear-bucket') st.clearBucket = e.target.checked;
+  if (e.target.id === 'bk-seo') { st.seo = e.target.checked; localStorage.setItem('rgBulkSeo', st.seo ? '1' : '0'); renderTray(); }
   if (e.target.dataset.tune === 'dim') { saveLook(); renderTray(); } // the preset card notes "Changed below"
 });
 dlg.addEventListener('keydown', (e) => {

@@ -1,6 +1,7 @@
 """Reel Generator's background queue: one job at a time, in its own thread.
 
-transcribe -> (automatically) suggest -> project ready to edit; export jobs wait behind those.
+transcribe -> (automatically) suggest -> project ready to edit; export jobs wait behind those, and "seo" jobs
+(YouTube SEO for many reels at once) come last and never change a reel's stage.
 Work that runs a model (whisper, Ollama) holds gpu.model_lock, so it takes turns with the analyzer queue.
 Jobs cut off by quitting the app run again on the next start (store.init).
 """
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from .. import analyzer, gpu, transcribe
 from . import effects, matcher, render, store, timeline
+from . import seo as reel_seo
 from . import transcript as tx
 
 log = logging.getLogger("reelgen.worker")
@@ -67,7 +69,7 @@ class ReelWorker:
                 log.exception("reel job %s failed", job["id"])
                 try:
                     store.finish_job(job["id"], "failed", f"Unexpected error: {e}")
-                    if job["kind"] != "export":
+                    if job["kind"] not in ("export", "seo"):
                         self._set_stage(job["project_id"], "failed", f"Unexpected error: {e}")
                 except Exception:
                     log.exception("could not record the failure of reel job %s", job["id"])
@@ -205,6 +207,42 @@ class ReelWorker:
         store.update_project(project["id"], {"keywords": keywords, "timeline": clips, "stage": "ready", "note": note})
         store.finish_job(job["id"], "done")
         log.info("footage suggested for reel %s (%d segments)", project["id"], len(found))
+
+    # ---------- seo ----------
+
+    def _seo(self, job: dict) -> None:
+        """Write a reel's YouTube SEO once its transcript and footage are ready (as the SEO panel's "Write SEO")."""
+        project = store.get_project(job["project_id"])
+        if not project:
+            store.finish_job(job["id"], "canceled")
+            return
+        params = job.get("params") or {}
+        if store.has_job(project["id"], "transcribe") or store.has_job(project["id"], "suggest"):
+            store.retry_job_later(job["id"], 15, "Writes the SEO once the transcript and footage are ready")
+            return
+        if (project.get("transcript") or {}).get("status") == "no_speech":
+            store.finish_job(job["id"], "failed", "No speech in this reel: SEO is written from what is said")
+            return
+        current = store.seo_get(project["id"])
+        if current and current.get("title") and not params.get("overwrite"):
+            store.finish_job(job["id"], "done")  # written meanwhile, in the SEO panel
+            return
+        store.update_job(job["id"], step="Writing SEO")
+        try:
+            reel_seo.run(project, "all", "", params.get("language") or "auto", params.get("research", True))
+        except reel_seo.NoTranscript as e:
+            store.finish_job(job["id"], "failed", str(e))
+            return
+        except analyzer.EngineUnavailable as e:
+            wait = RETRY_SECONDS[min(self._ai_failures, len(RETRY_SECONDS) - 1)]
+            self._ai_failures += 1
+            store.retry_job_later(job["id"], wait, f"Waiting for the AI model: {e}")
+            return
+        except analyzer.AnalysisError as e:
+            store.finish_job(job["id"], "failed", f"The AI could not write it: {e}")
+            return
+        self._ai_failures = 0
+        store.finish_job(job["id"], "done")
 
     # ---------- export ----------
 

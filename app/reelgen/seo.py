@@ -22,9 +22,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
-from .. import config
+from .. import config, gpu
 from ..analyzer import AnalysisError
 from ..seo import _chat
+from . import matcher, store
 
 log = logging.getLogger("reelgen.seo")
 
@@ -406,3 +407,53 @@ def checks(seo: dict) -> list[dict]:
         out.append({"id": "searches", "ok": bool(used), "label": "Uses a real search people type",
                     "tip": "At least one phrase from the YouTube or Google suggestions in the title or tags."})
     return out
+
+
+# ---------- one reel, start to finish (the SEO panel and the background "seo" job) ----------
+
+class NoTranscript(ValueError):
+    pass
+
+
+def footage_labels(p: dict) -> list[str]:
+    """What the reel shows: the category and subcategory of its clips' videos, in order, once each."""
+    ids = [c["video_id"] for c in p.get("timeline") or [] if c.get("video_id")]
+    seen: list[str] = []
+    for v in matcher.cards(list(dict.fromkeys(ids))).values():
+        label = " ".join(str(v.get(k) or "").replace("_", " ") for k in ("category", "subcategory")).strip()
+        if label and label not in seen:
+            seen.append(label)
+    return seen
+
+
+def run(p: dict, part: str = "all", instruction: str = "", language: str = "auto", research_on: bool = True) -> dict:
+    """Write the reel's SEO ("all": plan, research, then title, description and tags), or one part again, and save
+    it. Raises NoTranscript, analyzer.EngineUnavailable (Ollama isn't running) or AnalysisError."""
+    b = brief(p, footage_labels(p))
+    if not b["text"]:
+        raise NoTranscript("This reel has no transcript yet: SEO is written from what is said.")
+    current = store.seo_get(p["id"]) or {}
+    code, lang_name = out_language(b, language)
+    whole = part == "all" or not current.get("strategy") or current.get("language") != code
+    started = time.time()
+    if whole:
+        with gpu.model_lock:
+            plan = strategy(b, lang_name)
+        found = research(plan, b, code if code in LANGUAGES else "en") if research_on else None
+    else:
+        plan, found = current["strategy"], current.get("research")
+    parts = ["title", "description", "tags"] if whole else [part]
+    with gpu.model_lock:
+        new = write(b, plan, found, lang_name, parts, current, " ".join(instruction.split()))
+    seo = {k: current.get(k) for k in ("title", "description", "tags", "hashtags", "titles")}
+    if new.get("titles"):
+        seo["titles"] = (new["titles"] + [t for t in current.get("titles") or [] if t not in new["titles"]])[:12]
+        seo["title"] = new["titles"][0]
+    for k in ("description", "tags", "hashtags"):
+        if new.get(k):
+            seo[k] = new[k]
+    seo.update(strategy=plan, research=found, language=code, model=config.TEXT_MODEL,
+               edited=False if whole else current.get("edited", False))
+    saved = store.seo_save(p["id"], seo)
+    log.info("SEO for reel %s (%s) written in %.1fs", p["id"], ",".join(parts), time.time() - started)
+    return saved

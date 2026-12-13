@@ -595,6 +595,15 @@ stay under **Other options**. Everything can be edited by hand and saves by itse
 on the clipboard with the hashtags at the end of the description. **Write in** chooses the language (the narration's
 by default). **Write everything again** plans and researches again and replaces your edits.
 
+**SEO for many reels at once.** On the reel list, **Write SEO for all reels…** (or **…for this batch** when a batch
+is selected) writes the SEO of every reel, one after another in the background, about 15 seconds each. Reels that
+already have SEO are left as they are unless you tick **Also write it again**; reels without speech are left out.
+Reels still being transcribed wait for their transcript and footage. The list shows which reel is being written
+and how many are left; **Stop** leaves the rest. Reels with SEO show **SEO ✓**. When drafting in bulk (from the
+bucket, Downloads or a folder), tick **Write the YouTube SEO of each one too** to have it written as soon as each draft
+is ready. Opening the SEO panel of a reel that is waiting shows *Being written in the background* and fills in when
+it's done. Each reel is written in its narration's language; to change one, use its SEO panel.
+
 The SEO is kept with the reel in the `reel_seo` table of `reels.db` (version 5; `reels.db.bak-v4` is the copy made
 before it) and is deleted with the reel.
 

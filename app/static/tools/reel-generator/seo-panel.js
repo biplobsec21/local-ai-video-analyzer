@@ -23,23 +23,56 @@ const I = {
 const st = {
   id: null, name: '', exportPath: null, seo: null, hasText: false, languages: {}, language: 'auto',
   busy: null, step: 0, stepTimer: 0, saveTimer: 0, research: localStorage.getItem(RESEARCH_KEY) !== '0',
+  pending: null, pollTimer: 0, // being written in the background ("Write SEO for all reels" on the list)
 };
 
 export async function openSeo({ id, name, exportPath }) {
-  Object.assign(st, { id, name, exportPath, seo: null, busy: 'load' });
+  Object.assign(st, { id, name, exportPath, seo: null, busy: 'load', pending: null });
   render();
   dlg.showModal();
   document.documentElement.classList.add('drawer-open');
   try {
     const r = await api(`/projects/${id}/seo`);
     if (st.id !== id) return;
-    Object.assign(st, { seo: r.seo, hasText: r.has_text, languages: r.languages, busy: null });
+    Object.assign(st, { seo: r.seo, hasText: r.has_text, languages: r.languages, busy: null, pending: r.pending });
     if (r.seo?.language) st.language = r.seo.language;
   } catch (e) {
     st.busy = null;
     toast(e.message, { bad: true });
   }
   render();
+  watchPending();
+}
+
+/* While the SEO is being written in the background, look every 3 s and show it when it's there. */
+function watchPending() {
+  clearTimeout(st.pollTimer);
+  if (!st.pending || !dlg.open) return;
+  st.pollTimer = setTimeout(async () => {
+    const id = st.id;
+    try {
+      const r = await api(`/projects/${id}/seo`);
+      if (st.id !== id || !dlg.open) return;
+      st.pending = r.pending;
+      st.hasText = r.has_text;
+      if (!r.pending) {
+        const fresh = r.seo && r.seo.updated_at !== st.seo?.updated_at; // not when the queue was stopped
+        if (fresh && !st.busy && !st.saveTimer) {
+          st.seo = r.seo;
+          if (r.seo.language) st.language = r.seo.language;
+        }
+        if (fresh) toast('SEO written in the background');
+      }
+      rerenderKeepScroll();
+    } catch { /* try again next time */ }
+    watchPending();
+  }, 3000);
+}
+
+function pendingHtml() {
+  const p = st.pending;
+  return `<div class="seo-busy"><span class="spin big"></span><p>Being written in the background…</p>
+    <small class="muted">${esc(p.note || (p.status === 'running' ? 'Writing it now' : 'In line with the other reels'))}. It shows here when it's done.</small></div>`;
 }
 
 /* ---------- writing ---------- */
@@ -123,6 +156,7 @@ function render() {
 }
 
 function bodyHtml() {
+  if (st.pending && !st.seo && !st.busy) return pendingHtml();
   if (!st.hasText) {
     return `<div class="seo-empty">${I.alert}<h3>No transcript yet</h3>
       <p class="muted">SEO is written from what is said in the reel. Wait until the narration is transcribed, or check that it has speech.</p></div>`;
@@ -221,7 +255,7 @@ function resultHtml(s) {
   const export_ = st.exportPath
     ? `<a class="btn" href="/platforms?file=${encodeURIComponent(st.exportPath)}" target="_blank" rel="noopener">${I.up}Upload to YouTube</a>`
     : '<span class="muted small">Export the reel to upload it with this SEO.</span>';
-  return `
+  return `${st.pending ? `<p class="seo-pending"><span class="spin"></span>Being written again in the background: this will be replaced when it's done.</p>` : ''}
     <div class="seo-score" id="seo-checks">${checksHtml(s.checks)}</div>
 
     <div class="seo-card seo-part">
@@ -378,5 +412,6 @@ dlg.addEventListener('keydown', (e) => {
 
 dlg.addEventListener('close', () => {
   clearInterval(st.stepTimer);
+  clearTimeout(st.pollTimer);
   document.documentElement.classList.remove('drawer-open');
 });

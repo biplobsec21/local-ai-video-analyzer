@@ -60,6 +60,12 @@
       <div class="list-head">
         <h2 id="list-title">Reels</h2>
         <span id="count" class="muted"></span>
+        <span class="grow"></span>
+        <span id="seo-progress" class="seo-progress" aria-live="polite"></span>
+        <button id="seo-bulk" class="btn small" type="button" hidden title="Write the YouTube title, description and tags of many reels, one after another">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5M8.5 11h5M11 8.5v5"/></svg>
+          <span id="seo-bulk-label">Write SEO…</span>
+        </button>
       </div>
       <div id="batches" class="batches" aria-label="Bulk batches"></div>
       <div id="projects" class="projects"></div>
@@ -183,6 +189,24 @@
       <div class="actions">
         <button class="btn" value="cancel" type="button" id="exp-cancel">Cancel</button>
         <button class="btn primary" value="ok" id="exp-go">Export</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- YouTube SEO for many reels -->
+  <dialog id="seob" class="ask seob" aria-labelledby="seob-title">
+    <form method="dialog" id="seob-form">
+      <h2 id="seob-title">Write YouTube SEO</h2>
+      <p id="seob-text" class="muted"></p>
+      <ul id="seob-counts" class="seob-counts"></ul>
+      <label class="check"><input type="checkbox" id="seob-overwrite"> <span>Also write it again for reels that have SEO
+        <small class="muted">Replaces their title, description and tags, including your edits.</small></span></label>
+      <label class="check"><input type="checkbox" id="seob-research"> <span>Look up what people search on YouTube and Google
+        <small class="muted">Only short search phrases are sent, never the transcript.</small></span></label>
+      <p id="seob-time" class="muted small"></p>
+      <div class="actions">
+        <button class="btn" type="button" id="seob-cancel">Cancel</button>
+        <button class="btn primary" id="seob-go">Write SEO</button>
       </div>
     </form>
   </dialog>

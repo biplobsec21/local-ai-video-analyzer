@@ -100,6 +100,7 @@ async function refresh() {
     if (state.batch && !state.batches.some((x) => x.id === state.batch)) state.batch = null;
     renderBatches();
     render();
+    renderSeoBar();
   } catch (e) {
     $('#projects').innerHTML = `<p class="muted">Could not load the reels: ${esc(e.message)}</p>`;
   }
@@ -118,6 +119,10 @@ function jobLine(p) {
       <span class="muted small">${esc(job.step || 'Exporting')} · ${pct}%${eta}</span>
       <button class="btn small ghost" data-act="cancel" data-job="${job.id}">Cancel</button></div>`;
   }
+  if (job.kind === 'seo') {
+    if (job.status === 'running') return '<div class="job"><div class="bar unknown"><span></span></div><span class="muted small">Writing YouTube SEO…</span></div>';
+    return `<div class="job"><span class="muted small">${esc(job.error || 'In line to write YouTube SEO')}</span></div>`;
+  }
   if (job.status === 'queued' && job.error) return `<div class="job"><span class="muted small">${esc(job.error)}</span></div>`;
   return job.status === 'running' ? '<div class="job"><div class="bar unknown"><span></span></div></div>' : '';
 }
@@ -132,6 +137,8 @@ function card(p) {
   const exportJob = p.jobs?.export;
   let note = p.note ? esc(p.note) : '';
   if (!note && exportJob?.status === 'failed') note = `Export failed: ${esc(exportJob.error || '')}`;
+  if (!note && p.jobs?.seo?.status === 'failed' && !p.has_seo) note = `SEO not written: ${esc(p.jobs.seo.error || '')}`;
+  if (p.has_seo) meta.push('<span class="seo-done" title="YouTube SEO written: open the reel and press SEO">SEO ✓</span>');
   if (!note && p.speech === 'no_speech' && !p.clips) note = 'No speech found';
   const busy = ['waiting', 'transcribing', 'transcribed', 'suggesting'].includes(p.stage);
   const canOpen = !busy || p.segments;
@@ -187,6 +194,7 @@ $('#batches').addEventListener('click', (e) => {
   state.cards = null;
   renderBatches();
   render();
+  renderSeoBar();
 });
 
 const bulkDone = (batchId) => { state.batch = batchId; state.cards = null; refresh(); };
@@ -196,6 +204,79 @@ if (location.hash === '#bucket') {
   history.replaceState(null, '', location.pathname);
   openBulk({ onDone: bulkDone, view: 'bucket' });
 }
+
+/* ---------- YouTube SEO for many reels ---------- */
+const SEO_RESEARCH = 'rgSeoResearch'; // shared with the SEO panel
+const shownReels = () => (state.batch ? state.projects.filter((p) => p.batch_id === state.batch) : state.projects);
+const noSpeech = (p) => p.speech === 'no_speech' || (p.stage === 'failed' && !p.segments);
+const pendingSeo = () => state.active.filter((j) => j.kind === 'seo');
+
+function renderSeoBar() {
+  const shown = shownReels();
+  const btn = $('#seo-bulk');
+  btn.hidden = !shown.length;
+  $('#seo-bulk-label').textContent = state.batch ? `Write SEO for this batch…` : 'Write SEO for all reels…';
+  const jobs = pendingSeo();
+  const running = jobs.find((j) => j.status === 'running');
+  $('#seo-progress').innerHTML = jobs.length
+    ? `<span class="spin" aria-hidden="true"></span><span>${running ? `Writing SEO for “${esc(running.project_name)}”` : 'Waiting to write SEO'} · ${jobs.length} left</span>
+       <button type="button" class="btn small ghost" id="seo-stop">Stop</button>`
+    : '';
+}
+
+function openSeoBulk() {
+  const busy = new Set(pendingSeo().map((j) => j.project_id));
+  const all = shownReels();
+  const reels = all.filter((p) => !busy.has(p.id)); // the ones already in line stay there
+  const had = reels.filter((p) => p.has_seo).length;
+  const silent = reels.filter((p) => !p.has_seo && noSpeech(p)).length;
+  const dlg = $('#seob');
+  const overwrite = $('#seob-overwrite');
+  const research = $('#seob-research');
+  overwrite.checked = false;
+  research.checked = localStorage.getItem(SEO_RESEARCH) !== '0';
+  $('#seob-title').textContent = state.batch ? 'Write YouTube SEO for this batch' : 'Write YouTube SEO for all reels';
+  $('#seob-text').textContent = 'Each reel gets a title, description, tags and hashtags written from what is said in it, '
+    + 'in the narration\'s language. They are written one after another in the background: you can keep working.';
+  const update = () => {
+    const todo = reels.filter((p) => !noSpeech(p) && (overwrite.checked || !p.has_seo)).length;
+    $('#seob-counts').innerHTML = [
+      `<li><b>${todo}</b> reel${todo === 1 ? '' : 's'} to write</li>`,
+      had && !overwrite.checked ? `<li>${had} already ha${had === 1 ? 's' : 've'} SEO: left as ${had === 1 ? 'it is' : 'they are'}</li>` : '',
+      silent ? `<li>${silent} without speech: left out</li>` : '',
+      busy.size && all.some((p) => busy.has(p.id)) ? `<li>${all.filter((p) => busy.has(p.id)).length} already being written</li>` : '',
+    ].join('');
+    $('#seob-time').textContent = todo ? `About ${Math.max(1, Math.round((todo * 15) / 60))} min with the AI on this Mac.` : '';
+    $('#seob-go').disabled = !todo;
+    $('#seob-go').textContent = todo ? `Write SEO for ${todo} reel${todo === 1 ? '' : 's'}` : 'Nothing to write';
+  };
+  overwrite.onchange = update;
+  update();
+  const finish = () => { dlg.close(); $('#seob-form').onsubmit = null; };
+  $('#seob-cancel').onclick = finish;
+  $('#seob-form').onsubmit = async (e) => {
+    e.preventDefault();
+    localStorage.setItem(SEO_RESEARCH, research.checked ? '1' : '0');
+    const ids = reels.filter((p) => !noSpeech(p)).map((p) => p.id);
+    finish();
+    try {
+      const r = await send('/seo/bulk', 'POST', { project_ids: ids, overwrite: overwrite.checked, research: research.checked });
+      toast(r.queued ? `Writing SEO for ${r.queued} reel${r.queued === 1 ? '' : 's'} in the background` : 'Every reel already has SEO');
+    } catch (err) { toast(err.message, { bad: true }); }
+    refresh();
+  };
+  dlg.showModal();
+}
+
+$('#seo-bulk').addEventListener('click', openSeoBulk);
+$('#seo-progress').addEventListener('click', async (e) => {
+  if (!e.target.closest('#seo-stop')) return;
+  try {
+    const r = await send('/seo/stop', 'POST');
+    toast(r.canceled ? `Stopped: ${r.canceled} reel${r.canceled === 1 ? '' : 's'} left without SEO` : 'Stopped');
+  } catch (err) { toast(err.message, { bad: true }); }
+  refresh();
+});
 
 function render() {
   const list = $('#projects');

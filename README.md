@@ -608,7 +608,11 @@ own, so uploads go straight from this Mac to your channel. The Platforms page wa
   "Footage Analyzer platforms"). They are never written to a database, a log or the page, and Google's one-time
   sign-in code is left out of the server log.
 - Uploads are resumable: a lost connection or quitting the app carries on from what YouTube already has.
-- **Disconnect** tells Google to end the app's access and removes the sign-in from the Keychain; the upload list stays.
+- You can connect **several channels**: press **Add channel** and choose another Google account or brand channel in
+  Google's list. Each channel has its own sign-in, uploads and recent videos; click a channel in the list to switch.
+  The channel whose address you entered is marked as the main one.
+- **Disconnect** tells Google to end the app's access to that channel and removes its sign-in from the Keychain; the
+  upload list and your other channels stay.
 
 The Reel Generator's reel list has an **Upload** button that opens Platforms with the exported file chosen
 (`/platforms?file=<path>`).

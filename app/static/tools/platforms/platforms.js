@@ -10,7 +10,9 @@ const API = '/api/platforms';
 const state = {
   data: null,
   tab: 'youtube',
-  account: null,
+  accounts: [], // every connected YouTube channel
+  account: null, // the one shown
+  selected: Number(localStorage.getItem('pfYtAccount')) || null,
   videos: null, // null = loading, [] = none
   videosError: '',
   uploads: [],
@@ -129,11 +131,13 @@ function renderTabs() {
   const list = state.data?.platforms || [];
   $('#platforms').innerHTML = list.map((p) => {
     const yt = p.id === 'youtube';
-    const acc = yt ? state.account : null;
+    const accs = yt ? state.accounts : [];
+    const expired = accs.some((a) => a.status !== 'connected');
     const sub = p.soon ? 'Coming soon'
-      : acc ? (acc.status === 'connected' ? esc(acc.handle || acc.title) : 'Sign in again')
-        : p.client ? 'Ready to connect' : 'Not set up';
-    const dot = acc?.status === 'connected' ? 'ok' : acc ? 'warn' : '';
+      : accs.length > 1 ? `${accs.length} channels`
+        : accs.length ? (expired ? 'Sign in again' : esc(accs[0].handle || accs[0].title))
+          : p.client ? 'Ready to connect' : 'Not set up';
+    const dot = !accs.length ? '' : expired ? 'warn' : 'ok';
     return `<button class="pf-tab ${p.id === state.tab ? 'on' : ''}" data-site="${p.id}" ${p.soon ? 'disabled aria-disabled="true"' : ''}
         aria-pressed="${p.id === state.tab}">
       <span class="mark">${glyph(p.id)}</span>
@@ -149,11 +153,13 @@ function renderPanel() {
   const view = !yt.client ? 'setup' : !state.account ? 'connect' : 'connected';
   if (view === 'connected') {
     if (state.drawn !== `connected:${state.account.id}`) {
+      if ($('#yt-form')) readForm(); // keep what was typed when switching channels
       $('#panel').innerHTML = connectedView();
       state.drawn = `connected:${state.account.id}`;
       renderForm();
       renderVideos();
     }
+    renderAccounts();
     renderChannel();
     renderUploads();
   } else {
@@ -201,7 +207,7 @@ function setupView(yt) {
 }
 
 function expectedField(yt) {
-  return `<label class="field expected"><span>Your channel <span class="opt">so the app can check it connected the right one</span></span>
+  return `<label class="field expected"><span>Main channel <span class="opt">marked ✓ in your list; you can connect more channels too</span></span>
     <input id="yt-expected" type="url" inputmode="url" spellcheck="false" autocomplete="off"
       placeholder="https://www.youtube.com/@yourchannel" value="${esc(yt.expected ? `https://www.youtube.com/${yt.expected.startsWith('UC') ? `channel/${yt.expected}` : yt.expected}` : '')}">
   </label>`;
@@ -232,7 +238,8 @@ function connectView(yt) {
 }
 
 function connectedView() {
-  return `<div id="yt-banner"></div>
+  return `<div id="yt-accounts" class="accts" aria-label="Your YouTube channels"></div>
+    <div id="yt-banner"></div>
     <div id="yt-channel" class="card channel"></div>
     <div class="yt-grid">
       <form id="yt-form" class="card upload" novalidate></form>
@@ -248,14 +255,52 @@ function connectedView() {
     </div>`;
 }
 
+const avatar = (a, cls = 'avatar') => (a.thumbnail
+  ? `<img class="${cls}" src="${esc(a.thumbnail)}" alt="" referrerpolicy="no-referrer">`
+  : `<span class="${cls} mark" data-site="youtube">${glyph('youtube')}</span>`);
+
+/* The channel list: one chip per connected channel, and "Add channel" (or the wait for the browser sign-in). */
+function renderAccounts() {
+  const el = $('#yt-accounts');
+  if (!el) return;
+  const w = state.waiting;
+  el.innerHTML = state.accounts.map((a) => {
+    const on = a.id === state.account.id;
+    return `<button class="acct ${on ? 'on' : ''}" type="button" data-account="${a.id}" aria-pressed="${on}"
+        title="${esc(a.handle || a.title || '')}">
+      ${avatar(a, 'acct-pic')}
+      <span class="acct-text"><b>${esc(a.title || a.handle || 'Channel')}${a.matches ? ` <i class="main" title="Main channel">${icon('check')}</i>` : ''}</b>
+        <small>${a.status === 'connected' ? esc(a.handle || '') : '<i class="dot warn"></i>Sign in again'}</small></span>
+    </button>`;
+  }).join('') + (w
+    ? `<div class="acct waiting-chip"><span class="spin" aria-hidden="true"></span>
+        <span class="acct-text"><b>Finish in your browser…</b>
+        <small><a href="${esc(w.url)}" data-ext-raw>Open sign-in again</a> · <button id="yt-stop" class="link" type="button">Cancel</button></small></span></div>`
+    : `<button id="yt-connect" class="acct add" type="button" title="Connect another YouTube channel">
+        <span class="acct-plus" aria-hidden="true">+</span><span class="acct-text"><b>Add channel</b><small>Another account or brand channel</small></span></button>`);
+}
+
+function selectAccount(id) {
+  const a = state.accounts.find((x) => x.id === id);
+  if (!a || a.id === state.account?.id) return;
+  state.account = a;
+  state.selected = a.id;
+  localStorage.setItem('pfYtAccount', String(a.id));
+  state.videos = null;
+  state.uploads = [];
+  renderTabs();
+  renderPanel();
+  loadVideos();
+  loadUploads();
+}
+
 function renderChannel() {
   const a = state.account;
   const el = $('#yt-channel');
   if (!el) return;
-  const match = a.matches === true ? `<span class="chip ok">${icon('check')} Your channel</span>`
-    : a.matches === false ? `<span class="chip warn" title="Expected ${esc(state.data.platforms[0].expected)}">${icon('warn')} Not ${esc(state.data.platforms[0].expected)}</span>` : '';
+  const match = a.matches === true ? `<span class="chip ok">${icon('check')} Main channel</span>` : '';
   el.innerHTML = `
-    ${a.thumbnail ? `<img class="avatar" src="${esc(a.thumbnail)}" alt="" referrerpolicy="no-referrer">` : `<span class="avatar mark" data-site="youtube">${glyph('youtube')}</span>`}
+    ${avatar(a)}
     <div class="who">
       <h2>${esc(a.title || 'YouTube channel')} ${match}</h2>
       <p class="muted">${a.handle ? esc(a.handle) : esc(a.account_id)}</p>
@@ -267,16 +312,13 @@ function renderChannel() {
     <div class="acts">
       ${ext(a.url, 'Channel')}
       ${ext('https://studio.youtube.com/', 'Studio')}
-      <button id="yt-disconnect" class="icon-btn" type="button" title="Disconnect" aria-label="Disconnect">${icon('unplug')}</button>
+      <button id="yt-disconnect" class="icon-btn" type="button" title="Disconnect this channel" aria-label="Disconnect ${esc(a.handle || a.title || 'this channel')}">${icon('unplug')}</button>
     </div>`;
   const banner = $('#yt-banner');
   banner.innerHTML = a.status !== 'connected'
     ? `<div class="banner warn">${icon('warn')}<span>${esc(a.status_note || 'The sign-in stopped working.')}</span>
         <button id="yt-reconnect" class="btn small primary" type="button">Connect again</button></div>`
-    : a.matches === false
-      ? `<div class="banner warn">${icon('warn')}<span>This is <b>${esc(a.handle || a.title)}</b>, not
-          <b>${esc(state.data.platforms[0].expected)}</b>. Disconnect, then connect again and choose that channel in Google’s list.</span></div>`
-      : '';
+    : '';
 }
 
 /* ---------- upload form ---------- */
@@ -491,17 +533,28 @@ async function load() {
   }
   const yt = state.data.platforms.find((p) => p.id === 'youtube');
   const before = state.account?.id;
-  state.account = yt.accounts[0] || null;
-  if (state.account && state.waiting) {
-    state.waiting = null;
-    toast(`Connected ${state.account.handle || state.account.title}`);
+  state.accounts = yt.accounts;
+  let pick = state.accounts.find((a) => a.id === state.selected);
+  if (state.waiting) {
+    // a channel added (or signed in again) since Connect was pressed: show it
+    const fresh = state.accounts.find((a) => (a.checked_at || 0) * 1000 >= state.waiting.since - 2000);
+    if (fresh) {
+      state.waiting = null;
+      pick = fresh;
+      toast(`Connected ${fresh.handle || fresh.title}`);
+    }
   }
+  pick = pick || state.accounts.find((a) => a.matches) || state.accounts[0] || null;
+  state.account = pick;
+  state.selected = pick?.id ?? null;
+  if (pick) localStorage.setItem('pfYtAccount', String(pick.id));
+  if (pick && pick.id !== before) { state.videos = null; state.uploads = []; }
   renderTabs();
   renderPanel();
   if (state.account && state.account.id !== before) {
     loadVideos();
     loadUploads();
-    loadReels();
+    if (!before) loadReels();
   }
 }
 
@@ -631,10 +684,11 @@ async function connect() {
 
 async function disconnect() {
   const a = state.account;
-  if (!(await ask(`Disconnect ${a.handle || a.title}?`, 'Google is told to end this app’s access and the sign-in is removed from this Mac. Videos on YouTube and the upload list stay.', 'Disconnect'))) return;
+  if (!(await ask(`Disconnect ${a.handle || a.title}?`, 'Google is told to end this app’s access to this channel and its sign-in is removed from this Mac. Videos on YouTube and the upload list stay. Your other channels stay connected.', 'Disconnect'))) return;
   try {
     await send(`/youtube/accounts/${a.id}/disconnect`, 'POST');
     state.account = null;
+    state.selected = null;
     state.videos = null;
     state.uploads = [];
     state.drawn = '';
@@ -654,6 +708,7 @@ function bind() {
     if (!t) return;
     if (t.closest('#platforms')) { state.tab = t.dataset.site; renderTabs(); return; }
     if (t.dataset.act) { uploadAction(t); return; }
+    if (t.dataset.account) { selectAccount(Number(t.dataset.account)); return; }
     if (t.dataset.reel) { chooseReel(t.dataset.reel); return; }
     if (t.dataset.dir !== undefined) { browse(t.dataset.dir); return; }
     if (t.dataset.file) {
@@ -667,7 +722,15 @@ function bind() {
       case 'yt-connect': case 'yt-reconnect': connect(); break;
       case 'yt-stop': state.waiting = null; renderPanel(); break;
       case 'yt-disconnect': disconnect(); break;
-      case 'yt-videos-refresh': loadVideos(); api(`/youtube/accounts/${state.account.id}?refresh=1`).then((a) => { state.account = a; renderChannel(); }).catch(() => {}); break;
+      case 'yt-videos-refresh':
+        loadVideos();
+        api(`/youtube/accounts/${state.account.id}?refresh=1`).then((a) => {
+          state.account = a;
+          state.accounts = state.accounts.map((x) => (x.id === a.id ? a : x));
+          renderAccounts();
+          renderChannel();
+        }).catch(() => {});
+        break;
       case 'yt-client-remove':
         ask('Use a different client file?', 'The saved Google client is removed from the Keychain. You then add a new JSON file.', 'Remove')
           .then((ok) => ok && api('/youtube/client', { method: 'DELETE' }).then(load));

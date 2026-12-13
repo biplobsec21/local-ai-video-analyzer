@@ -66,7 +66,9 @@ def _with_progress(up: dict) -> dict:
 
 @router.get("")
 def overview():
+    # every connected channel; the main one (the address set on the page) first, then the newest
     accounts = [_public(a) for a in store.accounts(youtube.PLATFORM) if a["status"] != "disconnected"]
+    accounts.sort(key=lambda a: not a["matches"])
     return {
         "platforms": [
             {"id": "youtube", "name": "YouTube", "client": youtube.client_info(), "expected": youtube.expected(),
@@ -175,10 +177,8 @@ def callback(state: str = "", code: str = "", error: str = ""):
     except OSError as e:
         return _page("Not connected", str(e), False)
     who = a.get("handle") or a.get("title") or "your channel"
-    want = youtube.expected()
-    if youtube.matches(a, want) is False:
-        return _page(f"Connected {who}", f"That isn't {want}. Go back to the app to connect a different channel.", True)
-    return _page(f"Connected {who}", "You can close this tab and go back to the app.", True)
+    return _page(f"Connected {who}", "You can close this tab and go back to the app. To add another channel, press "
+                 "Add channel there and choose it in Google's list.", True)
 
 
 # ---------- the channel ----------

@@ -13,12 +13,13 @@ categories or matching those words to each segment's choices with FOCUS_BONUS, o
 The library is only read.
 """
 
+import json
 import os
 import re
 import threading
 from collections import Counter
 
-from .. import analyzer, config, db, seo
+from .. import analyzer, config, db, screentext, seo
 
 BATCH = 10
 TOP = 12
@@ -134,13 +135,32 @@ class LibraryIndex:
         self._signature = None
         self.videos: dict[int, dict] = {}
         self.postings: dict[str, set[int]] = {}
+        self.text_footage: set[int] = set()  # left out of reels: text over the picture
 
     @staticmethod
     def _current_signature():
         with db.connect() as c:
             row = c.execute("SELECT COUNT(*), MAX(analyzed_at), MAX(updated_at) FROM videos WHERE status='done'"
                             ).fetchone()
-        return tuple(row)
+            text = c.execute("SELECT COUNT(*), MAX(checked_at), COUNT(decision) FROM video_text").fetchone()
+        return (*tuple(row), *tuple(text))
+
+    @staticmethod
+    def _text_footage(c) -> set[int]:
+        """Analyzed videos with text over the picture (captions, titles, watermarks), never picked for a reel:
+        those the text check found (also when you kept one in the library: kept is about the library, a caption
+        still shows in the reel), and those with one clearly readable line in any frame. You can still put one in
+        by hand (the footage panel marks it "Text")."""
+        out = set()
+        for r in c.execute("SELECT t.video_id, t.has_text, t.frames_json FROM video_text t "
+                           "JOIN videos v ON v.id = t.video_id WHERE v.status='done'"):
+            try:
+                frames = json.loads(r["frames_json"] or "[]")
+            except ValueError:
+                frames = []
+            if r["has_text"] or screentext.unfit_for_reels(frames):
+                out.add(r["video_id"])
+        return out
 
     def refresh(self) -> None:
         with self._lock:
@@ -149,8 +169,11 @@ class LibraryIndex:
                 return
             videos: dict[int, dict] = {}
             with db.connect() as c:
+                self.text_footage = self._text_footage(c)
                 for r in c.execute("SELECT id, file_path, file_name, duration_sec, width, height, category, "
                                    "subcategory, scene, description FROM videos WHERE status='done'"):
+                    if r["id"] in self.text_footage:
+                        continue
                     v = dict(r)
                     v["fields"] = {
                         "category": [words(v["category"])] if v["category"] else [],
@@ -322,6 +345,7 @@ def focus_count(footage: dict) -> int:
 
 def search(q: str = "", category: str = "", limit: int = 40, offset: int = 0) -> dict:
     """Analyzed library videos matching free text and/or a category (Footage Analyzer's search)."""
+    INDEX.refresh()
     rows, total = db.list_videos(status="done", category=category, q=q, sort="newest", limit=limit, offset=offset)
     items = [video_card(r) for r in rows if os.path.exists(r["file_path"])]
     return {"items": items, "total": total, "offset": offset, "missing": len(rows) - len(items)}
@@ -335,6 +359,7 @@ def video_card(v: dict) -> dict:
         "id": v["id"], "file_name": v.get("file_name"), "duration": v.get("duration_sec"),
         "width": v.get("width"), "height": v.get("height"), "category": v.get("category"),
         "subcategory": v.get("subcategory"), "scene": v.get("scene"), "tags": (tags or [])[:8],
+        "text": v["id"] in INDEX.text_footage,  # text over the picture: never picked automatically
     }
 
 
@@ -344,6 +369,7 @@ def cards(video_ids: list[int]) -> dict[int, dict]:
         return {}
     ids = sorted(set(video_ids))
     out = {}
+    INDEX.refresh()  # which videos have text over the picture
     with db.connect() as c:
         marks = ",".join("?" * len(ids))
         for r in c.execute(f"SELECT id, file_path, file_name, duration_sec, width, height, category, subcategory, "

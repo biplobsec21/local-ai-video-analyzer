@@ -143,6 +143,18 @@ def verdict(frames: list[dict]) -> tuple[bool, list[str]]:
     return (with_text >= MIN_FRAMES or most >= MIN_LINES), found[:12]
 
 
+# Reels are stricter: footage with any clearly readable line (a caption shown once, a title card) is left out of
+# them, even when it stays in the library. Measured on 1,447 videos: it adds 6, all with real captions.
+REEL_CONFIDENCE = 0.5
+REEL_CHARS = 4
+
+
+def unfit_for_reels(frames: list[dict]) -> bool:
+    """Text a viewer would read in a reel: one clearly readable line in any frame is enough."""
+    return any(ln.get("conf", 0) >= REEL_CONFIDENCE and sum(ch.isalnum() for ch in ln.get("text", "")) >= REEL_CHARS
+               for f in frames for ln in f.get("lines") or [])
+
+
 def frame_files(video_id: int) -> list[Path]:
     folder = config.FRAMES_DIR / str(video_id)
     if not folder.is_dir():

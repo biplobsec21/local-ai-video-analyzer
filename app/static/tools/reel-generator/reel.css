@@ -855,3 +855,4 @@ textarea.seo-input { resize: vertical; min-height: 150px; }
 .seo-earlier summary small { font-weight: 400; }
 .seo-earlier .seo-options { margin-top: 6px; }
 .seo-options button.seo-desc-opt span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; }
+.vbadge.text, .vgrid .vbadge.text { left: auto; right: 6px; background: var(--warn); color: #1a1a1a; }

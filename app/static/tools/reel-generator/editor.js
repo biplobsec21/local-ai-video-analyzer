@@ -781,7 +781,7 @@ function videoCard(v, actions, extra = '', cls = '') {
   const inReel = cls !== 'row' && ed.clips.some((c) => c.video_id === v.id);
   return `<div class="vcard ${cls} ${inReel ? 'used' : ''}" data-v="${v.id}">
     <div class="vthumb" data-preview="${v.id}"><img src="${thumb(v.id)}" alt="" loading="lazy">
-      ${v.duration ? `<span class="dur">${clock(v.duration, false)}</span>` : ''}${inReel ? '<span class="vbadge">In reel</span>' : ''}</div>
+      ${v.duration ? `<span class="dur">${clock(v.duration, false)}</span>` : ''}${inReel ? '<span class="vbadge">In reel</span>' : ''}${v.text ? '<span class="vbadge text" title="Text over the picture: never picked automatically. You can still use it.">Text</span>' : ''}</div>
     <div class="vinfo"><b title="${esc(v.file_name || '')}">${esc(v.file_name || `video #${v.id}`)}</b>
       <span class="muted small">${esc([v.category, v.subcategory].filter(Boolean).join(' · ').replace(/_/g, ' '))}</span>${extra}
       ${actions ? `<span class="vact">${actions}</span>` : ''}</div>

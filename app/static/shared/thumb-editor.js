@@ -15,6 +15,7 @@ const STYLES = { outline: 'Outline', shadow: 'Shadow', box: 'Box' };
 const FONT = '-apple-system, "SF Pro Display", "Helvetica Neue", "Geeza Pro", "Noto Naskh Arabic", Arial, sans-serif';
 const RTL = /[֐-ࣿיִ-﷿ﹰ-ﻼ]/;
 const MAX_BYTES = 1.9 * 1024 * 1024;
+const TEXT_SIZE = 16; // % of the short side: big enough to read on a phone in the feed
 
 const svg = (d) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
 const I = {
@@ -48,7 +49,7 @@ function blankSpec(info) {
     shape: info.aspect === '16:9' ? '16:9' : '9:16',
     bg: { kind: 'frame', t: 0, source: 'footage', color: '#1f2a24' },
     zoom: 1, panX: 0, panY: 0, darken: 0.15,
-    text: '', size: 11, pos: 'middle', color: '#ffffff', style: 'outline', boxColor: '#000000', shade: true,
+    text: '', size: TEXT_SIZE, pos: 'middle', color: '#ffffff', style: 'outline', boxColor: '#000000', shade: true,
   };
 }
 
@@ -185,12 +186,19 @@ function paint(canvas) {
   }
   const text = (s.text || '').trim();
   if (!text) return;
-  const px = Math.round((s.size / 100) * Math.min(W, H) * (s.shape === '9:16' ? 1 : 0.9));
+  let px = Math.round((s.size / 100) * Math.min(W, H) * (s.shape === '9:16' ? 1 : 0.9));
   ctx.font = `800 ${px}px ${FONT}`;
   ctx.direction = RTL.test(text) ? 'rtl' : 'ltr';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const lines = wrap(ctx, text, W * 0.86);
+  let lines = wrap(ctx, text, W * 0.9);
+  const widest = Math.max(...lines.map((l) => ctx.measureText(l).width));
+  const room = Math.min(W * 0.94 / widest, (H * 0.8) / (px * 1.16 * lines.length)); // a long word or many lines
+  if (room < 1) {
+    px = Math.floor(px * room);
+    ctx.font = `800 ${px}px ${FONT}`;
+    lines = wrap(ctx, text, W * 0.9);
+  }
   const lh = px * 1.16;
   const block = lh * lines.length;
   const margin = H * (s.shape === '9:16' ? 0.14 : 0.1);
@@ -288,7 +296,7 @@ function render() {
             <button type="button" class="btn small" data-te="ideas" ${st.ideasBusy ? 'disabled' : ''}>${st.ideasBusy ? '<span class="te-spin sm"></span>' : I.spark}Suggest text</button>
             ${[...st.ideas, ...(info.title ? [info.title] : [])].map((x) => `<button type="button" class="te-chip" data-idea="${esc(x)}" dir="auto">${esc(x)}</button>`).join('')}
           </div>
-          <label class="te-row"><span>Size</span><input type="range" id="te-size" min="5" max="22" step="0.5" value="${s.size}"></label>
+          <label class="te-row"><span>Size</span><input type="range" id="te-size" min="8" max="32" step="0.5" value="${s.size}"></label>
           <div class="te-row"><span>Place</span><div class="te-seg sm">${['top', 'middle', 'bottom'].map((p) => `<button type="button" data-pos="${p}" class="${s.pos === p ? 'on' : ''}">${p[0].toUpperCase() + p.slice(1)}</button>`).join('')}</div></div>
           <div class="te-row"><span>Colour</span><div class="te-colors">${COLORS.map((c) => `<button type="button" data-color="${c}" class="${s.color === c ? 'on' : ''}" style="--c:${c}" aria-label="Text colour ${c}"></button>`).join('')}</div></div>
           <div class="te-row"><span>Style</span><div class="te-seg sm">${Object.entries(STYLES).map(([k, v]) => `<button type="button" data-style="${k}" class="${s.style === k ? 'on' : ''}">${v}</button>`).join('')}</div></div>
@@ -338,7 +346,7 @@ async function ideas() {
 async function auto() {
   const cands = candidates(st.info);
   const mid = cands.length ? cands[Math.floor(cands.length / 2)] : 0;
-  Object.assign(st.spec, { zoom: 1, panX: 0, panY: 0, darken: 0.15, size: 11, pos: 'middle', color: '#ffffff', style: 'outline', shade: true });
+  Object.assign(st.spec, { zoom: 1, panX: 0, panY: 0, darken: 0.15, size: TEXT_SIZE, pos: 'middle', color: '#ffffff', style: 'outline', shade: true });
   st.file = null;
   const ideasP = st.ideas.length ? Promise.resolve() : ideas();
   await loadFrame(mid, 'footage');

@@ -531,7 +531,10 @@ still open it, pick footage and write the subtitles yourself.
 **3. Footage suggestions.** The AI model reads each sentence and writes English keywords and a category, whatever
 the language of the narration. The app then ranks your analyzed videos by their tags, objects, category, scene and
 description (videos whose file is missing are left out), keeps the best 12 per sentence and puts one on the
-timeline, avoiding the clips of the three sentences before. If Ollama isn't running, the reel shows
+timeline, avoiding the clips of the three sentences before. Footage with text over the picture is never suggested:
+videos set aside for text, and any video with one clearly readable line (4 or more letters or digits) in one of its
+frames, even if you moved it back to the library. These show a **Text** badge in the footage panel; you can still
+put one on the timeline yourself. Reels made before keep their clips; **Suggest again** replaces them. If Ollama isn't running, the reel shows
 *Waiting for the AI model* and tries again by itself.
 
 **4. Edit.** Press **Open** on a reel.
@@ -639,6 +642,9 @@ before it) and is deleted with the reel.
 - **Shape:** vertical 9:16 (1080 × 1920, for Shorts) or wide 16:9 (1920 × 1080, for videos), as YouTube
   recommends. A small preview shows how it looks in a list.
 - **Make one for me** picks a frame from the middle of the reel and the AI's first text, ready to adjust.
+
+The text starts large (letters 16% of the picture's short side, adjustable up to 32%) and shrinks by itself only when a
+line would not fit.
 
 It is saved as `thumbnail.jpg` (under 2 MB) in the reel's folder, with how it was built (and your own picture, if
 used), so **Edit thumbnail** opens it as you left it. The upload panel on Platforms has the same editor. YouTube only

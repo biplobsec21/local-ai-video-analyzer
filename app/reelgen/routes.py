@@ -631,7 +631,7 @@ def _seo_out(seo: dict | None, p: dict) -> dict:
     has_text = bool((p.get("transcript") or {}).get("segments"))
     job = store.latest_job(p["id"], "seo")
     pending = job if job and job["status"] in ("queued", "running") else None
-    out = {"seo": {**seo, "checks": reel_seo.checks(seo)} if seo else None, "has_text": has_text,
+    out = {"seo": {**seo, "checks": reel_seo.checks(seo, p.get("duration"))} if seo else None, "has_text": has_text,
            "languages": reel_seo.LANGUAGES,
            "pending": {"status": pending["status"], "note": pending.get("error")} if pending else None}
     return out

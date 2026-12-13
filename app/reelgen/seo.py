@@ -19,6 +19,7 @@ import re
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from itertools import pairwise
 
 import httpx
 
@@ -37,6 +38,9 @@ TAGS_MAX = 500
 TAGS_AIM = 450
 HASHTAGS = (3, 5)
 TEXT_LIMIT = 3000  # characters of narration given to the model (a long narration is cut)
+CHAPTER_MIN = 10  # YouTube: at least 3 chapters, the first at 0:00, each at least 10 seconds
+CHAPTERS = (3, 6)
+CHAPTER_EVERY = 15  # about one chapter per 15 seconds of reel, within CHAPTERS
 GENERIC_HASHTAGS = {"viral", "fyp", "foryou", "foryoupage", "trending", "explore", "explorepage", "viralvideo",
                     "like", "follow", "subscribe", "youtube", "video"}
 INTENTS = ["learn", "how_to", "inspiration", "reminder", "story", "news", "entertainment"]
@@ -74,7 +78,84 @@ def brief(project: dict, footage: list[str]) -> dict:
         "text": text[:TEXT_LIMIT],
         "cut": len(text) > TEXT_LIMIT,
         "footage": footage[:8],
+        "chapters": chapter_slots(tr.get("segments") or [], project.get("duration") or 0),
     }
+
+
+# ---------- chapters (timestamps in the description) ----------
+
+def stamp(seconds: float) -> str:
+    """YouTube's timestamp: 0:00, 1:05, 1:02:03."""
+    s = int(seconds)
+    h, m, sec = s // 3600, s % 3600 // 60, s % 60
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
+
+
+def chapter_slots(segments: list[dict], duration: float) -> list[dict]:
+    """Where the chapters start: near even spacing, each at least CHAPTER_MIN seconds, the first at 0:00. A chapter
+    starts with a sentence when one starts within a few seconds; otherwise at the even spot (a 30 s reel can only
+    cut at 0:10 and 0:20). -> [{start, end, text}] (3-6), or [] when the reel is too short for YouTube chapters."""
+    segs = [s for s in segments if (s.get("text") or "").strip()]
+    duration = float(duration or 0)
+    if not segs or duration < CHAPTER_MIN * CHAPTERS[0]:
+        return []
+    sentence = {int(float(s["start"]) + 0.5) for s in segs}
+    times = range(CHAPTER_MIN, int(duration) + 1)
+    k = max(CHAPTERS[0], min(CHAPTERS[1], round(duration / CHAPTER_EVERY), int(duration // CHAPTER_MIN)))
+    while k >= CHAPTERS[0]:
+        cuts, prev = [0], 0
+        for i in range(1, k):
+            ok = [t for t in times if t >= prev + CHAPTER_MIN and t <= duration - CHAPTER_MIN * (k - i)]
+            if not ok:
+                break
+            ideal = i * duration / k
+            prev = min(ok, key=lambda t, ideal=ideal: abs(t - ideal) + (0 if t in sentence else 3))
+            cuts.append(prev)
+        if len(cuts) == k:
+            ends = [*cuts[1:], duration]
+            spans = [(float(s["start"]), float(s.get("end") or s["start"]), " ".join(s["text"].split())) for s in segs]
+            return [{"start": a, "end": round(b, 1),  # the sentences heard in it, even partly
+                     "text": " ".join(t for s0, s1, t in spans if s0 < b and max(s1, s0 + 0.1) > a)[:400]}
+                    for a, b in zip(cuts, ends, strict=True)]
+        k -= 1
+    return []
+
+
+def chapter_title(t: str) -> str:
+    """A short chapter name: at most 6 words and 50 characters, cut between words, no trailing punctuation."""
+    words = re.sub(r"(^|\s)#\S+", " ", _plain(t)).split()[:6]
+    out = ""
+    for w in words:
+        if len(out) + len(w) + 1 > 50:
+            break
+        out = f"{out} {w}".strip()
+    return out.strip(" .,:;!?-–—،؛")
+
+
+TIMESTAMP_LINE = re.compile(r"^\s*[\[(]?((?:\d{1,2}:)?\d{1,2}:\d{2})[\])]?\s*[-–—:|]?\s*(.*)$")
+
+
+def parse_chapters(description: str) -> list[dict]:
+    """The timestamp lines of a description, as YouTube reads them: [{start (seconds), title}]."""
+    out = []
+    for line in (description or "").split("\n"):
+        m = TIMESTAMP_LINE.match(line)
+        if m:
+            parts = [int(x) for x in m.group(1).split(":")]
+            secs = parts[-1] + parts[-2] * 60 + (parts[-3] * 3600 if len(parts) == 3 else 0)
+            out.append({"start": secs, "title": m.group(2).strip()})
+    return out
+
+
+def with_chapters(description: str, slots: list[dict], titles: list[str]) -> str:
+    """The description with its chapter lines (any the model wrote itself are replaced), after the main text."""
+    body = "\n".join(ln for ln in (description or "").split("\n") if not TIMESTAMP_LINE.match(ln))
+    body = re.sub(r"\n{3,}", "\n\n", body).strip()
+    titles = [chapter_title(t) for t in titles]
+    if not slots or len([t for t in titles if t]) < len(slots):
+        return body
+    block = "\n".join(f"{stamp(s['start'])} {t}" for s, t in zip(slots, titles, strict=False))
+    return f"{body}\n\n{block}"
 
 
 def out_language(b: dict, choice: str) -> tuple[str, str]:
@@ -182,8 +263,42 @@ def _suggest(query: str, youtube: bool, hl: str) -> list[str]:
 WORD = re.compile(r"[^\W_]+", re.UNICODE)
 
 
+def _norm(w: str) -> str:
+    """One form per word: "flowers" -> "flower", Arabic "والجمعة" / "الجمعة" -> "جمعة"."""
+    if len(w) > 3 and w.endswith("s") and w.isascii():
+        return w[:-1]
+    for pre in ("وال", "بال", "فال", "لل", "ال"):
+        if w.startswith(pre) and len(w) - len(pre) >= 2:
+            return w[len(pre):]
+    return w
+
+
 def _words(text: str) -> set[str]:
-    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in WORD.findall(text.lower())}
+    return {_norm(w) for w in WORD.findall(text.lower())}
+
+
+YEAR = re.compile(r"(19|20)\d\d")
+
+# Words a search may add without changing what it is about (a language, a format).
+FORMAT_WORDS = _words("english arabic bangla bengali urdu hindi indonesian malay turkish french spanish translation "
+                      "meaning lyrics full short shorts status video audio benefits benefit with and the for of in "
+                      "how what why when which best daily").union(_words(" ".join(LANGUAGES.values())))
+
+
+def topic_words(b: dict, s: dict, *texts: str) -> set[str]:
+    """Every word the video is about: the narration, the plan (keywords, names, questions) and the given texts."""
+    plan = [s.get("topic") or "", s.get("primary_keyword") or "", *(s.get("secondary_keywords") or []),
+            *(s.get("entities") or []), *(s.get("questions") or []), *(s.get("search_seeds") or [])]
+    said = _words(b.get("text") or "")
+    # a year counts only when the narration says it (models like to add an old year: "dua 2025")
+    return said | {w for w in _words(" ".join([*plan, *texts])) if not YEAR.fullmatch(w) or w in said}
+
+
+def on_topic(phrase: str, known: set[str]) -> bool:
+    """A tag or search fits when each of its real words is one the video is about: "isha prayer dua" doesn't fit
+    a video about the dua after Fajr, "dua after fajr in english" does."""
+    words = {w for w in _words(phrase) if len(w) > 2 and w not in FORMAT_WORDS}
+    return not words - known
 
 
 def research(s: dict, b: dict, hl: str) -> dict:
@@ -227,14 +342,16 @@ RULES = {
 - Then 2-4 short lines with the key points or a short quote from the narration, naturally using related phrases and
   named things. No keyword lists.
 - Then one short line that invites a comment or a save, about the topic.
-- Put each part on its own line (use line breaks). 300-900 characters in all. Do not put hashtags in the description (they are written separately).""",
+- Put each part on its own line (use line breaks). 300-900 characters in all. Do not put hashtags or timestamps in
+  the description (they are added separately).""",
     "tags": """TAGS rules:
-- 10-18 tags, all together under 450 characters: the main search phrase, related phrases, real searches from the
-  list that fit, named things, and common other spellings or transliterations.
+- 10-18 tags, all together under 450 characters. The first tag is the main search phrase. Then phrases from the
+  title and the description, real searches from the list that fit, named things, and common other spellings or
+  transliterations. Every tag must be something the title, the description or the narration is about.
 - Lowercase, no # signs, no tags unrelated to the narration.
 HASHTAGS rules:
-- 3-5 hashtags, the most important first, specific to the topic (no #viral, #fyp or #trending). Words joined
-  without spaces. #shorts may be one of them.""",
+- 3-5 hashtags, the most important first: the main search phrase, then 2-4 of the tags, each with its words joined
+  without spaces (no #viral, #fyp or #trending). #shorts may be one of them.""",
 }
 
 PART_SCHEMA = {
@@ -243,6 +360,16 @@ PART_SCHEMA = {
     "tags": {"tags": {"type": "array", "items": {"type": "string"}},
              "hashtags": {"type": "array", "items": {"type": "string"}}},
 }
+
+CONNECTED = """ONE MESSAGE: the title, the description, the chapters, the tags and the hashtags are about the same
+thing and use the same words. The main search phrase "{kw}" appears in the title, in the first line of the
+description and as the first tag. The description explains what the title promises. Words people search for in the
+title come back in the description and the tags; the hashtags repeat the main phrase and the strongest tags."""
+
+CHAPTER_RULES = """CHAPTERS: the video is split into {n} parts (timestamps are added for you). Give exactly {n} chapter
+titles, in order, 2-6 words each, saying what that part is about, using words from the title and tags where they
+fit. Not "Intro" or "Part 1".
+{parts}"""
 
 WRITE_PROMPT = """You write YouTube SEO for a short vertical video. Everything must come from what is said in it.
 
@@ -257,6 +384,8 @@ What people search right now (YouTube and Google suggestions, best fits first):
 
 Write in {lang_name}. Tags may mix {lang_name} and the English or transliterated words people search with.
 
+{connected}
+
 {rules}{extra}"""
 
 
@@ -266,9 +395,10 @@ def _plan_text(s: dict) -> str:
                       ensure_ascii=False, indent=1)
 
 
-def _searches_text(r: dict | None) -> str:
-    qs = [q["text"] for q in (r or {}).get("queries") or [] if q.get("fit", 0) >= 0.34][:15]
-    return "\n".join(f"- {q}" for q in qs) if qs else "(not looked up)"
+def _searches_text(r: dict | None, known: set[str]) -> str:
+    """The real searches the writer may use: only those about this video (not another prayer, month or person)."""
+    qs = [q["text"] for q in (r or {}).get("queries") or [] if q.get("fit", 0) >= 0.34 and on_topic(q["text"], known)]
+    return "\n".join(f"- {q}" for q in qs[:15]) if qs else "(none that fit)" if r else "(not looked up)"
 
 
 def write(b: dict, s: dict, r: dict | None, lang_name: str, parts: list[str], current: dict | None = None,
@@ -280,20 +410,69 @@ def write(b: dict, s: dict, r: dict | None, lang_name: str, parts: list[str], cu
         prev = {}
         if "title" in parts:
             prev["titles already written (write different ones)"] = (current.get("titles") or [])[:6]
-        if "description" in parts and current.get("description"):
-            prev["current description (write a new, better one)"] = current["description"]
-        if "tags" in parts and current.get("tags"):
-            prev["current tags (improve them)"] = current["tags"]
+        else:
+            prev["title (keep connected to it)"] = current.get("title") or ""
+        if "description" in parts:
+            if current.get("description"):
+                prev["current description (write a new, better one)"] = current["description"]
+        else:
+            prev["description (keep connected to it)"] = current.get("description") or ""
+        if "tags" in parts:
+            if current.get("tags"):
+                prev["current tags (improve them)"] = current["tags"]
+        else:
+            prev["tags (keep connected to them)"] = current.get("tags") or []
         extra += "\n\nWhat the video has now:\n" + json.dumps(prev, ensure_ascii=False, indent=1)
     if instruction:
         extra += f"\n\nThe creator asks: {instruction}"
+    slots = b.get("chapters") or [] if "description" in parts else []
     props = {k: v for p in parts for k, v in PART_SCHEMA[p].items()}
+    if slots:
+        props["chapters"] = {"type": "array", "items": {"type": "string"}}
     schema = {"type": "object", "properties": props, "required": list(props)}
     rules = "\n\n".join(RULES[p].format(vibe=s.get("vibe") or "the narration's") for p in parts)
+    if slots:
+        rules += "\n\n" + CHAPTER_RULES.format(n=len(slots), parts="\n".join(
+            f'{i}. {stamp(c["start"])}-{stamp(c["end"])}: "{c["text"]}"' for i, c in enumerate(slots, 1)))
+    known = topic_words(b, s)
     prompt = WRITE_PROMPT.format(narration=_narration(b), context=_context(b), plan=_plan_text(s),
-                                 searches=_searches_text(r), lang_name=lang_name, rules=rules, extra=extra)
-    raw = _ask(prompt, schema, temperature=0.55 if len(parts) == 3 else 0.8, num_predict=1400)
-    return clean_parts(raw)
+                                 searches=_searches_text(r, known), lang_name=lang_name, rules=rules, extra=extra,
+                                 connected=CONNECTED.format(kw=s.get("primary_keyword") or ""))
+    raw = _ask(prompt, schema, temperature=0.55 if len(parts) == 3 else 0.8, num_predict=1600)
+    out = clean_parts(raw)
+    if "description" in out:
+        out["description"] = with_chapters(out["description"], slots, raw.get("chapters") or [])[:DESC_MAX]
+    if "tags" in out:  # drop tags about something else (another prayer, month or person)
+        cur = current or {}
+        fits = topic_words(b, s, *(out.get("titles") or [cur.get("title") or ""]),
+                           out.get("description") or cur.get("description") or "")
+        dropped = [t for t in out["tags"] if not on_topic(t, fits)]
+        if dropped:
+            log.info("SEO tags left out as off-topic: %s", dropped)
+        out["tags"] = [t for t in out["tags"] if t not in dropped]
+    return connect(out, s)
+
+
+def connect(out: dict, s: dict) -> dict:
+    """Tie the parts together where the model didn't: the main search phrase is the first tag, and its hashtag
+    leads the hashtags."""
+    kw = " ".join(str(s.get("primary_keyword") or "").lower().split())
+    if kw and "tags" in out:
+        tags = [t for t in out["tags"] if t != kw]
+        out["tags"] = clean_tags([kw, *tags])
+    if kw and "hashtags" in out:
+        tag = re.sub(r"[\W_]", "", kw)
+        if tag and not any(h.lower() == tag.lower() for h in out["hashtags"]):
+            out["hashtags"] = clean_hashtags([tag, *out["hashtags"]])
+    if "hashtags" in out:  # each hashtag repeats words of the title, description or tags; else take the tags'
+        text = _squash(" ".join([*(out.get("titles") or []), out.get("description") or "", *(out.get("tags") or [])]))
+        keep = [h for h in out["hashtags"] if h.lower() == "shorts" or _squash(h) in text]
+        for t in out.get("tags") or []:
+            if len(clean_hashtags(keep)) >= HASHTAGS[0]:
+                break
+            keep.append(re.sub(r"[\W_]", "", t))
+        out["hashtags"] = clean_hashtags(keep)
+    return out
 
 
 # ---------- cleaning ----------
@@ -335,7 +514,7 @@ def clean_tags(tags) -> list[str]:
 def clean_hashtags(items) -> list[str]:
     out: list[str] = []
     for h in items or []:
-        h = re.sub(r"[^\w]", "", _plain(h).replace(" ", ""), flags=re.UNICODE)
+        h = re.sub(r"[\W_]", "", _plain(h), flags=re.UNICODE)  # one word: no spaces or underscores
         if h and h.lower() not in GENERIC_HASHTAGS and h.lower() not in {o.lower() for o in out}:
             out.append(h[:40])
     return out[:HASHTAGS[1]]
@@ -344,8 +523,12 @@ def clean_hashtags(items) -> list[str]:
 SENTENCE_END = re.compile(r"(?<=[.!?؟।])\s+")
 
 
+HASHTAG_LINE = re.compile(r"^(#[^\s#]+\s*)+$")
+
+
 def clean_description(d: str) -> str:
     lines = [" ".join(ln.split()) for ln in str(d or "").replace("\r", "").split("\n")]
+    lines = [ln for ln in lines if not HASHTAG_LINE.match(ln)]  # hashtags are added at the end when uploading
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     if "\n" not in text:  # one block: the answer on its own line, then the points, then the closing line
         parts = SENTENCE_END.split(text)
@@ -379,7 +562,38 @@ def _has_phrase(text: str, phrase: str) -> bool:
     return bool(want) and len(want & _words(text)) >= max(1, round(len(want) * 0.67))
 
 
-def checks(seo: dict) -> list[dict]:
+def _squash(text: str) -> str:
+    return re.sub(r"[\W_]", "", (text or "").lower())
+
+
+def chapter_check(desc: str, duration: float | None) -> dict:
+    """YouTube's chapter rules: at least 3 timestamps, the first 0:00, in order, each chapter at least 10 seconds."""
+    ch = parse_chapters(desc)
+    if not ch:
+        short = duration is not None and duration < CHAPTER_MIN * CHAPTERS[0]
+        return {"id": "chapters", "ok": short,
+                "label": "No chapters: the reel is under 30 seconds" if short else "No chapters",
+                "tip": "YouTube needs 3 chapters of at least 10 seconds." if short
+                else "Write the description again to add timestamps (0:00 first, at least 3, 10 s or more each)."}
+    starts = [c["start"] for c in ch]
+    ends = [*starts[1:], duration if duration else starts[-1] + CHAPTER_MIN]
+    problems = []
+    if starts[0] != 0:
+        problems.append("the first must be 0:00")
+    if len(ch) < CHAPTERS[0]:
+        problems.append("at least 3 are needed")
+    if any(b <= a for a, b in pairwise(starts)):
+        problems.append("they must be in order")
+    elif any(b - a < CHAPTER_MIN for a, b in zip(starts, ends, strict=True)):
+        problems.append("each must be 10 s or longer")
+    if duration and starts[-1] >= duration:
+        problems.append("one starts after the end")
+    return {"id": "chapters", "ok": not problems, "label": f"{len(ch)} chapters with timestamps",
+            "tip": "; ".join(problems).capitalize() + "." if problems
+            else "YouTube shows them on the timeline (0:00 first, each 10 s or more)."}
+
+
+def checks(seo: dict, duration: float | None = None) -> list[dict]:
     s = seo.get("strategy") or {}
     kw = s.get("primary_keyword") or ""
     title = seo.get("title") or ""
@@ -406,6 +620,24 @@ def checks(seo: dict) -> list[dict]:
         used = [q for q in searches if _has_phrase(title + " " + " ".join(tags), q)]
         out.append({"id": "searches", "ok": bool(used), "label": "Uses a real search people type",
                     "tip": "At least one phrase from the YouTube or Google suggestions in the title or tags."})
+    out.append(chapter_check(desc, duration))
+    # do the parts tell one story?
+    if kw:
+        where = [n for n, ok in (("title", _has_phrase(title, kw)), ("description", _has_phrase(desc, kw)),
+                                 ("tags", any(_has_phrase(t, kw) for t in tags))) if not ok]
+        out.append({"id": "connected", "ok": not where, "label": "Title, description and tags share the main phrase",
+                    "tip": f"“{kw}” is missing from the {' and the '.join(where)}." if where
+                    else f"“{kw}” is in all three, so they point at the same search."})
+    known = topic_words({}, s, title, desc)
+    loose = [t for t in tags if not on_topic(t, known)]
+    out.append({"id": "tags_fit", "ok": bool(tags) and not loose, "label": "Every tag is about this video",
+                "tip": f"About something the video doesn't mention: {', '.join(loose[:4])}." if loose
+                else "Each tag's words come from the title, the description or the plan."})
+    joined = _squash(" ".join([title, desc, *tags]))
+    off = [h for h in hashtags if h.lower() != "shorts" and _squash(h) not in joined]
+    out.append({"id": "hashtags_fit", "ok": bool(hashtags) and not off, "label": "Hashtags repeat the main words",
+                "tip": f"Not in the title, description or tags: {', '.join('#' + h for h in off)}." if off
+                else "Each hashtag is a phrase from the title, description or tags."})
     return out
 
 

@@ -586,8 +586,21 @@ and hashtags written from what is said in the reel (the transcript, with your co
 3. **Write.** Three titles (headline case, the main phrase within the first 40 characters, 70 characters or fewer),
    a description whose first line answers the viewer's question (what search results and AI answers show), then the
    key points and a closing line, 8-18 tags within YouTube's 500 characters, and 3-5 specific hashtags.
+   - **Chapters.** A reel of 30 seconds or more gets 3-6 chapter timestamps at the end of the description, following
+     YouTube's rules (the first at 0:00, at least 3, each 10 seconds or longer). The times come from the transcript:
+     a chapter starts with a sentence when one starts close to the even spot. The AI names each chapter from what is
+     said in it. Shorter reels get none. YouTube doesn't say it shows chapters on Shorts, so on a vertical reel
+     under 3 minutes they may not appear.
+   - **One message.** The main search phrase is in the title, the first line of the description and the first
+     tag; the hashtags repeat the main phrase and the strongest tags. A tag is kept only when its words come from
+     the narration, the plan, the title or the description (a language or format word like "english" or "meaning"
+     may be added), so a real search about another prayer, month or person ("isha prayer dua" for a Fajr dua) is
+     left out, and so is a year the narration doesn't say. Rewriting one part shows the AI the others, so it stays
+     consistent with them.
 4. **Check.** A checklist scores it: title length, the main phrase early in the title, a first line that answers,
-   description length, tags, hashtags and whether a real search phrase is used.
+   description length, tags, hashtags, whether a real search phrase is used, the chapters (YouTube's rules, also
+   after you edit them), whether title, description and tags share the main phrase, whether every tag is about the
+   video, and whether the hashtags repeat its main words.
 
 Not happy with a part? Type what you want in the box above it (*shorter*, *more emotional*, *add a hadith
 reference*…) and press **New titles**, **Rewrite** or **New tags**: only that part is written again. Earlier titles

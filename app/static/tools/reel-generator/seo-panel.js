@@ -241,7 +241,7 @@ function partHead(part, title, extra = '') {
   return `<div class="seo-part-head"><h3>${title}</h3>${extra}
       <button type="button" class="btn small ghost" data-copy="${part}">${I.copy}Copy</button></div>
     <div class="seo-ask">
-      <input type="text" data-ask="${part}" maxlength="300" placeholder="Ask for something different (optional): ${part === 'title' ? 'shorter, more emotional, a question…' : part === 'description' ? 'add a hadith reference, warmer…' : 'more Bangla searches…'}">
+      <input type="text" data-ask="${part}" maxlength="300" placeholder="Ask for something different (optional): ${part === 'title' ? 'shorter, more emotional, a question…' : part === 'description' ? 'add a hadith reference, warmer, other chapter names…' : 'more Bangla searches…'}">
       <button type="button" class="btn small" data-gen="${part}" ${st.busy ? 'disabled' : ''}>${busy ? '<span class="spin"></span>' : I.redo}${label}</button>
     </div>
     ${busy ? `<p class="muted small seo-writing" data-busy-step>${esc(STEPS[st.step])}</p>` : ''}`;
@@ -268,7 +268,7 @@ function resultHtml(s) {
     <div class="seo-card seo-part">
       ${partHead('description', 'Description', `<span class="seo-count" id="c-desc">${(s.description || '').length}/5000</span>`)}
       <textarea id="seo-desc" class="seo-input" rows="8" maxlength="5000" aria-label="Description">${esc(s.description || '')}</textarea>
-      <p class="muted small">The first line shows in search results and is what AI answers quote. Hashtags are added at the end when you copy or upload.</p>
+      <p class="muted small">The first line shows in search results and is what AI answers quote. The timestamps are chapters on YouTube's timeline: keep 0:00 first, rename them freely. Hashtags are added at the end when you copy or upload.</p>
     </div>
 
     <div class="seo-card seo-part">

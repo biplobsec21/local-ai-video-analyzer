@@ -509,6 +509,13 @@ the middle over footage darkened by a 55% black layer), **Boxed words** or **Cla
 remembered for the next batch, and any draft can still be changed in the editor, where **Dark overlay on the
 footage** is under **Look → Make the text stand out**.
 
+**Footage** (in the same panel) is the drafts' footage focus. Footage is normally matched to what is said; choose
+library **Categories** (nature, religion…) and **Topics** (words found in your footage's subcategories, like waterfall,
+mosque, flower, or type your own) and suggestions favour videos in any of them, while other good matches still show
+up. With **Only use this footage**, nothing else is suggested. Each reel keeps its focus (settings `footage`); change
+it in the editor under **Footage → Footage focus**, then **Suggest again with this focus**: every segment is
+re-scored with the AI's keywords it already has (a second or two, no model call), and clips you picked stay.
+
 **Bucket** (top of the same panel) holds the videos you set aside in Footage Analyzer → Downloads. Select them like
 any list; with **Take them out of the bucket once drafted** on (the default), the ones that became drafts leave the
 bucket. The bucket is the `bucket` table in `reels.db` (version 4; `reels.db.bak-v3` is the copy made before it).

@@ -7,12 +7,16 @@
    in-memory index of tags, objects, atmosphere, category, subcategory, scene and description.
 3. pick(): the best clip per segment, not repeating a clip used in the last few segments.
 
+A reel's footage focus (settings "footage": categories and topic words chosen by hand) adds every video in those
+categories or matching those words to each segment's choices with FOCUS_BONUS, or with "only" leaves nothing else.
+
 The library is only read.
 """
 
 import os
 import re
 import threading
+from collections import Counter
 
 from .. import analyzer, config, db, seo
 
@@ -23,6 +27,7 @@ NO_REPEAT = 3
 WEIGHTS = {"suggested": 3.0, "object": 2.5, "category": 2.0, "subcategory": 1.5, "scene": 1.5,
            "atmosphere": 1.0, "description": 1.0}
 CATEGORY_BONUS = 2.0
+FOCUS_BONUS = 3.0
 ORIENTATION_BONUS = 0.5
 LENGTH_BONUS = 0.3
 
@@ -191,8 +196,37 @@ def _score_keyword(v: dict, kw: list[str]) -> float:
     return best
 
 
-def rank(keyword_info: dict, aspect: str, span: float, top: int = TOP) -> list[dict]:
-    """Best matching analyzed videos for one segment: [{"video_id", "score", "matched": [keywords]}]."""
+def focus_videos(footage: dict | None) -> dict[int, float] | None:
+    """The videos in a reel's footage focus: {video id: how well it matches the topic words (0 for a category
+    only)}. A video is in when its category is chosen OR it matches a topic. None when nothing is chosen."""
+    footage = footage or {}
+    cats, topics = set(footage.get("categories") or []), footage.get("topics") or []
+    if not cats and not topics:
+        return None
+    INDEX.refresh()
+    out = {vid: 0.0 for vid, v in INDEX.videos.items() if v["category"] in cats}
+    for t in topics:
+        w = words(t)
+        if not w:
+            continue
+        for vid in set().union(*(INDEX.postings.get(x, set()) for x in w)):
+            s = _score_keyword(INDEX.videos[vid], w)
+            if s:
+                out[vid] = max(out.get(vid, 0.0), s)
+    return out
+
+
+def _shuffle(vid: int, seed: int) -> int:
+    """Ties in a different, fixed order for each segment, so focus footage isn't the same few clips each time."""
+    x = (vid ^ ((seed + 1) * 0x9E3779B1)) & 0xFFFFFFFF
+    x = ((x ^ (x >> 16)) * 0x45D9F3B) & 0xFFFFFFFF
+    return x ^ (x >> 16)
+
+
+def rank(keyword_info: dict, aspect: str, span: float, top: int = TOP, focus: dict[int, float] | None = None,
+         only: bool = False, seed: int = 0) -> list[dict]:
+    """Best matching analyzed videos for one segment: [{"video_id", "score", "matched": [keywords]}].
+    `focus` is focus_videos() of the reel; with `only`, nothing outside it."""
     INDEX.refresh()
     kws = [(k, words(k)) for k in keyword_info.get("keywords") or []]
     kws = [(k, w) for k, w in kws if w]
@@ -200,6 +234,8 @@ def rank(keyword_info: dict, aspect: str, span: float, top: int = TOP) -> list[d
     for _, w in kws:
         for token in w:
             candidates |= INDEX.postings.get(token, set())
+    if focus is not None:
+        candidates = set(focus) if only else candidates | focus.keys()
     category = keyword_info.get("category")
     portrait = aspect == "9:16"
     results = []
@@ -211,8 +247,11 @@ def rank(keyword_info: dict, aspect: str, span: float, top: int = TOP) -> list[d
             if s:
                 score += s
                 matched.append(k)
-        if not matched:
+        in_focus = focus is not None and vid in focus
+        if not matched and not in_focus:
             continue
+        if in_focus:
+            score += FOCUS_BONUS + focus[vid]
         if category and v["category"] == category:
             score += CATEGORY_BONUS
         if v["width"] and v["height"]:
@@ -222,7 +261,7 @@ def rank(keyword_info: dict, aspect: str, span: float, top: int = TOP) -> list[d
         if (v["duration_sec"] or 0) >= span:
             score += LENGTH_BONUS
         results.append({"video_id": vid, "score": round(score, 2), "matched": matched})
-    results.sort(key=lambda r: (-r["score"], r["video_id"]))
+    results.sort(key=lambda r: (-r["score"], _shuffle(r["video_id"], seed)))
     out = []
     for r in results:  # skip files that are gone (drive unplugged, moved)
         if os.path.exists(INDEX.videos[r["video_id"]]["file_path"]):
@@ -251,6 +290,32 @@ def pick(ranked: dict[int, list[dict]], count: int, keep: dict[int, int],
         choice = next((o for o in options if o["video_id"] not in recent), options[0])
         picks[i] = choice["video_id"]
     return picks
+
+
+# ---------- what can be chosen as a footage focus ----------
+
+def focus_options(limit: int = 36) -> dict:
+    """Library categories and the commonest words of its subcategories (waterfall, mosque, flower…), with how
+    many analyzed videos each has, for the footage focus picker."""
+    INDEX.refresh()
+    cats = Counter(v["category"] for v in INDEX.videos.values() if v["category"])
+    topic_count: Counter = Counter()  # by stem, so "flower" and "flowers" are one topic
+    spelled: dict[str, Counter] = {}  # stem -> how it is written, to show the commonest form
+    for v in INDEX.videos.values():
+        seen = {w for w in re.split(r"[\W_]+", (v["subcategory"] or "").lower()) if len(w) > 2 and w not in STOP}
+        for w in seen:
+            spelled.setdefault(stem(w), Counter())[w] += 1
+        topic_count.update({stem(w) for w in seen})
+    return {
+        "categories": [{"id": k, "count": cats.get(k, 0)} for k in analyzer.CATEGORIES],
+        "topics": [{"id": spelled[s].most_common(1)[0][0], "count": n} for s, n in topic_count.most_common(limit) if n >= 2],
+        "total": len(INDEX.videos),
+    }
+
+
+def focus_count(footage: dict) -> int:
+    f = focus_videos(footage)
+    return 0 if f is None else len(f)
 
 
 # ---------- manual search ----------

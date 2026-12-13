@@ -2,6 +2,7 @@
    folder on this Mac) and making a draft reel of each. A draft is transcribed, then matched with library footage,
    in the background; it opens in the editor like any reel. */
 import { $, $$, API, api, clock, esc, send, toast } from './common.js';
+import { EMPTY, countLater, focusEvent, focusHtml, isSet, loadOptions, summary } from './focus.js';
 
 const DL_API = '/api/from-downloads';
 const cover = (id) => `/api/download/files/${id}`;
@@ -41,6 +42,10 @@ const POS = { top: 'Top', middle: 'Middle', bottom: 'Bottom' };
 const COLOR = { white: '#FFFFFF', yellow: '#FFFF00', green: '#00FF00', cyan: '#00FFFF', orange: '#FFA500', pink: '#FF69B4', red: '#FF0000', black: '#000000' };
 const merge = (a, b) => ({ ...a, ...b, subtitles: { ...(a.subtitles || {}), ...(b.subtitles || {}) } });
 
+function loadFootage() {
+  try { return { ...EMPTY, ...JSON.parse(localStorage.getItem('rgBulkFootage')) }; } catch { return { ...EMPTY }; }
+}
+
 function loadLook() {
   try { return JSON.parse(localStorage.getItem('rgBulkLook')) || null; } catch { return null; }
 }
@@ -64,6 +69,8 @@ const st = {
   onDone: null,
   defaults: null, // the settings new reels get (from /catalog)
   look: loadLook() || { preset: 'centered', edits: {} }, // edits: dim, position, size, words over the preset
+  footage: loadFootage(), // footage focus: categories and topics the suggestions favour (or only use)
+  focusCount: null,
 };
 
 // The settings the drafts are made with: default, then the preset, then the quick changes.
@@ -88,6 +95,7 @@ export function openBulk({ onDone, view } = {}) {
   d.showModal();
   document.documentElement.classList.add('drawer-open');
   loadBucket(view === 'bucket');
+  loadOptions().then(() => { renderFocus(); recount(); });
   if (!st.lists) loadLists();
   if (!st.defaults) {
     api('/catalog').then((c) => { st.defaults = c.default_settings; renderTray(); }).catch(() => {});
@@ -339,6 +347,11 @@ function renderTray() {
       : `<div class="bk-tray-empty">${I.spark}<p>Click videos to select them. Select from several lists and folders; they
           all go in one batch.</p></div>`}</div>
     ${lookHtml(items)}
+    <div class="bk-look bk-focus">
+      <div class="bk-look-head"><h4>Footage</h4><small class="muted">${esc(summary(st.footage))}</small></div>
+      <p class="muted small bk-focus-intro">Footage is matched to what is said. Choose categories or topics to favour them.</p>
+      <div id="bk-focus">${focusHtml(st.footage, st.focusCount)}</div>
+    </div>
     <div class="bk-opts">
       <label class="field"><span>Batch name</span>
         <input id="bk-name" type="text" maxlength="120" value="${esc(st.name)}" placeholder="Shown above your reels" autocomplete="off"></label>
@@ -448,7 +461,7 @@ async function generate() {
       source_kind: one ? one.kind : 'files',
       source_ref: one ? one.ref : null,
       skip_made: st.skipMade,
-      settings: st.defaults ? lookSettings() : null,
+      settings: { ...(st.defaults ? lookSettings() : {}), footage: st.footage },
       clear_bucket: st.clearBucket,
       items: items.map((x) => ({ path: x.path, title: x.title, download_file_id: x.download_file_id || null })),
     });
@@ -474,10 +487,35 @@ async function generate() {
   }
 }
 
+/* ---------- footage focus ---------- */
+function renderFocus() {
+  const el = $('#bk-focus');
+  if (!el) return;
+  el.innerHTML = focusHtml(st.footage, st.focusCount);
+  const head = el.parentElement.querySelector('.bk-look-head small');
+  if (head) head.textContent = summary(st.footage);
+}
+
+function recount() { countLater(st.footage, (n) => { st.focusCount = n; renderFocus(); }); }
+
+function onFocus(e) {
+  if (!e.target.closest('#bk-focus')) return false;
+  const next = focusEvent(e, st.footage);
+  if (!next) return false;
+  st.footage = next;
+  localStorage.setItem('rgBulkFootage', JSON.stringify(next));
+  st.focusCount = isSet(next) ? st.focusCount : null;
+  renderFocus();
+  recount();
+  if (e.type === 'keydown') $('#bk-focus [data-fadd]')?.focus();
+  return true;
+}
+
 /* ---------- events ---------- */
 const dlg = $('#bulk');
 dlg.addEventListener('click', (e) => {
   if (e.target === dlg) { close(); return; }
+  if (onFocus(e)) return;
   const t = e.target.closest('button, input[type=checkbox]');
   if (!t) return;
   if (t.dataset.bucket !== undefined) { openBucket(); return; }
@@ -533,11 +571,13 @@ dlg.addEventListener('input', (e) => {
   }
 });
 dlg.addEventListener('change', (e) => {
+  if (onFocus(e)) return;
   if (e.target.id === 'bk-skip') st.skipMade = e.target.checked;
   if (e.target.id === 'bk-clear-bucket') st.clearBucket = e.target.checked;
   if (e.target.dataset.tune === 'dim') { saveLook(); renderTray(); } // the preset card notes "Changed below"
 });
 dlg.addEventListener('keydown', (e) => {
+  if (onFocus(e)) return;
   if (e.target.id === 'bk-path' && e.key === 'Enter') { e.preventDefault(); openFolder(e.target.value.trim()); }
   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); generate(); }
   if ((e.metaKey || e.ctrlKey) && e.key === 'a' && !['INPUT', 'TEXTAREA'].includes(e.target.tagName)) {

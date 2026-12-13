@@ -134,9 +134,16 @@ class ReelWorker:
         store.update_job(job["id"], step="Finding footage")
         settings = effects.clean_settings(project.get("settings"))
         wanted = None if only is None else {int(only)}
+        # "rerank" (the footage focus changed): score the keywords the model already gave, without asking it again
+        cached = project.get("keywords") or []
+        targets = range(len(segments)) if wanted is None else sorted(wanted)
+        reuse = params.get("rerank") and len(cached) >= len(segments) and all(cached[i] for i in targets)
         try:
-            with gpu.model_lock:
-                found = matcher.keywords(segments, wanted)
+            if reuse:
+                found = {i: cached[i] for i in targets}
+            else:
+                with gpu.model_lock:
+                    found = matcher.keywords(segments, wanted)
         except analyzer.EngineUnavailable as e:
             wait = RETRY_SECONDS[min(self._ai_failures, len(RETRY_SECONDS) - 1)]
             self._ai_failures += 1
@@ -151,7 +158,10 @@ class ReelWorker:
         self._ai_failures = 0
 
         slots = timeline.slots(segments, project["duration"])
-        ranked = {i: matcher.rank(info, settings["aspect"], slots[i][1] - slots[i][0]) for i, info in found.items()}
+        focus = matcher.focus_videos(settings["footage"])
+        ranked = {i: matcher.rank(info, settings["aspect"], slots[i][1] - slots[i][0], focus=focus,
+                                  only=settings["footage"]["only"], seed=i)
+                  for i, info in found.items()}
 
         # The project may have been edited while the model was working: apply to the newest version.
         project = store.get_project(project["id"])
@@ -190,6 +200,8 @@ class ReelWorker:
         empty = [i for i in found if not ranked.get(i)]
         note = (f"No library footage matched {len(empty)} of {len(segments)} segments: search the library for them."
                 if empty else None)
+        if focus is not None and not focus:
+            note = "No analyzed footage is in the chosen categories or topics: change the footage focus."
         store.update_project(project["id"], {"keywords": keywords, "timeline": clips, "stage": "ready", "note": note})
         store.finish_job(job["id"], "done")
         log.info("footage suggested for reel %s (%d segments)", project["id"], len(found))

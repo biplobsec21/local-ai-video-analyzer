@@ -9,6 +9,8 @@ import subprocess
 import threading
 import time
 
+from .. import analyzer
+
 ASPECTS = {
     "9:16": {"label": "Vertical 9:16", "width": 1080, "height": 1920},
     "1:1": {"label": "Square 1:1", "width": 1080, "height": 1080},
@@ -175,7 +177,23 @@ DEFAULT_SETTINGS = {
         "box_opacity": 0,
     },
     "overlays": [],
+    # Footage focus: suggestions favour these library categories and topic words ("flower", "mosque"), or with
+    # "only" use nothing else. Like overlays it belongs to one reel (set in the bulk panel or the editor).
+    "footage": {"categories": [], "topics": [], "only": False},
 }
+TOPICS_MAX = 12
+
+
+def clean_footage(raw) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    cats = [c for c in dict.fromkeys(raw.get("categories") or []) if c in analyzer.CATEGORY_GUIDE]
+    topics = []
+    for t in raw.get("topics") or []:
+        t = " ".join(str(t).lower().replace("_", " ").split())[:30]
+        if len(t) >= 2 and t not in topics:
+            topics.append(t)
+    topics = topics[:TOPICS_MAX]
+    return {"categories": cats, "topics": topics, "only": bool(raw.get("only")) and bool(cats or topics)}
 
 
 def _pick(value, allowed, default):
@@ -225,6 +243,7 @@ def clean_settings(raw: dict | None, base: dict | None = None) -> dict:
         "box_opacity": round(_num(sub_raw.get("box_opacity"), 0, 100, sub_base.get("box_opacity", 0))),
     }
     out["overlays"] = clean_overlays(raw.get("overlays"))  # belong to one reel: never taken from the defaults
+    out["footage"] = clean_footage(raw.get("footage"))  # the same
     return out
 
 

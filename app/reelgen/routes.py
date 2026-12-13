@@ -84,6 +84,22 @@ class SettingsBody(BaseModel):
     settings: dict
 
 
+@router.get("/footage-focus")
+def footage_focus():
+    """What the footage focus can be: library categories and common topics, with their video counts."""
+    return matcher.focus_options()
+
+
+class FocusBody(BaseModel):
+    footage: dict
+
+
+@router.post("/footage-focus/count")
+def footage_focus_count(body: FocusBody):
+    """How many analyzed videos a footage focus covers."""
+    return {"count": matcher.focus_count(effects.clean_footage(body.footage))}
+
+
 @router.put("/defaults")
 def save_defaults(body: SettingsBody):
     clean = {**effects.clean_settings(body.settings), "overlays": []}  # text and shapes belong to one reel
@@ -430,6 +446,7 @@ def transcribe_again(project_id: int, body: RetranscribeBody):
 class SuggestBody(BaseModel):
     segment: int | None = None
     replace_manual: bool = False
+    rerank: bool = False  # only the footage focus changed: reuse the keywords the AI already gave
 
 
 @router.post("/projects/{project_id}/suggest")

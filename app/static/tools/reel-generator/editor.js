@@ -5,6 +5,7 @@ import {
   $, $$, API, ApiError, api, askExport, clock, confirmBox, esc, send, stream, thumb, timeLeft, toast,
 } from './common.js';
 import { Preview, playback } from './preview.js';
+import { EMPTY as NO_FOCUS, countLater, focusEvent, focusHtml, loadOptions, summary } from './focus.js';
 import { MAX_OVERLAYS, OverlayStage, label, newOverlay, uid, visibleAt } from './overlays.js';
 
 const MIN_CLIP = 0.1;
@@ -24,6 +25,7 @@ const ed = {
   undo: [], redo: [], seq: 0, savedSeq: 0, saveTimer: 0, layoutTimer: 0, saving: false, conflict: false,
   peaks: null, pps: 10, zoom: 0, locked: false, jobs: [], pollTimer: 0, exportJob: null,
   search: { q: '', category: '', items: [], total: 0, loading: false, done: false },
+  focus: { open: false, count: null, applied: null }, // footage focus box: open, its video count, the focus last suggested with
   typing: false,
 };
 
@@ -83,6 +85,7 @@ export async function openEditor(id) {
     id, open: true, undo: [], redo: [], seq: 0, savedSeq: 0, sel: -1, seg: -1, ov: null, conflict: false, locked: false,
     peaks: null, layout: null, exportJob: null, jobs: [], zoom: 0,
     search: { q: '', category: '', items: [], total: 0, loading: false, done: false },
+    focus: { open: false, count: null, applied: null },
   });
   $('#zoom').value = 0;
   $('#ed-saved').textContent = ''; // not the state of the reel open before
@@ -819,6 +822,7 @@ function renderFootage() {
   } else {
     html += '<section class="insp"><p class="muted">Select a clip on the timeline, or pick one below to fill the reel.</p></section>';
   }
+  html += focusBox();
   if (seg) {
     const list = (ed.suggestions[segIdx] || []).map((s) => ({ ...s, video: ed.videos[s.video_id] })).filter((s) => s.video);
     html += `<section class="sugg"><div class="sec-head"><h3>Suggested for segment ${segIdx + 1}</h3>
@@ -845,6 +849,37 @@ function renderFootage() {
   renderResults();
   if (keep) { const q = $('#lib-q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
   if (!ed.search.done && !ed.search.loading) runSearch();
+}
+
+/* Footage focus: categories and topics this reel's suggestions favour. Changing it saves with the reel;
+   "Suggest again" re-scores every segment with it (the AI's keywords are kept, so it's quick). */
+function focusBox() {
+  const f = ed.settings.footage || NO_FOCUS;
+  const changed = ed.focus.applied !== null && JSON.stringify(f) !== ed.focus.applied;
+  return `<details class="focus-box" id="focus-box" ${ed.focus.open ? 'open' : ''}>
+    <summary><span><b>Footage focus</b><small class="muted">${esc(summary(f))}</small></span>
+      ${changed ? '<span class="focus-pending">Not applied yet</span>' : ''}</summary>
+    <div class="focus-body">${focusHtml(f, ed.focus.count)}
+      <button class="btn small ${changed ? 'primary' : ''}" data-a="refocus" ${ed.locked ? 'disabled' : ''}
+        title="Suggest footage again for every segment with this focus (clips you picked stay)">Suggest again with this focus</button>
+    </div>
+  </details>`;
+}
+
+function setFocus(next) {
+  if (ed.focus.applied === null) ed.focus.applied = JSON.stringify(ed.settings.footage || NO_FOCUS);
+  change(() => { ed.settings.footage = next; }, { settings: true });
+  countLater(next, (n) => { ed.focus.count = n; if (ed.tab === 'footage') renderFootage(); });
+}
+
+function onFocusEvent(e) {
+  if (!e.target.closest('#focus-box .focus-body')) return false;
+  const next = focusEvent(e, ed.settings.footage);
+  if (!next) return false;
+  if (ed.locked) { e.preventDefault(); toast('Wait until the footage suggestions are done', { bad: true }); return true; }
+  setFocus(next);
+  if (e.type === 'keydown') $('#focus-box [data-fadd]')?.focus();
+  return true;
 }
 
 function renderResults() {
@@ -886,7 +921,19 @@ $('#tab-footage').addEventListener('input', (e) => {
     preview.seek(Math.min(Math.max(preview.time, c.start), c.end - 0.05));
   }
 });
+$('#tab-footage').addEventListener('toggle', (e) => {
+  if (e.target.id !== 'focus-box' || e.target.open === ed.focus.open) return; // redrawing an open box fires it too
+  ed.focus.open = e.target.open;
+  if (ed.focus.open) {
+    loadOptions().then(() => {
+      if (ed.tab === 'footage') renderFootage();
+      countLater(ed.settings.footage, (n) => { ed.focus.count = n; if (ed.tab === 'footage') renderFootage(); });
+    });
+  }
+}, true);
+$('#tab-footage').addEventListener('keydown', (e) => { onFocusEvent(e); });
 $('#tab-footage').addEventListener('change', (e) => {
+  if (onFocusEvent(e)) return;
   if (e.target.id === 'lib-cat') { ed.search.category = e.target.value; runSearch(); }
   if (e.target.id === 'inpoint' && ed.inpointBefore) {
     const before = ed.inpointBefore;
@@ -897,6 +944,7 @@ $('#tab-footage').addEventListener('change', (e) => {
   }
 });
 $('#tab-footage').addEventListener('click', async (e) => {
+  if (onFocusEvent(e)) return;
   const use = e.target.closest('[data-use]');
   const add = e.target.closest('[data-add]');
   const a = e.target.closest('[data-a]');
@@ -909,7 +957,16 @@ $('#tab-footage').addEventListener('click', async (e) => {
   else if (act === 'left') moveClip(-1);
   else if (act === 'right') moveClip(1);
   else if (act === 'remove') removeClip();
-  else if (act === 'refresh' || act === 'refresh-all') {
+  else if (act === 'refocus') {
+    if (ed.seq !== ed.savedSeq) await save();
+    try {
+      await send(`/projects/${ed.id}/suggest`, 'POST', { rerank: true });
+      ed.focus.applied = JSON.stringify(ed.settings.footage || NO_FOCUS);
+      ed.locked = true;
+      showNote();
+      poll();
+    } catch (err) { toast(err.message, { bad: true }); }
+  } else if (act === 'refresh' || act === 'refresh-all') {
     if (ed.seq !== ed.savedSeq) await save();
     const segIdx = ed.seg >= 0 ? ed.seg : segAt(preview.time);
     try {

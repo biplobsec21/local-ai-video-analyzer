@@ -685,3 +685,42 @@ dialog[open] { animation: pop .16s var(--ease); }
 /* the bucket: videos set aside in Footage Analyzer → Downloads */
 .bk-src-bucket { margin-bottom: 6px; }
 .bk-title h3 .ic { width: 18px; height: 18px; vertical-align: -3px; margin-right: 4px; }
+
+/* footage focus: categories and topics the suggestions favour (bulk panel and the editor's Footage tab) */
+.fc-label { font-size: 12px; font-weight: 600; margin: 4px 0 0; }
+.fc-label .muted { font-weight: 400; }
+.fc-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.fc-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 99px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; font-size: 12.5px;
+}
+.fc-chip em { font-style: normal; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fc-chip:hover { border-color: var(--accent); }
+.fc-chip.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink, #fff); }
+.fc-chip.on em { color: inherit; opacity: .8; }
+.fc-add {
+  width: 140px; padding: 4px 10px; border-radius: 99px; border: 1px dashed var(--line); background: transparent;
+  color: var(--ink); font: inherit; font-size: 12.5px;
+}
+.fc-add:focus { outline: none; border-style: solid; border-color: var(--accent); }
+.fc-only { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; margin-top: 4px; cursor: pointer; }
+.fc-only small { display: block; font-size: 11.5px; }
+.fc-only input { margin-top: 3px; accent-color: var(--accent); }
+.fc-sum { margin: 0; }
+.fc-sum .link, .focus-box .link { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; }
+.bk-focus-intro { margin: -4px 0 0; }
+.bk-focus .bk-look-head small { max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.focus-box { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 14px; background: var(--panel); }
+.focus-box > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; cursor: pointer;
+  list-style: none;
+}
+.focus-box > summary::-webkit-details-marker { display: none; }
+.focus-box > summary > span:first-child { display: grid; gap: 1px; }
+.focus-box > summary small { font-size: 12px; }
+.focus-box > summary::after { content: "▾"; color: var(--muted); margin-left: auto; transition: transform .15s; }
+.focus-box[open] > summary::after { transform: rotate(180deg); }
+.focus-body { display: grid; gap: 8px; padding: 0 14px 14px; }
+.focus-body > .btn { justify-self: start; margin-top: 4px; }
+.focus-pending { font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 99px; background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); white-space: nowrap; }

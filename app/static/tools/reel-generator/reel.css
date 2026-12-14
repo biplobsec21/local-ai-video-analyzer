@@ -584,7 +584,8 @@ html.drawer-open { overflow: hidden; }
 .bk-tray-empty .ic { width: 26px; height: 26px; color: var(--accent); }
 .bk-tray-empty p { font-size: 13px; }
 .bk-opts { display: grid; gap: 12px; padding: 14px 18px; border-top: 1px solid var(--line); }
-.bk-mode { padding: 14px 18px; border-top: 1px solid var(--line); }
+.bk-mode { padding: 14px 18px; border-top: 1px solid var(--line); display: grid; gap: 10px; }
+.bk-warn { margin: 0; padding: 9px 11px; border-radius: 10px; background: var(--warn-soft); color: var(--warn); font-size: 12.5px; }
 .bk-mode .bk-check { align-items: flex-start; }
 .bk-mode .bk-check small { display: block; font-weight: 400; margin-top: 2px; }
 .bk-focus.off > :not(.bk-look-head) { display: none; }

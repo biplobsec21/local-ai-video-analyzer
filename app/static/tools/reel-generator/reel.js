@@ -44,6 +44,10 @@ async function loadStatus() {
   try { state.status = await api('/status'); } catch { return; }
   const w = [];
   if (state.status.db_error) w.push(`<div class="warn"><b>The Reel Generator can't start.</b> ${esc(state.status.db_error)}</div>`);
+  // The page is read fresh from disk, the server's code only when it starts: after an update they can differ.
+  if (state.status.restart_needed || !(state.status.features || []).includes('original')) {
+    w.push('<div class="warn"><b>Restart the app to finish updating it.</b> It was updated while it was running, so new options (such as <b>Keep each video as it is</b> and groups) are ignored until it starts again. Quit it and open it again, or in the Terminal that runs it press Ctrl+C and start it again.</div>');
+  }
   if (!state.status.transcribe) w.push(`<div class="warn"><b>Transcription is not available.</b> ${esc(state.status.transcribe_hint || '')}</div>`);
   if (!state.status.ffmpeg) w.push(`<div class="warn"><b>Export needs the full ffmpeg.</b> ${esc(state.status.ffmpeg_hint || '')}</div>`);
   $('#warnings').innerHTML = w.join('');

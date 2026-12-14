@@ -83,6 +83,26 @@ def default_settings() -> dict:
 
 # ---------- status and catalog ----------
 
+STARTED = time.time()  # when this server loaded its code
+APP_DIR = Path(__file__).resolve().parent.parent
+_stale: dict = {"at": 0.0, "value": False}
+
+
+def code_changed() -> bool:
+    """Has the app's Python code changed on disk since this server started? Then the page (read fresh from disk)
+    is newer than the server running it, and new options are ignored until the app is restarted. Looked at every
+    30 seconds at most."""
+    if time.time() - _stale["at"] > 30:
+        newest = 0.0
+        for f in APP_DIR.rglob("*.py"):
+            try:
+                newest = max(newest, f.stat().st_mtime)
+            except OSError:
+                continue
+        _stale.update(at=time.time(), value=newest > STARTED + 1)
+    return _stale["value"]
+
+
 @router.get("/status")
 def status():
     ffmpeg = config.ffmpeg_libass()
@@ -95,6 +115,8 @@ def status():
         "transcribe_hint": reason,
         "current": {"id": cur["id"], "kind": cur["kind"], "project_id": cur["project_id"]} if cur else None,
         "db_error": store.MIGRATION_ERROR,
+        "restart_needed": code_changed(),  # the app was updated while it ran
+        "features": ["original", "groups"],  # what this server knows, for the page to check
         **({} if store.MIGRATION_ERROR else {
             "export_folder": store.get_setting("export_folder") or str(config.REEL_EXPORT_DIR),
             **store.queue_counts(),

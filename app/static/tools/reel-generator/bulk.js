@@ -69,6 +69,7 @@ const st = {
   original: localStorage.getItem('rgBulkOriginal') === '1', // keep each video's own picture, no footage (remembered)
   tags: [], // groups to put the drafts in
   allTags: [], // groups that exist, to choose from
+  serverOld: false, // the app's server is older than this page: it would ignore the new options
   busy: false,
   onDone: null,
   defaults: null, // the settings new reels get (from /catalog)
@@ -114,6 +115,8 @@ export function openBulk({ onDone, view } = {}) {
   loadBucket(view === 'bucket');
   loadOptions().then(() => { renderFocus(); recount(); });
   api('/tags').then((r) => { st.allTags = r.tags || []; renderTray(); }).catch(() => {});
+  api('/status').then((s) => { st.serverOld = Boolean(s.restart_needed) || !(s.features || []).includes('original'); renderTray(); })
+    .catch(() => {});
   if (!st.lists) loadLists();
   if (!st.defaults) {
     api('/catalog').then((c) => { st.defaults = c.default_settings; renderTray(); }).catch(() => {});
@@ -365,6 +368,7 @@ function renderTray() {
       : `<div class="bk-tray-empty">${I.spark}<p>Click videos to select them. Select from several lists and folders; they
           all go in one batch.</p></div>`}</div>
     <div class="bk-mode">
+      ${st.serverOld ? '<p class="bk-warn"><b>Restart the app first.</b> It was updated while running, so it would ignore <b>Keep each video as it is</b> and groups and match footage anyway.</p>' : ''}
       <label class="bk-check"><input type="checkbox" id="bk-original" ${st.original ? 'checked' : ''}>
         <span>Keep each video as it is <small class="muted">No library footage is matched: the reel uses the video's own
           picture and sound, transcribed for subtitles. You edit it in the editor (subtitles, text, your watermark, cuts).
@@ -510,6 +514,10 @@ async function generate() {
       st.picked.clear();
       st.nameTouched = false;
       close();
+      if ((st.original || st.tags.length) && !('matched' in r)) { // an older server: it ignored both
+        toast('The app is running an older version, so these reels were matched with footage and not put in groups. '
+          + 'Restart the app; then in each reel press “Use the original video”.', { bad: true });
+      }
       const sound = r.matched?.length ? ` ${r.matched.length} ha${r.matched.length === 1 ? 's' : 've'} only sound, so footage is matched for ${r.matched.length === 1 ? 'it' : 'them'}.` : '';
       toast(`Generating ${made} draft${made === 1 ? '' : 's'}${skipped ? ` (${skipped} skipped: ${[...new Set(r.skipped.map((s) => s.reason.toLowerCase()))].join(', ')})` : ''}. They fill in below as they're ready.${sound}`);
       st.tags = [];

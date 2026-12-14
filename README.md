@@ -521,7 +521,8 @@ takes it out, and clicking a group name shows that group. A group no reel is in 
 **Look** (in the same panel) sets how every draft looks, with a live preview on the first selected video's cover:
 **Your default** (the look saved with **Use these settings for new reels**), **Centered on dark** (large subtitles in
 the middle over footage darkened by a 55% black layer), **Boxed words** or **Classic bottom**. Then fine-tune the
-**Dark overlay** (0–90%), **Subtitle position**, **Text size** (M, L, XL) and **Words at once**. The choice is
+**Dark overlay** (0–90%), **Show the transcript on the video** (untick it for no subtitles: the transcript is still
+made, for SEO and the editor), **Subtitle position**, **Text size** (M, L, XL) and **Words at once**. The choice is
 remembered for the next batch, and any draft can still be changed in the editor, where **Dark overlay on the
 footage** is under **Look → Make the text stand out**.
 
@@ -597,7 +598,7 @@ put one on the timeline yourself. Reels made before keep their clips; **Suggest 
   **SRT**, **Word SRT** and **TXT** download the transcript with your corrections.
 - **Look** tab: size (vertical 9:16, square 1:1, landscape 16:9), **Fill (crop)** or **Fit + blur** (the whole
   clip over a blurred copy of itself), colour look (None, Warm, Cool, Vivid, Black and white), **Gentle zoom**,
-  **Cut** or **Crossfade** between clips, and the subtitles: font (*Automatic* uses Kohinoor Bangla for Bangla and
+  **Cut** or **Crossfade** between clips, and the subtitles (**Show the transcript on the video** turns them off in the preview and the export): font (*Automatic* uses Kohinoor Bangla for Bangla and
   Geeza Pro for Arabic, Urdu and Persian), text colour, spoken-word colour, position, size, distance from the edge,
   outline, words at once and the pop of the spoken word. **Watermark**: the channel name, its opacity (5–60%) and
   size (1.5–6% of the short side), drawn at the right middle of every frame, over text and shapes and under the

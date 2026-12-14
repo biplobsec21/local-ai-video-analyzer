@@ -86,6 +86,7 @@ function lookSettings() {
   if (e.position) sub.position = e.position;
   if (e.size) sub.size = e.size;
   if (e.words) sub.words = e.words;
+  if (e.show === false) sub.show = false; // the transcript is not written on the video (still used for SEO)
   return merge(merge(st.defaults || { subtitles: {} }, preset.s), { ...(e.dim != null ? { dim: e.dim } : {}), subtitles: sub });
 }
 
@@ -413,7 +414,7 @@ function miniReel(s, pic, big = false) {
   return `<span class="mr${big ? ' big' : ''}" style="--fs:${sub.size || 8}">
       ${pic ? `<img src="${pic}" alt="" loading="lazy">` : '<i class="mr-bg"></i>'}
       <i class="mr-dim" style="opacity:${(s.dim || 0) / 100}"></i>
-      <span class="mr-text" style="top:${top};${box}${stroke}">${words.map((w, i) => `<b style="color:${i === 1 ? COLOR[sub.highlight] || '#FF0' : COLOR[sub.color] || '#fff'}">${w}</b>`).join(' ')}</span>
+      <span class="mr-text" ${sub.show === false ? 'hidden' : ''} style="top:${top};${box}${stroke}">${words.map((w, i) => `<b style="color:${i === 1 ? COLOR[sub.highlight] || '#FF0' : COLOR[sub.color] || '#fff'}">${w}</b>`).join(' ')}</span>
       ${big ? `<span class="mr-wm" style="--wfs:${s.watermark?.size || 3};opacity:${(s.watermark?.opacity || 15) / 100}">${esc(s.watermark?.text || '')}</span>` : ''}
     </span>`;
 }
@@ -442,12 +443,16 @@ function lookHtml(items) {
         <div class="bk-tune-ctl">
           <label class="bk-range"><span>Dark overlay <b>${s.dim ? `${s.dim}%` : 'off'}</b></span>
             <input type="range" min="0" max="90" step="5" value="${s.dim || 0}" data-tune="dim"></label>
+          <label class="bk-check"><input type="checkbox" id="bk-subs" ${sub.show !== false ? 'checked' : ''}>
+            <span>Show the transcript on the video <small class="muted">as subtitles; off: no subtitles</small></span></label>
+          <div class="bk-subopts ${sub.show === false ? 'off' : ''}">
           <div class="bk-field"><span>Subtitle position</span>
             <div class="bk-seg">${Object.entries(POS).map(([k, v]) => `<button type="button" class="${sub.position === k ? 'on' : ''}" data-tune="position" data-v="${k}">${v}</button>`).join('')}</div></div>
           <div class="bk-field"><span>Text size</span>
             <div class="bk-seg">${Object.entries(SIZES).map(([k, v]) => `<button type="button" class="${Number(k) === sizeKey ? 'on' : ''}" data-tune="size" data-v="${k}">${v}</button>`).join('')}</div></div>
           <div class="bk-field"><span>Words at once</span>
             <div class="bk-seg">${[1, 2, 3, 4].map((k) => `<button type="button" class="${sub.words === k ? 'on' : ''}" data-tune="words" data-v="${k}">${k}</button>`).join('')}</div></div>
+          </div>
           <label class="bk-field"><span>Channel name <small class="muted">a faint watermark at the right middle</small></span>
             <input id="bk-wm" type="text" maxlength="40" value="${esc(s.watermark?.text || '')}" placeholder="@yourchannel" autocomplete="off" spellcheck="false"></label>
         </div>
@@ -632,6 +637,13 @@ dlg.addEventListener('change', (e) => {
   if (e.target.id === 'bk-seo') { st.seo = e.target.checked; localStorage.setItem('rgBulkSeo', st.seo ? '1' : '0'); renderTray(); }
   if (e.target.id === 'bk-original') { st.original = e.target.checked; localStorage.setItem('rgBulkOriginal', st.original ? '1' : '0'); renderTray(); }
   if (e.target.dataset.tune === 'dim') { saveLook(); renderTray(); } // the preset card notes "Changed below"
+  if (e.target.id === 'bk-subs') {
+    const edits = { ...st.look.edits };
+    if (e.target.checked) delete edits.show; else edits.show = false; // on is every preset's own setting
+    st.look.edits = edits;
+    saveLook();
+    renderTray();
+  }
   if (e.target.id === 'bk-wm' && st.defaults) saveWatermark();
 });
 /* Groups: Return or a comma adds what is typed; Backspace in an empty box takes the last one off. */

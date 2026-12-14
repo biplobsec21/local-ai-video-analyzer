@@ -1435,7 +1435,10 @@ function renderLook() {
       ${s.transition === 'crossfade' ? `<label class="range">Crossfade <b>${s.transition_seconds.toFixed(1)} s</b>
         <input type="range" min="0.1" max="1.5" step="0.1" value="${s.transition_seconds}" data-num="transition_seconds"></label>` : ''}
     </section>
-    <section class="look-sec"><h3>Subtitles <label class="switch-l"><input type="checkbox" data-bool="subtitles.show" ${sub.show ? 'checked' : ''}> Show</label></h3>
+    <section class="look-sec"><h3>Subtitles</h3>
+      <label class="check sub-show"><input type="checkbox" data-bool="subtitles.show" ${sub.show ? 'checked' : ''}>
+        <span>Show the transcript on the video <small class="muted">${sub.show ? 'as subtitles, set below' : 'off: no subtitles in the preview or the export'}</small></span></label>
+      <div class="sub-opts ${sub.show ? '' : 'off'}">
       <label class="lbl" for="font-pick">Font</label>
       <select id="font-pick" data-sel="subtitles.font">${fontOptions(sub.font)}</select>
       <p class="font-sample" style="font-family:${esc(fontCss(sub.font))}">${esc(fontSample())}</p>
@@ -1447,6 +1450,7 @@ function renderLook() {
       <label class="range">Outline <b>${sub.outline}</b><input type="range" min="0" max="12" step="0.5" value="${sub.outline}" data-num="subtitles.outline"></label>
       <label class="range">Words at once <b>${sub.words}</b><input type="range" min="1" max="6" step="1" value="${sub.words}" data-num="subtitles.words"></label>
       <label class="check"><input type="checkbox" data-bool="subtitles.pop" ${sub.pop ? 'checked' : ''}> The spoken word pops</label>
+      </div>
     </section>
     <section class="look-sec"><h3>Make the text stand out</h3>
       <label class="range">Dark overlay on the footage <b>${s.dim ? `${s.dim}%` : 'off'}</b>

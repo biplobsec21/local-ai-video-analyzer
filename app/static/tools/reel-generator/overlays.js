@@ -10,7 +10,8 @@ export const FONT_FACTOR = 0.86; // CSS px per libass font-size unit (the subtit
 export const MAX_OVERLAYS = 40;
 export const FADE = 0.25; // s, overlays.FADE_MS
 export const BLUR_SIGMA = 30; // the strongest blur, px at 1080 (effects.BLUR_SIGMA)
-const boxed = (o) => o.kind !== 'text'; // a rectangle or a blur: a box with a size
+const boxed = (o) => o.kind !== 'text'; // a rectangle, a blur or an image: a box with a size
+const CORNERS = ['nw', 'ne', 'se', 'sw'];
 const SNAP = 6; // px on screen
 const MIN_SHARE = 0.02;
 const KEEP = 0.04; // share of the frame a dragged box keeps on screen
@@ -19,11 +20,19 @@ const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
 
-export function newOverlay(kind, { t, duration, settings }) {
+export function newOverlay(kind, { t, duration, settings, ...extra }) {
   const start = t < duration - 0.5 ? Math.round(t * 10) / 10 : 0;
   const base = { id: uid(), kind, start, end: duration, opacity: 100, fade: false };
   if (kind === 'rect') {
     return { ...base, x: 0.2, y: 0.42, w: 0.6, h: 0.16, fill: '#000000', opacity: 60, radius: 30, stroke: 0, stroke_color: '#FFFFFF' };
+  }
+  if (kind === 'image') { // `picture`: {src, width, height, name} from the upload; a width of 40%, its own shape
+    const { picture: p, width: W = 1080, height: H = 1920 } = extra;
+    const w = 0.4;
+    const ar = p.width / p.height;
+    const h = Math.min(0.9, (w * W) / ar / H);
+    return { ...base, start: 0, end: duration, x: (1 - w) / 2, y: (1 - h) / 2, w, h: Math.round(h * 10000) / 10000,
+      ar, src: p.src, name: p.name || '' };
   }
   if (kind === 'blur') { // a channel name or a logo is usually there all the time: the whole reel
     return { ...base, start: 0, end: duration, x: 0.3, y: 0.46, w: 0.4, h: 0.08, strength: 60 };
@@ -45,6 +54,7 @@ export function fadeAt(o, t) {
 export function label(o) {
   if (o.kind === 'rect') return 'Rectangle';
   if (o.kind === 'blur') return 'Blur';
+  if (o.kind === 'image') return o.name ? `Image · ${o.name}` : 'Image';
   const line = (o.text || '').split('\n').find((x) => x.trim()) || 'Empty text';
   return line.length > 40 ? `${line.slice(0, 40)}…` : line;
 }
@@ -94,9 +104,15 @@ export class OverlayStage {
   render(vis, s, W, H) {
     const scale = W / s.width;
     const short = Math.min(s.width, s.height);
-    const html = vis.map((o) => {
+    // blurs work on the footage, under every other layer (as in the export): drawn first, so they blur only it
+    const order = [...vis.filter((o) => o.kind === 'blur'), ...vis.filter((o) => o.kind !== 'blur')];
+    const html = order.map((o) => {
       const op = (o.opacity / 100) * fadeAt(o, this.t);
       const sel = o.id === s.selected ? ' sel' : '';
+      if (o.kind === 'image') {
+        return `<img class="ov ov-img${sel}" data-ov="${o.id}" src="${esc(this.h.image(o.src))}" alt="" draggable="false"
+          style="left:${o.x * W}px;top:${o.y * H}px;width:${o.w * W}px;height:${o.h * H}px;opacity:${op}">`;
+      }
       if (o.kind === 'blur') { // the same blur the export uses, scaled to the preview
         const px = BLUR_SIGMA * (o.strength / 100) * (short / 1080) * scale;
         const f = `blur(${px.toFixed(1)}px)`;
@@ -131,7 +147,7 @@ export class OverlayStage {
     if (!el) return;
     const lr = this.layer.getBoundingClientRect();
     const r = el.getBoundingClientRect();
-    const handles = boxed(o) ? HANDLES : ['nw', 'ne', 'se', 'sw'];
+    const handles = o.kind === 'image' || o.kind === 'text' ? CORNERS : HANDLES;
     const f = document.createElement('div');
     f.className = `ov-frame ${o.kind}`;
     f.style.cssText = `left:${r.left - lr.left}px;top:${r.top - lr.top}px;width:${r.width}px;height:${r.height}px`;
@@ -210,7 +226,7 @@ export class OverlayStage {
         if (hd.includes('e')) w = start.w + dx;
         if (hd.includes('n')) { y = start.y + dy; h = start.h - dy; }
         if (hd.includes('s')) h = start.h + dy;
-        if (ev.shiftKey && hd.length === 2) { // keep the shape
+        if ((ev.shiftKey || o.kind === 'image') && hd.length === 2) { // keep the shape (an image always does)
           const k = Math.max(w / start.w, h / start.h);
           if (hd.includes('w')) x = start.x + start.w - start.w * k;
           if (hd.includes('n')) y = start.y + start.h - start.h * k;

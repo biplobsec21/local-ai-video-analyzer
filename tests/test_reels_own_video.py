@@ -16,12 +16,13 @@ os.environ["ANALYZER_DATA_DIR"] = tempfile.mkdtemp(prefix="reels-tests-")  # nev
 
 import sys
 
-from app import db
+from app import config, db
 from app.reelgen import effects, render, routes, store, timeline
 
 worker = sys.modules["app.reelgen.worker"]  # the module (the package's `worker` is the running queue)
 
 FFMPEG = shutil.which("ffmpeg")
+FFMPEG_ASS = config.ffmpeg_libass()  # the export's ffmpeg, with the subtitle filter
 
 
 def make(path: Path, video: bool, seconds: float = 3.0) -> Path:
@@ -231,3 +232,66 @@ class Blur(unittest.TestCase):
         self.assertGreater(sharp(plain, 10, 170, 10, 310), 50)
         self.assertLess(sharp(blurred, 10, 170, 10, 310), sharp(plain, 10, 170, 10, 310) / 4)  # inside: no sharp edges
         self.assertEqual(sharp(blurred, 190, 350, 330, 630), sharp(plain, 190, 350, 330, 630))  # outside: untouched
+
+
+class ImageLayers(unittest.TestCase):
+    """Image layers (Text & shapes → Add image), and layers stacking in the order of the list."""
+
+    @classmethod
+    def setUpClass(cls):
+        store.init()
+
+    def test_an_image_layer_needs_its_picture(self):
+        ok = effects.clean_overlays([{"kind": "image", "src": "0123abcd4567.png", "x": 0.1, "y": 0.1, "w": 0.3, "h": 0.2,
+                                      "ar": 1.5, "name": "logo"}])
+        self.assertEqual((ok[0]["src"], ok[0]["ar"], ok[0]["name"]), ("0123abcd4567.png", 1.5, "logo"))
+        for bad in ("../etc/passwd", "x.png", "0123abcd4567.gif", None):
+            self.assertEqual(effects.clean_overlays([{"kind": "image", "src": bad}]), [])
+
+    def test_layers_stack_in_the_order_of_the_list(self):
+        ovs = [{"kind": "rect", "id": "a"}, {"kind": "text", "id": "b"}, {"kind": "blur", "id": "c"},
+               {"kind": "image", "id": "d"}, {"kind": "text", "id": "e"}]
+        passes = render.layer_passes(ovs)
+        self.assertEqual([(k, [o["id"] for o in run]) for k, run in passes], [("text", ["a", "b"]), ("image", ["d"]), ("text", ["e"])])
+
+    def test_the_picture_is_recognised_by_its_bytes(self):
+        self.assertEqual(routes.image_kind(b"\x89PNG\r\n\x1a\n...."), ".png")
+        self.assertEqual(routes.image_kind(b"\xff\xd8\xff\xe0...."), ".jpg")
+        self.assertEqual(routes.image_kind(b"RIFF\x00\x00\x00\x00WEBPVP8 "), ".webp")
+        self.assertIsNone(routes.image_kind(b"GIF89a......"))
+        self.assertIsNone(routes.layer_image_path(1, "../reels.db"))
+
+    @unittest.skipUnless(FFMPEG_ASS, "needs the ffmpeg with subtitles (libass)")
+    def test_an_image_is_laid_over_a_text_box_and_under_the_next(self):
+        pid = store.create_project("layers", "l.mp4", 2, effects.clean_settings(None))
+        folder = store.project_dir(pid) / "overlays"
+        folder.mkdir(parents=True, exist_ok=True)
+        red = folder / "00112233aabbccdd.png"
+        subprocess.run([FFMPEG, "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=100x100", "-frames:v", "1",
+                        str(red)], check=True, capture_output=True)
+        work = Path(tempfile.mkdtemp(prefix="layers-"))
+        ovs = effects.clean_overlays([
+            {"kind": "rect", "x": 0, "y": 0, "w": 1, "h": 0.5, "fill": "#0000FF", "opacity": 100, "start": 0, "end": 2},  # blue, bottom
+            {"kind": "image", "src": red.name, "x": 0.25, "y": 0.0, "w": 0.5, "h": 0.25, "ar": 1, "start": 0, "end": 2},  # red over it
+            {"kind": "rect", "x": 0.5, "y": 0, "w": 0.5, "h": 0.25, "fill": "#00FF00", "opacity": 100, "start": 0, "end": 2},  # green on top
+        ])
+        from app.reelgen import subtitles
+        lay = {**subtitles.layout(None, effects.clean_settings(None)), "width": 200, "height": 400}
+        steps, out, inputs = render.layers_graph("[0:v]", ovs, lay, 200, 400, "en", pid, work, FFMPEG_ASS, 1)
+        self.assertEqual(len(inputs), 1)
+        args = [FFMPEG_ASS, "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=200x400:d=1"]
+        args += ["-loop", "1", "-t", "1", "-i", inputs[0], "-filter_complex", steps + out + "null[v]", "-map", "[v]",
+                 "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+        img = subprocess.run(args, check=True, capture_output=True, cwd=work).stdout
+
+        def at(x, y):
+            i = (y * 200 + x) * 3
+            return tuple(img[i:i + 3])
+
+        def near(c, want):
+            return all(abs(a - b) < 60 for a, b in zip(c, want, strict=True))
+
+        self.assertTrue(near(at(20, 150), (0, 0, 255)), at(20, 150))   # only the blue box
+        self.assertTrue(near(at(70, 50), (255, 0, 0)), at(70, 50))     # the picture over the blue box
+        self.assertTrue(near(at(130, 50), (0, 255, 0)), at(130, 50))   # the green box over the picture
+        self.assertTrue(near(at(100, 300), (0, 0, 0)), at(100, 300))   # nothing below

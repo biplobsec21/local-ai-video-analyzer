@@ -596,8 +596,14 @@ put one on the timeline yourself. Reels made before keep their clips; **Suggest 
   evenly over the sentence otherwise), change start and end times, split a sentence at the cursor, merge it with
   the next, delete it, or **Add text at playhead**. **Transcribe again** asks first if you corrected anything.
   **SRT**, **Word SRT** and **TXT** download the transcript with your corrections.
-- **Text & shapes** tab: **Add text**, **Add rectangle** and **Add blur** put a layer over the video; drag it on the
-  preview to move it, pull its handles to resize it, and set when it shows. A **blur** hides part of the footage,
+- **Text & shapes** tab: **Add text**, **Add rectangle**, **Add image** and **Add blur** put a layer over the video;
+  drag it on the preview to move it, pull its handles to resize it, and set when it shows (each layer is also a bar on
+  the timeline's **Text & shapes** track: drag it or its ends). **Add image** takes a PNG (its transparent parts stay
+  transparent), JPEG or WebP up to 20 MB, kept in the reel's folder (`overlays/`); it keeps its shape when resized from
+  a corner or when you type its width, shows for the whole reel at first, and has its opacity and a fade.
+  **Replace image** swaps the picture and keeps its place. **Layers** lists them with the front one on top: drag a row
+  up or down (or use ↑ ↓, **To front**, **To back**) to put a layer in front of or behind another; a new layer comes in
+  front. The export stacks them in the same order. Subtitles and your watermark always stay in front of every layer. A **blur** hides part of the footage,
   such as another channel's name, a logo or a face: drag the box over it, fit it with the handles (or type its
   Left, Top, Width and Height), and set **Blur strength**. It covers the whole reel unless you change **When it
   shows**. The preview blurs live; the export blurs that area of the video before the subtitles, text and watermark

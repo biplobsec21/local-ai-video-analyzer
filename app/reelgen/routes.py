@@ -837,6 +837,56 @@ API = "/api/reel-generator"
 THUMB_MAX = 2 * 1024 * 1024  # YouTube's API has long allowed 2 MB; the page makes JPEGs well under it
 THUMB_SOURCE_MAX = 25 * 1024 * 1024
 IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+LAYER_IMAGE_MAX = 20 * 1024 * 1024
+
+
+def image_kind(data: bytes) -> str | None:
+    """The file ending of a PNG, JPEG or WebP picture, from its first bytes (not its name), or None."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    if data[:3] == b"\xff\xd8\xff":
+        return ".jpg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
+
+def layer_image_path(project_id: int, src: str) -> Path | None:
+    """The file of an image layer (in the reel's folder, overlays/), or None for a name that isn't one."""
+    if not effects.IMAGE_NAME.match(src or ""):
+        return None
+    return store.project_dir(project_id) / "overlays" / src
+
+
+@router.post("/projects/{project_id}/images")
+async def layer_image_add(project_id: int, image: UploadFile = File(...)):  # noqa: B008
+    """Keep a picture for an image layer (Text & shapes → Add image): PNG (transparency kept), JPEG or WebP, up to
+    20 MB. -> {src, width, height, name}; the layer itself is saved with the reel's settings."""
+    _project_or_404(project_id)
+    data = await image.read(LAYER_IMAGE_MAX + 1)
+    ext = image_kind(data)
+    if len(data) > LAYER_IMAGE_MAX:
+        raise HTTPException(400, "Use a picture under 20 MB.")
+    if not ext:
+        raise HTTPException(400, "Use a PNG, JPEG or WebP picture.")
+    folder = store.project_dir(project_id) / "overlays"
+    folder.mkdir(parents=True, exist_ok=True)
+    src = os.urandom(8).hex() + ext
+    path = folder / src
+    path.write_bytes(data)
+    w, h = _picture(path)
+    if not w or not h:
+        path.unlink(missing_ok=True)
+        raise HTTPException(400, "That picture could not be read.")
+    return {"src": src, "width": w, "height": h, "name": Path(image.filename or "").stem[:80]}
+
+
+@router.get("/projects/{project_id}/images/{src}")
+def layer_image(project_id: int, src: str):
+    path = layer_image_path(project_id, src)
+    if not path or not path.is_file():
+        raise HTTPException(404, "That picture isn't there any more.")
+    return FileResponse(path, headers={"Cache-Control": "max-age=86400"})
 
 
 def jpeg_size(data: bytes) -> tuple[int, int] | None:

@@ -149,6 +149,7 @@ function setupPreview() {
   stage = new OverlayStage($('#ovl'), {
     state: () => ({ overlays: ovs(), width: outSize().width, height: outSize().height, selected: ed.ov }),
     font: (name) => fontCss(name),
+    image: (src) => `${API}/projects/${ed.id}/images/${src}`,
     select: (id) => selectOverlay(id),
     begin: () => { if (ed.locked) return null; return snapshot(); },
     live: () => syncOverlayFields(),
@@ -447,9 +448,9 @@ function renderOvLane() {
     const end = Math.min(o.end, ed.duration);
     return `<div class="ob ${o.kind} ${o.id === ed.ov ? 'sel' : ''}" data-ob="${o.id}" title="${esc(label(o))} · ${clock(o.start)}–${clock(end)}"
       style="left:${o.start * ed.pps}px;width:${Math.max(6, (end - o.start) * ed.pps)}px;top:${5 + row[i] * OV_ROW}px;--sw:${o.fill || o.color}">
-      <span class="ob-h l" data-edge="start"></span><span class="ob-ic">${o.kind === 'text' ? 'T' : ''}</span>
+      <span class="ob-h l" data-edge="start"></span><span class="ob-ic">${o.kind === 'text' ? 'T' : o.kind === 'image' ? '▣' : o.kind === 'blur' ? '◌' : ''}</span>
       <span class="ob-t">${esc(label(o))}</span><span class="ob-h r" data-edge="end"></span></div>`;
-  }).join('') : '<div class="track-empty ov-empty">Add text or a rectangle in “Text &amp; shapes”</div>';
+  }).join('') : '<div class="track-empty ov-empty">Add text, a shape, an image or a blur in “Text &amp; shapes”</div>';
 }
 
 function drawWave() {
@@ -1207,6 +1208,8 @@ function overlayAction(act, id) {
     change(() => { list.splice(i + 1, 0, copy); ed.ov = copy.id; });
   } else if (act === 'up' && i < list.length - 1) change(() => { [list[i], list[i + 1]] = [list[i + 1], list[i]]; });
   else if (act === 'down' && i > 0) change(() => { [list[i], list[i - 1]] = [list[i - 1], list[i]]; });
+  else if (act === 'front' && i < list.length - 1) change(() => { list.push(...list.splice(i, 1)); });
+  else if (act === 'back' && i > 0) change(() => { list.unshift(...list.splice(i, 1)); });
   else if (act === 'show') preview.seek(o.start);
   else if (act === 'center-h') change(() => { o.x = o.kind !== 'text' ? (1 - o.w) / 2 : 0.5; if (o.kind === 'text') o.align = 'center'; });
   else if (act === 'center-v') change(() => { o.y = o.kind !== 'text' ? (1 - o.h) / 2 : 0.5; });
@@ -1228,23 +1231,28 @@ function renderOverlays(force = false) {
         <b>Add text</b><span class="muted small">A title, a label or a call to action</span></button>
       <button class="ov-tile" type="button" data-o-act="add-rect" ${full}><span class="ov-tile-ic rect"></span>
         <b>Add rectangle</b><span class="muted small">A box, a bar or a frame behind text</span></button>
+      <label class="ov-tile ${full ? 'off' : ''}"><span class="ov-tile-ic image"></span>
+        <b>Add image</b><span class="muted small">A logo, a photo or a sticker (PNG, JPEG, WebP)</span>
+        <input type="file" id="ov-image" accept="image/png,image/jpeg,image/webp" hidden ${full}></label>
       <button class="ov-tile" type="button" data-o-act="add-blur" ${full}><span class="ov-tile-ic blur"></span>
         <b>Add blur</b><span class="muted small">Hide a channel name, a logo or a face in the footage</span></button>
     </div>
     <div class="ov-cols">
       <section class="ov-layers"><h3>Layers <span class="muted small">${list.length ? `${list.length} · top one is in front` : ''}</span></h3>
         ${list.length ? `<ol class="ov-list">${list.map((x, k) => [x, k]).reverse().map(([x, k]) => `
-          <li class="ov-row ${x.id === ed.ov ? 'sel' : ''}" data-o-id="${x.id}">
-            <span class="ov-sw ${x.kind}" style="--c:${x.fill || x.color || 'transparent'}">${x.kind === 'text' ? 'T' : ''}</span>
+          <li class="ov-row ${x.id === ed.ov ? 'sel' : ''}" data-o-id="${x.id}" draggable="true" title="Drag up or down to change the order">
+            <span class="ov-sw ${x.kind}" style="--c:${x.fill || x.color || 'transparent'}">${x.kind === 'text' ? 'T' : x.kind === 'image' ? `<img src="${API}/projects/${ed.id}/images/${esc(x.src)}" alt="">` : ''}</span>
             <span class="ov-name"><span dir="auto">${esc(label(x))}</span><span class="muted small">${clock(x.start)}–${clock(Math.min(x.end, ed.duration))}</span></span>
             <button class="icon-btn" type="button" data-o-act="up" title="Bring forward" aria-label="Bring forward" ${k === list.length - 1 ? 'disabled' : ''}>↑</button>
             <button class="icon-btn" type="button" data-o-act="down" title="Send backward" aria-label="Send backward" ${k === 0 ? 'disabled' : ''}>↓</button>
             <button class="icon-btn" type="button" data-o-act="dup" title="Duplicate (⌘D)" aria-label="Duplicate">⧉</button>
             <button class="icon-btn danger" type="button" data-o-act="del" title="Delete (⌫)" aria-label="Delete">✕</button>
           </li>`).join('')}</ol>
-          <p class="muted small">Drag on the video to move, the handles to resize (⇧ keeps the shape, ⌥ turns off snapping).
-            Arrow keys nudge, ⇧ by 10. Subtitles always stay in front.</p>`
-    : '<p class="muted small">Nothing yet. Add text, a rectangle or a blur, then drag it into place on the video.</p>'}
+          <p class="muted small">The top of the list is in front. Drag a layer up or down the list (or use ↑ ↓) to put it in
+            front of or behind another. On the video, drag to move and pull the handles to resize (⇧ keeps the shape, ⌥ turns
+            off snapping); arrow keys nudge, ⇧ by 10. Subtitles and your watermark always stay in front, and a blur always
+            works on the footage, under every layer.</p>`
+    : '<p class="muted small">Nothing yet. Add text, a rectangle, an image or a blur, then drag it into place on the video.</p>'}
       </section>
       ${o ? overlayInspector(o) : list.length ? '<section class="ov-insp"><p class="muted">Select a layer, or click it on the video, to change it.</p></section>' : ''}
     </div>`;
@@ -1260,7 +1268,10 @@ function overlayInspector(o) {
   const num = (text, field, scale = 100, step = 0.5) => `<label class="num">${text}<input type="number" step="${step}" value="${+(o[field] * scale).toFixed(2)}" data-o="${field}" data-scale="${scale}"></label>`;
   const seg = (field, options) => `<div class="segctl" role="radiogroup">${Object.entries(options).map(([k, l]) =>
     `<button type="button" role="radio" aria-checked="${String(o[field]) === k}" data-o-set="${field}" data-val="${k}">${l}</button>`).join('')}</div>`;
-  const kindPart = o.kind === 'blur' ? `
+  const kindPart = o.kind === 'image' ? `
+      <div class="ov-imgrow"><img src="${API}/projects/${ed.id}/images/${esc(o.src)}" alt="">
+        <label class="btn small">Replace image<input type="file" id="ov-image-replace" accept="image/png,image/jpeg,image/webp" hidden></label></div>
+      <p class="muted small">It keeps its shape when you resize it from a corner. A PNG keeps its transparent parts.</p>` : o.kind === 'blur' ? `
       <p class="muted small">Blurs the video under this box. Drag it over what you want hidden and pull its handles
         to fit. Subtitles, text and your watermark stay sharp on top.</p>
       ${range('Blur strength', 'strength', 5, 100, 5, 'pct')}` : o.kind === 'text' ? `
@@ -1279,7 +1290,9 @@ function overlayInspector(o) {
       ${range('Border', 'stroke', 0, 40, 1, 'px')}
       ${o.stroke ? `<label class="lbl">Border colour</label>${swatches('stroke_color', o.stroke_color)}` : ''}`;
   return `<section class="ov-insp" aria-label="Selected layer">
-    <h3>${o.kind === 'text' ? 'Text' : o.kind === 'blur' ? 'Blur' : 'Rectangle'} <span class="spacer"></span>
+    <h3>${{ text: 'Text', blur: 'Blur', image: 'Image' }[o.kind] || 'Rectangle'} <span class="spacer"></span>
+      ${o.kind === 'blur' ? '' : `<button class="btn small ghost" type="button" data-o-act="front" title="In front of every other layer" ${ovs().at(-1)?.id === o.id ? 'disabled' : ''}>To front</button>
+      <button class="btn small ghost" type="button" data-o-act="back" title="Behind every other layer" ${ovs()[0]?.id === o.id ? 'disabled' : ''}>To back</button>`}
       <button class="btn small ghost" type="button" data-o-act="dup" title="Duplicate (⌘D)">Duplicate</button>
       <button class="btn small ghost danger" type="button" data-o-act="del" title="Delete (⌫)">Delete</button></h3>
     ${shown ? '' : `<p class="ov-hint">Not on screen at the playhead. <button class="btn small" type="button" data-o-act="show">Go to ${clock(o.start)}</button></p>`}
@@ -1361,6 +1374,13 @@ $('#tab-overlays').addEventListener('input', (e) => {
   if (el.type === 'number' && !Number.isFinite(v)) return;
   if (f === 'text') v = v.replace(/\r/g, '').slice(0, 500);
   o[f] = v;
+  if (o.kind === 'image' && (f === 'w' || f === 'h')) { // an image keeps its shape: the other side follows
+    const { width: W, height: H } = outSize();
+    if (f === 'w') o.h = Math.round(((o.w * W) / o.ar / H) * 10000) / 10000;
+    else o.w = Math.round(((o.h * H * o.ar) / W) * 10000) / 10000;
+    const other = $(`#tab-overlays input[type=number][data-o="${f === 'w' ? 'h' : 'w'}"]`);
+    if (other) other.value = +((f === 'w' ? o.h : o.w) * 100).toFixed(2);
+  }
   if (el.type === 'range') el.previousElementSibling.textContent = fmtOv(v, el.dataset.unit);
   ed.seq++;
   scheduleSave();
@@ -1372,8 +1392,41 @@ $('#tab-overlays').addEventListener('input', (e) => {
     if (name && f === 'text') name.textContent = label(o);
   }
 });
-$('#tab-overlays').addEventListener('change', (e) => {
+/* An image layer's picture: uploaded to the reel's folder, then the layer is added (or its picture replaced). */
+async function uploadLayerImage(file) {
+  if (!file) return null;
+  if (file.size > 20 * 1024 * 1024) { toast('Use a picture under 20 MB', { bad: true }); return null; }
+  const form = new FormData();
+  form.append('image', file, file.name);
+  try {
+    const r = await fetch(`${API}/projects/${ed.id}/images`, { method: 'POST', body: form });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || `Error ${r.status}`);
+    return data;
+  } catch (err) { toast(err.message, { bad: true }); return null; }
+}
+
+$('#tab-overlays').addEventListener('change', async (e) => {
   const el = e.target;
+  if (el.id === 'ov-image' || el.id === 'ov-image-replace') {
+    const picture = await uploadLayerImage(el.files?.[0]);
+    el.value = '';
+    if (!picture) return;
+    if (el.id === 'ov-image') {
+      if (ovs().length >= MAX_OVERLAYS) { toast(`A reel can have ${MAX_OVERLAYS} layers`, { bad: true }); return; }
+      const o = newOverlay('image', { t: preview.time, duration: ed.duration, settings: ed.settings, picture, ...outSize() });
+      change(() => { ed.settings.overlays = [...ovs(), o]; ed.ov = o.id; });
+    } else {
+      const o = curOv();
+      if (!o) return;
+      const { width: W, height: H } = outSize();
+      change(() => { // the new picture keeps the layer's width and place, with its own shape
+        Object.assign(o, { src: picture.src, name: picture.name || o.name, ar: picture.width / picture.height });
+        o.h = Math.round(((o.w * W) / o.ar / H) * 10000) / 10000;
+      });
+    }
+    return;
+  }
   const o = curOv();
   if (!el.dataset.o || !o) return;
   if (el.type === 'checkbox') { change(() => { o[el.dataset.o] = el.checked; }); return; }
@@ -1385,6 +1438,42 @@ $('#tab-overlays').addEventListener('change', (e) => {
     commitDrag(before);
   }
 });
+/* Drag a row of the Layers list onto another to put it there (the list shows the front layer on top). */
+let ovDrag = null;
+const clearDrop = () => { for (const x of $$('#tab-overlays .ov-row')) x.classList.toggle('drop-above', false), x.classList.toggle('drop-below', false); };
+$('#tab-overlays').addEventListener('dragstart', (e) => {
+  const row = e.target.closest?.('.ov-row');
+  if (!row) return;
+  ovDrag = row.dataset.oId;
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', ovDrag);
+  row.classList.add('dragging');
+});
+$('#tab-overlays').addEventListener('dragover', (e) => {
+  const row = e.target.closest?.('.ov-row');
+  if (!ovDrag || !row) return;
+  e.preventDefault();
+  const r = row.getBoundingClientRect();
+  clearDrop();
+  if (row.dataset.oId !== ovDrag) row.classList.add(e.clientY < r.top + r.height / 2 ? 'drop-above' : 'drop-below');
+});
+$('#tab-overlays').addEventListener('drop', (e) => {
+  const row = e.target.closest?.('.ov-row');
+  const id = ovDrag;
+  ovDrag = null;
+  if (!id || !row || row.dataset.oId === id) { renderOverlays(true); return; }
+  e.preventDefault();
+  const r = row.getBoundingClientRect();
+  const above = e.clientY < r.top + r.height / 2; // above in the list: in front of it
+  change(() => {
+    const list = ovs();
+    const moved = list.splice(list.findIndex((o) => o.id === id), 1)[0];
+    const at = list.findIndex((o) => o.id === row.dataset.oId);
+    list.splice(above ? at + 1 : at, 0, moved);
+    ed.ov = id;
+  });
+});
+$('#tab-overlays').addEventListener('dragend', () => { ovDrag = null; renderOverlays(true); });
 $('#tab-overlays').addEventListener('focusout', (e) => {
   // typing is one undo step: it ends when the field is left
   if (e.target.matches('textarea, input[type="number"]') && ed.ovBefore) {

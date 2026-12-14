@@ -62,8 +62,8 @@ def events(overlays: list[dict], width: int, height: int, language: str | None =
     short = min(width, height)
     out = []
     for layer, o in enumerate(overlays[:LAYER_SUBTITLES]):
-        if o["kind"] == "blur":
-            continue  # blurs the footage itself: render.blur_graph, before any text
+        if o["kind"] in ("blur", "image"):
+            continue  # not text: render.blur_graph blurs the footage, render.layers_graph lays images in
         start, end = subtitles._ass_time(o["start"]), subtitles._ass_time(o["end"])
         fade = f"\\fad({FADE_MS},{FADE_MS})" if o["fade"] else ""
         alpha = _alpha(o["opacity"])

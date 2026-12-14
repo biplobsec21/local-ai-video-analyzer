@@ -182,6 +182,63 @@ def blur_graph(source: str, overlays_: list[dict], width: int, height: int) -> t
     return ("".join(f"{s};" for s in steps), cur)
 
 
+def layer_passes(overlays_: list[dict]) -> list[tuple[str, list[dict]]]:
+    """The layers in the order they stack (first at the bottom), in runs: ("text", texts and rectangles side by side,
+    drawn in one subtitle-file pass) and ("image", [one image]). Blurs work on the footage and are not layers here."""
+    out: list[tuple[str, list[dict]]] = []
+    for o in overlays_:
+        if o.get("kind") == "blur":
+            continue
+        if o.get("kind") == "image":
+            out.append(("image", [o]))
+        elif out and out[-1][0] == "text":
+            out[-1][1].append(o)
+        else:
+            out.append(("text", [o]))
+    return out
+
+
+def layers_graph(source: str, overlays_: list[dict], lay: dict, width: int, height: int, language: str | None,
+                 project_id: int, work: Path, ffmpeg: str, first_input: int) -> tuple[str, str, list[str]]:
+    """Filter steps for Text & shapes in their order: each run of texts and rectangles as its own subtitle file,
+    each image (scaled once, its opacity and fades) laid over what is under it. Subtitles and the watermark come
+    after, on top. Returns (steps, output label, extra input files, in order from `first_input`)."""
+    steps, cur, inputs = [], source, []
+    for k, (kind, run) in enumerate(layer_passes(overlays_)):
+        if kind == "text":
+            events = overlays.events(run, width, height, language)
+            if not events:
+                continue
+            name = f"layers_{k}.ass"
+            (work / name).write_text(subtitles.to_ass({**lay, "groups": []}, (overlays.STYLE, events)), encoding="utf-8")
+            steps.append(f"{cur}ass={name}[ly{k}]")
+            cur = f"[ly{k}]"
+            continue
+        o = run[0]
+        src = store.project_dir(project_id) / "overlays" / o["src"]
+        pw, ph = max(2, round(o["w"] * width)), max(2, round(o["h"] * height))
+        if not src.is_file() or pw > 4 * width or ph > 4 * height:
+            continue
+        pic = work / f"layer_{k}.png"  # scaled once, not on every frame
+        proc = subprocess.run([ffmpeg, "-y", "-v", "error", "-i", str(src), "-frames:v", "1", "-vf",
+                               f"scale={pw}:{ph}:flags=lanczos,format=rgba", str(pic)], capture_output=True, text=True,
+                              check=False, timeout=120)
+        if proc.returncode != 0 or not pic.exists():
+            raise RenderError(f"Could not read the picture of an image layer: {proc.stderr.strip()[-200:]}")
+        n = first_input + len(inputs)
+        inputs.append(pic.name)
+        look = [f"colorchannelmixer=aa={o['opacity'] / 100:.3f}"] if o["opacity"] < 100 else []
+        if o["fade"]:
+            span = max(0.05, min(overlays.FADE_MS / 1000, (o["end"] - o["start"]) / 2))
+            look += [f"fade=t=in:st={o['start']:.3f}:d={span:.3f}:alpha=1",
+                     f"fade=t=out:st={o['end'] - span:.3f}:d={span:.3f}:alpha=1"]
+        x, y = round(o["x"] * width), round(o["y"] * height)
+        steps.append(f"[{n}:v]format=rgba{''.join(',' + s for s in look)}[im{k}];"
+                     f"{cur}[im{k}]overlay={x}:{y}:format=auto:enable='between(t,{o['start']:.3f},{o['end']:.3f})'[ly{k}]")
+        cur = f"[ly{k}]"
+    return ("".join(f"{s};" for s in steps), cur, inputs)
+
+
 def fx_graph(source: str, fx: dict, images: dict, index: dict[str, int]) -> tuple[str, str]:
     """Filter steps that blur and darken behind the text. Returns (steps ending in ';' or '', output label)."""
     steps, cur = [], source
@@ -283,8 +340,10 @@ def export(project: dict, out_path: Path, report: Callable[[float, str], None], 
 
         # ---------- stage 2: join, subtitles, narration ----------
         lay = subtitles.layout(project.get("transcript"), settings)
-        ov_events = overlays.events(settings["overlays"], w, h, (project.get("transcript") or {}).get("language"))
-        ov_events += overlays.watermark_event(settings.get("watermark"), w, h, duration)
+        language = (project.get("transcript") or {}).get("language")
+        # Text & shapes are drawn in their own passes, in their order (layers_graph); this last file has the
+        # watermark and the subtitles, which always stay on top
+        ov_events = overlays.watermark_event(settings.get("watermark"), w, h, duration)
         subs = bool(lay["groups"]) or bool(ov_events)
         images = fx_images(ffmpeg, lay["fx"], w, h, work)
         if subs:
@@ -313,12 +372,17 @@ def export(project: dict, out_path: Path, report: Callable[[float, str], None], 
             index[name] = audio_index + 1 + k
         blurs, source = blur_graph(source, settings["overlays"], w, h)
         steps, source = fx_graph(source, lay["fx"], images, index)
-        graph += blurs + steps + source + ("ass=subs.ass" if subs else "null") + "[v]"
+        first = audio_index + 1 + len(images)
+        layers, source, pictures = layers_graph(source, settings["overlays"], lay, w, h, language, project["id"], work,
+                                                ffmpeg, first)
+        for name in pictures:  # the image layers' pictures come after the effect images
+            args += ["-loop", "1", "-t", f"{duration + 1:.3f}", "-i", name]
+        graph += blurs + steps + layers + source + ("ass=subs.ass" if subs else "null") + "[v]"
         args += ["-filter_complex", graph, "-map", "[v]", "-map", f"{audio_index}:a:0",
                  "-t", f"{duration:.3f}", "-r", str(FPS), "-s", f"{w}x{h}",
                  "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
                  "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(part.resolve())]
-        step = ("Adding text, shapes, subtitles and narration" if ov_events
+        step = ("Adding text, shapes, subtitles and narration" if layers or ov_events
                 else "Adding the text effects, subtitles and narration" if images else step_name(subs))
         report(CLIP_SHARE, step)
         runner.run(args, duration, lambda f: report(CLIP_SHARE + (1 - CLIP_SHARE) * f, step), cwd=work)

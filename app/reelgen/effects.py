@@ -89,7 +89,8 @@ def font_allowed(name) -> bool:
 # Positions and sizes are shares of the frame: x, y is a rectangle's top-left corner, or the point a text is
 # anchored at (its left, centre or right edge by `align`, its vertical middle). Later overlays are on top.
 OVERLAY_LIMIT = 40
-OVERLAY_KINDS = ("rect", "text", "blur")  # blur: an area of the footage blurred (a channel name, a logo, a face)
+OVERLAY_KINDS = ("rect", "text", "blur", "image")  # blur: an area of the footage blurred; image: a picture you add
+IMAGE_NAME = re.compile(r"^[a-z0-9]{8,32}\.(png|jpg|webp)$")  # an image layer's file in the reel's folder (overlays/)
 BLUR_SIGMA = 30  # the strongest blur (strength 100), px at 1080; render.blur_graph and overlays.js use it
 ALIGNS = ("left", "center", "right")
 _HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
@@ -117,7 +118,16 @@ def clean_overlays(raw) -> list[dict]:
             "x": round(_num(o.get("x"), -1, 2, 0.5), 4), "y": round(_num(o.get("y"), -1, 2, 0.5), 4),
             "opacity": round(_num(o.get("opacity"), 0, 100, 100)), "fade": bool(o.get("fade", False)),
         }
-        if o["kind"] == "blur":
+        if o["kind"] == "image":
+            src = o.get("src") if isinstance(o.get("src"), str) and IMAGE_NAME.match(o["src"]) else None
+            if not src:
+                continue  # no picture: nothing to show
+            c.update({
+                "src": src, "name": str(o.get("name") or "")[:80],  # the file it came from, for its label
+                "w": round(_num(o.get("w"), 0.01, 3, 0.4), 4), "h": round(_num(o.get("h"), 0.01, 3, 0.4), 4),
+                "ar": round(_num(o.get("ar"), 0.02, 50, 1), 4),  # its own width / height, to keep its shape
+            })
+        elif o["kind"] == "blur":
             c.update({
                 "w": round(_num(o.get("w"), 0.01, 3, 0.3), 4), "h": round(_num(o.get("h"), 0.01, 3, 0.08), 4),
                 "strength": round(_num(o.get("strength"), 1, 100, 60)),  # % of BLUR_SIGMA

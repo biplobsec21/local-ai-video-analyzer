@@ -1,5 +1,6 @@
 """Text and rectangles laid over the reel (settings["overlays"], checked by effects.clean_overlays), burned in
-by libass as ASS events below the subtitles. The editor draws the same boxes over its preview (overlays.js):
+by libass as ASS events below the subtitles. (Blur areas, the third kind, are not drawn here: render.blur_graph
+blurs the footage under them, before any text.) The editor draws the same boxes over its preview (overlays.js):
 
 rect  a vector drawing (\\p1) with rounded corners made of cubic curves; its border (\\bord) lies outside the
       box, like the preview's box-shadow ring, and libass keeps the fill and the border from overlapping
@@ -61,6 +62,8 @@ def events(overlays: list[dict], width: int, height: int, language: str | None =
     short = min(width, height)
     out = []
     for layer, o in enumerate(overlays[:LAYER_SUBTITLES]):
+        if o["kind"] == "blur":
+            continue  # blurs the footage itself: render.blur_graph, before any text
         start, end = subtitles._ass_time(o["start"]), subtitles._ass_time(o["end"])
         fade = f"\\fad({FADE_MS},{FADE_MS})" if o["fade"] else ""
         alpha = _alpha(o["opacity"])

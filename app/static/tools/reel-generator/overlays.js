@@ -9,6 +9,8 @@ import { esc } from './common.js';
 export const FONT_FACTOR = 0.86; // CSS px per libass font-size unit (the subtitles use the same)
 export const MAX_OVERLAYS = 40;
 export const FADE = 0.25; // s, overlays.FADE_MS
+export const BLUR_SIGMA = 30; // the strongest blur, px at 1080 (effects.BLUR_SIGMA)
+const boxed = (o) => o.kind !== 'text'; // a rectangle or a blur: a box with a size
 const SNAP = 6; // px on screen
 const MIN_SHARE = 0.02;
 const KEEP = 0.04; // share of the frame a dragged box keeps on screen
@@ -22,6 +24,9 @@ export function newOverlay(kind, { t, duration, settings }) {
   const base = { id: uid(), kind, start, end: duration, opacity: 100, fade: false };
   if (kind === 'rect') {
     return { ...base, x: 0.2, y: 0.42, w: 0.6, h: 0.16, fill: '#000000', opacity: 60, radius: 30, stroke: 0, stroke_color: '#FFFFFF' };
+  }
+  if (kind === 'blur') { // a channel name or a logo is usually there all the time: the whole reel
+    return { ...base, start: 0, end: duration, x: 0.3, y: 0.46, w: 0.4, h: 0.08, strength: 60 };
   }
   return {
     ...base, x: 0.5, y: 0.5, text: 'Your text', font: settings.subtitles.font, size: 7, color: '#FFFFFF', bold: true,
@@ -39,6 +44,7 @@ export function fadeAt(o, t) {
 
 export function label(o) {
   if (o.kind === 'rect') return 'Rectangle';
+  if (o.kind === 'blur') return 'Blur';
   const line = (o.text || '').split('\n').find((x) => x.trim()) || 'Empty text';
   return line.length > 40 ? `${line.slice(0, 40)}…` : line;
 }
@@ -91,6 +97,12 @@ export class OverlayStage {
     const html = vis.map((o) => {
       const op = (o.opacity / 100) * fadeAt(o, this.t);
       const sel = o.id === s.selected ? ' sel' : '';
+      if (o.kind === 'blur') { // the same blur the export uses, scaled to the preview
+        const px = BLUR_SIGMA * (o.strength / 100) * (short / 1080) * scale;
+        const f = `blur(${px.toFixed(1)}px)`;
+        return `<div class="ov ov-blur${sel}" data-ov="${o.id}" style="left:${o.x * W}px;top:${o.y * H}px;width:${o.w * W}px;height:${o.h * H}px;
+          backdrop-filter:${f};-webkit-backdrop-filter:${f}"></div>`;
+      }
       if (o.kind === 'rect') {
         const w = o.w * W;
         const h = o.h * H;
@@ -119,7 +131,7 @@ export class OverlayStage {
     if (!el) return;
     const lr = this.layer.getBoundingClientRect();
     const r = el.getBoundingClientRect();
-    const handles = o.kind === 'rect' ? HANDLES : ['nw', 'ne', 'se', 'sw'];
+    const handles = boxed(o) ? HANDLES : ['nw', 'ne', 'se', 'sw'];
     const f = document.createElement('div');
     f.className = `ov-frame ${o.kind}`;
     f.style.cssText = `left:${r.left - lr.left}px;top:${r.top - lr.top}px;width:${r.width}px;height:${r.height}px`;
@@ -129,7 +141,7 @@ export class OverlayStage {
 
   /* the box of an overlay on screen, as shares of the frame (texts are measured) */
   box(o) {
-    if (o.kind === 'rect') return { x: o.x, y: o.y, w: o.w, h: o.h };
+    if (boxed(o)) return { x: o.x, y: o.y, w: o.w, h: o.h };
     const el = this.layer.querySelector(`[data-ov="${o.id}"]`);
     const W = this.layer.clientWidth || 1;
     const H = this.layer.clientHeight || 1;
@@ -192,7 +204,7 @@ export class OverlayStage {
         y = Math.min(Math.max(y, KEEP - box0.h), 1 - KEEP);
         o.x = round(x + (o.kind === 'text' ? ANCHOR[o.align] * box0.w : 0));
         o.y = round(y + (o.kind === 'text' ? box0.h / 2 : 0));
-      } else if (o.kind === 'rect') {
+      } else if (boxed(o)) {
         let { x, y, w, h } = start;
         if (hd.includes('w')) { x = start.x + dx; w = start.w - dx; }
         if (hd.includes('e')) w = start.w + dx;

@@ -596,6 +596,13 @@ put one on the timeline yourself. Reels made before keep their clips; **Suggest 
   evenly over the sentence otherwise), change start and end times, split a sentence at the cursor, merge it with
   the next, delete it, or **Add text at playhead**. **Transcribe again** asks first if you corrected anything.
   **SRT**, **Word SRT** and **TXT** download the transcript with your corrections.
+- **Text & shapes** tab: **Add text**, **Add rectangle** and **Add blur** put a layer over the video; drag it on the
+  preview to move it, pull its handles to resize it, and set when it shows. A **blur** hides part of the footage,
+  such as another channel's name, a logo or a face: drag the box over it, fit it with the handles (or type its
+  Left, Top, Width and Height), and set **Blur strength**. It covers the whole reel unless you change **When it
+  shows**. The preview blurs live; the export blurs that area of the video before the subtitles, text and watermark
+  go on top, so they stay sharp. A clip whose picture ends a moment before its time is up now holds its last
+  frame, so the picture always runs to the end of the sound.
 - **Look** tab: size (vertical 9:16, square 1:1, landscape 16:9), **Fill (crop)** or **Fit + blur** (the whole
   clip over a blurred copy of itself), colour look (None, Warm, Cool, Vivid, Black and white), **Gentle zoom**,
   **Cut** or **Crossfade** between clips, and the subtitles (**Show the transcript on the video** turns them off in the preview and the export): font (*Automatic* uses Kohinoor Bangla for Bangla and

@@ -1208,8 +1208,8 @@ function overlayAction(act, id) {
   } else if (act === 'up' && i < list.length - 1) change(() => { [list[i], list[i + 1]] = [list[i + 1], list[i]]; });
   else if (act === 'down' && i > 0) change(() => { [list[i], list[i - 1]] = [list[i - 1], list[i]]; });
   else if (act === 'show') preview.seek(o.start);
-  else if (act === 'center-h') change(() => { o.x = o.kind === 'rect' ? (1 - o.w) / 2 : 0.5; if (o.kind === 'text') o.align = 'center'; });
-  else if (act === 'center-v') change(() => { o.y = o.kind === 'rect' ? (1 - o.h) / 2 : 0.5; });
+  else if (act === 'center-h') change(() => { o.x = o.kind !== 'text' ? (1 - o.w) / 2 : 0.5; if (o.kind === 'text') o.align = 'center'; });
+  else if (act === 'center-v') change(() => { o.y = o.kind !== 'text' ? (1 - o.h) / 2 : 0.5; });
   else if (act === 'start-here') change(() => { o.start = Math.min(t, o.end - 0.2); });
   else if (act === 'end-here') change(() => { o.end = Math.max(t, o.start + 0.2); });
   else if (act === 'whole') change(() => { o.start = 0; o.end = ed.duration; });
@@ -1228,12 +1228,14 @@ function renderOverlays(force = false) {
         <b>Add text</b><span class="muted small">A title, a label or a call to action</span></button>
       <button class="ov-tile" type="button" data-o-act="add-rect" ${full}><span class="ov-tile-ic rect"></span>
         <b>Add rectangle</b><span class="muted small">A box, a bar or a frame behind text</span></button>
+      <button class="ov-tile" type="button" data-o-act="add-blur" ${full}><span class="ov-tile-ic blur"></span>
+        <b>Add blur</b><span class="muted small">Hide a channel name, a logo or a face in the footage</span></button>
     </div>
     <div class="ov-cols">
       <section class="ov-layers"><h3>Layers <span class="muted small">${list.length ? `${list.length} · top one is in front` : ''}</span></h3>
         ${list.length ? `<ol class="ov-list">${list.map((x, k) => [x, k]).reverse().map(([x, k]) => `
           <li class="ov-row ${x.id === ed.ov ? 'sel' : ''}" data-o-id="${x.id}">
-            <span class="ov-sw ${x.kind}" style="--c:${x.fill || x.color}">${x.kind === 'text' ? 'T' : ''}</span>
+            <span class="ov-sw ${x.kind}" style="--c:${x.fill || x.color || 'transparent'}">${x.kind === 'text' ? 'T' : ''}</span>
             <span class="ov-name"><span dir="auto">${esc(label(x))}</span><span class="muted small">${clock(x.start)}–${clock(Math.min(x.end, ed.duration))}</span></span>
             <button class="icon-btn" type="button" data-o-act="up" title="Bring forward" aria-label="Bring forward" ${k === list.length - 1 ? 'disabled' : ''}>↑</button>
             <button class="icon-btn" type="button" data-o-act="down" title="Send backward" aria-label="Send backward" ${k === 0 ? 'disabled' : ''}>↓</button>
@@ -1242,7 +1244,7 @@ function renderOverlays(force = false) {
           </li>`).join('')}</ol>
           <p class="muted small">Drag on the video to move, the handles to resize (⇧ keeps the shape, ⌥ turns off snapping).
             Arrow keys nudge, ⇧ by 10. Subtitles always stay in front.</p>`
-    : '<p class="muted small">Nothing yet. Add text or a rectangle, then drag it into place on the video.</p>'}
+    : '<p class="muted small">Nothing yet. Add text, a rectangle or a blur, then drag it into place on the video.</p>'}
       </section>
       ${o ? overlayInspector(o) : list.length ? '<section class="ov-insp"><p class="muted">Select a layer, or click it on the video, to change it.</p></section>' : ''}
     </div>`;
@@ -1258,7 +1260,10 @@ function overlayInspector(o) {
   const num = (text, field, scale = 100, step = 0.5) => `<label class="num">${text}<input type="number" step="${step}" value="${+(o[field] * scale).toFixed(2)}" data-o="${field}" data-scale="${scale}"></label>`;
   const seg = (field, options) => `<div class="segctl" role="radiogroup">${Object.entries(options).map(([k, l]) =>
     `<button type="button" role="radio" aria-checked="${String(o[field]) === k}" data-o-set="${field}" data-val="${k}">${l}</button>`).join('')}</div>`;
-  const kindPart = o.kind === 'text' ? `
+  const kindPart = o.kind === 'blur' ? `
+      <p class="muted small">Blurs the video under this box. Drag it over what you want hidden and pull its handles
+        to fit. Subtitles, text and your watermark stay sharp on top.</p>
+      ${range('Blur strength', 'strength', 5, 100, 5, 'pct')}` : o.kind === 'text' ? `
       <label class="lbl" for="ov-text">Text</label>
       <textarea id="ov-text" data-o="text" rows="3" dir="auto" spellcheck="true" placeholder="Type here (Return for a new line)">${esc(o.text)}</textarea>
       <label class="lbl" for="ov-font">Font</label>
@@ -1274,17 +1279,17 @@ function overlayInspector(o) {
       ${range('Border', 'stroke', 0, 40, 1, 'px')}
       ${o.stroke ? `<label class="lbl">Border colour</label>${swatches('stroke_color', o.stroke_color)}` : ''}`;
   return `<section class="ov-insp" aria-label="Selected layer">
-    <h3>${o.kind === 'text' ? 'Text' : 'Rectangle'} <span class="spacer"></span>
+    <h3>${o.kind === 'text' ? 'Text' : o.kind === 'blur' ? 'Blur' : 'Rectangle'} <span class="spacer"></span>
       <button class="btn small ghost" type="button" data-o-act="dup" title="Duplicate (⌘D)">Duplicate</button>
       <button class="btn small ghost danger" type="button" data-o-act="del" title="Delete (⌫)">Delete</button></h3>
     ${shown ? '' : `<p class="ov-hint">Not on screen at the playhead. <button class="btn small" type="button" data-o-act="show">Go to ${clock(o.start)}</button></p>`}
     <div class="ov-group">${kindPart}
-      ${range('Opacity', 'opacity', 0, 100, 5, 'pct')}
-      <label class="check"><input type="checkbox" data-o="fade" ${o.fade ? 'checked' : ''}> Fade in and out</label>
+      ${o.kind === 'blur' ? '' : `${range('Opacity', 'opacity', 0, 100, 5, 'pct')}
+      <label class="check"><input type="checkbox" data-o="fade" ${o.fade ? 'checked' : ''}> Fade in and out</label>`}
     </div>
     <div class="ov-group"><span class="lbl">Position and size <span class="muted">(% of the frame)</span></span>
-      <div class="num-row">${num(o.kind === 'rect' ? 'Left' : 'X', 'x')}${num(o.kind === 'rect' ? 'Top' : 'Y', 'y')}
-        ${o.kind === 'rect' ? `${num('Width', 'w')}${num('Height', 'h')}` : ''}</div>
+      <div class="num-row">${num(o.kind !== 'text' ? 'Left' : 'X', 'x')}${num(o.kind !== 'text' ? 'Top' : 'Y', 'y')}
+        ${o.kind !== 'text' ? `${num('Width', 'w')}${num('Height', 'h')}` : ''}</div>
       <div class="btnrow"><button class="btn small" type="button" data-o-act="center-h">Centre across</button>
         <button class="btn small" type="button" data-o-act="center-v">Centre up and down</button></div>
     </div>
@@ -1328,6 +1333,7 @@ $('#tab-overlays').addEventListener('click', (e) => {
     const a = act.dataset.oAct;
     if (a === 'add-text') addOverlay('text');
     else if (a === 'add-rect') addOverlay('rect');
+    else if (a === 'add-blur') addOverlay('blur');
     else overlayAction(a, id);
     return;
   }

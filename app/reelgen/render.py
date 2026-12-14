@@ -104,6 +104,9 @@ def _clip_filter(settings: dict, speed: float, length: float) -> str:
     look = effects.LOOKS[settings["look"]]["ff"]
     if look:
         steps.append(look)
+    # a clip whose picture ends a moment before its time is up (a video's picture is often a few frames shorter than
+    # its sound) holds its last frame, so the reel's picture runs to the end of the narration; -t cuts the rest
+    steps.append(f"tpad=stop_mode=clone:stop_duration={length:.3f}")
     steps.append("setsar=1,format=yuv420p")
     return "[0:v]" + ",".join(steps) + "[v]"
 
@@ -150,6 +153,33 @@ def fx_images(ffmpeg: str, fx: dict, w: int, h: int, work: Path) -> dict:
             raise RenderError(f"Could not prepare the text effects: {proc.stderr.strip()[-300:]}")
         out[name] = path
     return out
+
+
+def blur_box(o: dict, width: int, height: int) -> tuple[int, int, int, int] | None:
+    """A blur area in output pixels (x, y, w, h), kept on the frame and on even numbers (the picture is 4:2:0).
+    None when too little of it is on the frame."""
+    x0, y0 = max(0, int(o["x"] * width)), max(0, int(o["y"] * height))
+    x1, y1 = min(width, int((o["x"] + o["w"]) * width + 0.5)), min(height, int((o["y"] + o["h"]) * height + 0.5))
+    x0, y0 = x0 - x0 % 2, y0 - y0 % 2
+    w, h = (x1 - x0) // 2 * 2, (y1 - y0) // 2 * 2
+    return (x0, y0, w, h) if w >= 4 and h >= 4 else None
+
+
+def blur_graph(source: str, overlays_: list[dict], width: int, height: int) -> tuple[str, str]:
+    """Filter steps that blur the areas of the footage chosen in Text & shapes (kind "blur"), each only while it
+    shows. They come before the text effects and the subtitles, which stay sharp. Returns (steps, output label)."""
+    steps, cur = [], source
+    short = min(width, height)
+    for k, o in enumerate(x for x in overlays_ if x.get("kind") == "blur"):
+        box = blur_box(o, width, height)
+        if not box:
+            continue
+        x, y, w, h = box
+        sigma = max(0.5, effects.BLUR_SIGMA * o["strength"] / 100 * short / 1080)
+        steps.append(f"{cur}split[bl{k}a][bl{k}b];[bl{k}b]crop={w}:{h}:{x}:{y},gblur=sigma={sigma:.2f}[bl{k}c];"
+                     f"[bl{k}a][bl{k}c]overlay={x}:{y}:enable='between(t,{o['start']:.3f},{o['end']:.3f})'[bl{k}]")
+        cur = f"[bl{k}]"
+    return ("".join(f"{s};" for s in steps), cur)
 
 
 def fx_graph(source: str, fx: dict, images: dict, index: dict[str, int]) -> tuple[str, str]:
@@ -281,8 +311,9 @@ def export(project: dict, out_path: Path, report: Callable[[float, str], None], 
         for k, name in enumerate(images):  # the effect images come after the narration
             args += ["-loop", "1", "-t", f"{duration + 1:.3f}", "-i", images[name].name]
             index[name] = audio_index + 1 + k
+        blurs, source = blur_graph(source, settings["overlays"], w, h)
         steps, source = fx_graph(source, lay["fx"], images, index)
-        graph += steps + source + ("ass=subs.ass" if subs else "null") + "[v]"
+        graph += blurs + steps + source + ("ass=subs.ass" if subs else "null") + "[v]"
         args += ["-filter_complex", graph, "-map", "[v]", "-map", f"{audio_index}:a:0",
                  "-t", f"{duration:.3f}", "-r", str(FPS), "-s", f"{w}x{h}",
                  "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",

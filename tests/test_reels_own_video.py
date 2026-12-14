@@ -179,3 +179,55 @@ class Bulk(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Blur(unittest.TestCase):
+    """A blur area of the footage (Text & shapes → Add blur)."""
+
+    def test_a_blur_layer_is_kept_with_its_box_and_strength(self):
+        o = effects.clean_overlays([{"id": "b1", "kind": "blur", "x": 0.7, "y": 0.02, "w": 0.28, "h": 0.06,
+                                     "strength": 250, "opacity": 30, "fade": True, "start": 0, "end": 30}])[0]
+        self.assertEqual((o["kind"], o["w"], o["h"], o["strength"], o["opacity"], o["fade"]), ("blur", 0.28, 0.06, 100, 100, False))
+
+    def test_the_subtitle_file_leaves_blurs_out(self):
+        from app.reelgen import overlays
+        ovs = effects.clean_overlays([{"kind": "blur", "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.1},
+                                      {"kind": "text", "text": "Hello", "x": 0.5, "y": 0.5}])
+        events = overlays.events(ovs, 1080, 1920)
+        self.assertEqual(len(events), 1)
+        self.assertIn("Hello", events[0])
+
+    def test_the_export_blurs_the_box_only_while_it_shows(self):
+        ovs = effects.clean_overlays([{"kind": "blur", "x": 0.7, "y": 0.0, "w": 0.4, "h": 0.05, "strength": 50, "start": 2, "end": 9}])
+        steps, out = render.blur_graph("[0:v]", ovs, 1080, 1920)
+        self.assertEqual(out, "[bl0]")
+        self.assertIn("crop=324:96:756:0", steps)  # off the right edge: cut to the frame, even numbers
+        self.assertIn("gblur=sigma=15.00", steps)
+        self.assertIn("enable='between(t,2.000,9.000)'", steps)
+        self.assertEqual(render.blur_graph("[0:v]", [], 1080, 1920), ("", "[0:v]"))
+        off = effects.clean_overlays([{"kind": "blur", "x": 1.5, "y": 0.5, "w": 0.2, "h": 0.1}])
+        self.assertEqual(render.blur_graph("[0:v]", off, 1080, 1920), ("", "[0:v]"))  # nothing of it on the frame
+
+    @unittest.skipUnless(FFMPEG, "needs ffmpeg")
+    def test_ffmpeg_runs_the_blur_and_the_area_really_blurs(self):
+        folder = Path(tempfile.mkdtemp(prefix="blur-test-"))
+        src = folder / "src.mp4"
+        subprocess.run([FFMPEG, "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=360x640:d=1",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src)], check=True, capture_output=True)
+        ovs = effects.clean_overlays([{"kind": "blur", "x": 0.0, "y": 0.0, "w": 0.5, "h": 0.5, "strength": 100, "start": 0, "end": 1}])
+        steps, out = render.blur_graph("[0:v]", ovs, 360, 640)
+
+        def frame(graph: str | None) -> bytes:
+            args = [FFMPEG, "-nostdin", "-v", "error", "-i", str(src)]
+            args += (["-filter_complex", graph + out.join(["", "null[v]"]), "-map", "[v]"] if graph else [])
+            return subprocess.run(args + ["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                                  check=True, capture_output=True).stdout
+
+        plain, blurred = frame(None), frame(steps)
+
+        def sharp(img: bytes, x0: int, x1: int, y0: int, y1: int) -> int:  # sharp jumps between neighbours
+            return sum(abs(img[y * 360 + x] - img[y * 360 + x + 1]) > 12 for y in range(y0, y1, 2) for x in range(x0, x1 - 1))
+
+        self.assertGreater(sharp(plain, 10, 170, 10, 310), 50)
+        self.assertLess(sharp(blurred, 10, 170, 10, 310), sharp(plain, 10, 170, 10, 310) / 4)  # inside: no sharp edges
+        self.assertEqual(sharp(blurred, 190, 350, 330, 630), sharp(plain, 190, 350, 330, 630))  # outside: untouched

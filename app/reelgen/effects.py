@@ -89,7 +89,8 @@ def font_allowed(name) -> bool:
 # Positions and sizes are shares of the frame: x, y is a rectangle's top-left corner, or the point a text is
 # anchored at (its left, centre or right edge by `align`, its vertical middle). Later overlays are on top.
 OVERLAY_LIMIT = 40
-OVERLAY_KINDS = ("rect", "text")
+OVERLAY_KINDS = ("rect", "text", "blur")  # blur: an area of the footage blurred (a channel name, a logo, a face)
+BLUR_SIGMA = 30  # the strongest blur (strength 100), px at 1080; render.blur_graph and overlays.js use it
 ALIGNS = ("left", "center", "right")
 _HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _OVERLAY_ID = re.compile(r"^[a-z0-9]{1,16}$")
@@ -116,7 +117,13 @@ def clean_overlays(raw) -> list[dict]:
             "x": round(_num(o.get("x"), -1, 2, 0.5), 4), "y": round(_num(o.get("y"), -1, 2, 0.5), 4),
             "opacity": round(_num(o.get("opacity"), 0, 100, 100)), "fade": bool(o.get("fade", False)),
         }
-        if o["kind"] == "rect":
+        if o["kind"] == "blur":
+            c.update({
+                "w": round(_num(o.get("w"), 0.01, 3, 0.3), 4), "h": round(_num(o.get("h"), 0.01, 3, 0.08), 4),
+                "strength": round(_num(o.get("strength"), 1, 100, 60)),  # % of BLUR_SIGMA
+                "opacity": 100, "fade": False,  # a blur is there or not
+            })
+        elif o["kind"] == "rect":
             c.update({
                 "w": round(_num(o.get("w"), 0.01, 3, 0.5), 4), "h": round(_num(o.get("h"), 0.01, 3, 0.15), 4),
                 "fill": _hex(o.get("fill"), "#000000"),

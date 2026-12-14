@@ -4,7 +4,7 @@
    connected (channel, upload form, uploads, recent videos). Secrets never reach this page. */
 import { esc } from '../../shared/html.js';
 import { openThumbEditor } from '../../shared/thumb-editor.js';
-import { bindPlan, loadPlan, planAccount, planCard } from './plan.js';
+import { bindPlan, bindRadar, loadPlan, loadRadar, loadScheduled, planAccount, planCard, radarCard, upcomingSlots } from './plan.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const API = '/api/platforms';
@@ -41,6 +41,7 @@ function blankForm() {
     made_for_kids: localStorage.getItem('pfKids') === null ? null : localStorage.getItem('pfKids') === '1',
     category_id: localStorage.getItem('pfCategory') || '22',
     sendThumb: true, // send the reel's thumbnail with the upload
+    publish_at: '', // with privacy 'scheduled': when YouTube makes it public (ISO time)
   };
 }
 
@@ -172,7 +173,7 @@ function renderPanel() {
       renderVideos();
       if (state.map) renderMap();
       loadMap();
-      loadPlan(state.account);
+      loadPlan(state.account).then(() => loadRadar());
     } else planAccount(state.account);
     renderAccounts();
     renderFind();
@@ -261,6 +262,7 @@ function connectedView() {
     <div id="yt-banner"></div>
     <div id="yt-channel" class="card channel"></div>
     ${planCard()}
+    ${radarCard()}
     <div class="card queue">
       <div class="card-title"><h3>Uploads</h3><span id="yt-up-sub" class="muted"></span></div>
       <div id="yt-uploads" class="ups"></div>
@@ -460,7 +462,15 @@ const PRIVACY = [
   ['private', 'Private', 'Only you, and people you invite'],
   ['unlisted', 'Unlisted', 'Anyone with the link'],
   ['public', 'Public', 'Everyone on YouTube'],
+  ['scheduled', 'Scheduled', 'Uploads now, goes public at a time you pick'],
 ];
+const when = (iso) => new Date(iso).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true });
+// a datetime-local input's value for an ISO time, in this Mac's time zone
+const localInput = (iso) => {
+  const d = new Date(iso);
+  const z = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`;
+};
 const hasDraft = () => Boolean(state.form.file || state.form.title.trim() || state.form.description.trim() || state.form.tags.length);
 const target = () => state.accounts.find((a) => a.id === state.form.account_id) || state.account;
 
@@ -531,11 +541,12 @@ function renderForm() {
           </div>
         </fieldset>
         <fieldset class="field"><legend>Visibility</legend>
-          <div class="opts three">
+          <div class="opts four">
             ${PRIVACY.map(([v, n, d]) => `<label class="opt-card"><input type="radio" name="privacy" value="${v}" ${f.privacy === v ? 'checked' : ''}>
               <span><b>${n}</b><small>${d}</small></span></label>`).join('')}
           </div>
         </fieldset>
+        <div id="f-when">${whenPane()}</div>
         <p class="note">${icon('lock')}<span>Until Google audits your API project, YouTube keeps videos uploaded through it
           <b>private</b>, whatever you choose here. You can change it in YouTube Studio later.
           ${ext('https://support.google.com/youtube/contact/yt_api_form', 'Request the audit', 'link')}</span></p>
@@ -554,6 +565,41 @@ function renderForm() {
       </div>
     </footer>`;
   counts();
+  renderWhen();
+}
+
+/* "Scheduled": the planner's next free times as one-click choices, or any time. */
+let slotsCache = { account: null, items: [] };
+function whenPane() {
+  const f = state.form;
+  if (f.privacy !== 'scheduled') return '';
+  const items = slotsCache.account === target()?.id ? slotsCache.items : null;
+  const free = (items || []).filter((s) => !s.booked).slice(0, 12);
+  return `<div class="field when">
+    <span>Goes public at <b class="req" aria-hidden="true">*</b> <span class="opt">YouTube keeps it private until then</span></span>
+    ${items === null ? '<p class="muted small">Loading your planned times…</p>' : free.length ? `<div class="when-slots" role="group" aria-label="Planned upload times">
+      ${free.map((s) => `<button type="button" class="when-slot ${f.publish_at && Date.parse(f.publish_at) === Date.parse(s.at) ? 'on' : ''}" data-when="${esc(s.at)}"
+          title="${esc(s.idea ? `Reel idea: ${s.idea}` : '')}">
+        <small>${esc(s.day)}${s.rank === 1 ? ' · ★ Best' : ''}</small><b>${esc(s.time)}</b><small>${esc(s.group)}</small></button>`).join('')}
+    </div>` : '<p class="muted small">No free planned time in the next 7 days: pick one below.</p>'}
+    <label class="when-any"><span class="muted small">Or any time:</span>
+      <input id="f-when-at" type="datetime-local" value="${f.publish_at ? localInput(f.publish_at) : ''}" min="${localInput(new Date(Date.now() + 15 * 60000).toISOString())}"></label>
+    ${f.publish_at ? `<p class="when-pick">${icon('clock')} Goes public <b>${esc(when(f.publish_at))}</b></p>` : ''}
+    <p class="muted small">The video uploads now and stays private; YouTube makes it public at this time. While your API
+      project isn’t audited (see below), YouTube may keep it private: then press Publish in YouTube Studio at that time.</p>
+  </div>`;
+}
+
+async function renderWhen() {
+  const el = $('#f-when');
+  if (!el) return;
+  el.innerHTML = whenPane();
+  const to = target();
+  if (state.form.privacy === 'scheduled' && to && slotsCache.account !== to.id) {
+    try { slotsCache = { account: to.id, items: await upcomingSlots(to) }; } catch { slotsCache = { account: to.id, items: [] }; }
+    if ($('#f-when')) $('#f-when').innerHTML = whenPane();
+    counts();
+  }
 }
 
 function videoPane() {
@@ -791,8 +837,10 @@ function counts() {
   set('#c-tags', gl, 500);
   // what's still missing, shown next to the Upload button
   const kids = $('input[name=kids]:checked');
+  const scheduled = ($('input[name=privacy]:checked')?.value || f.privacy) === 'scheduled';
   const missing = [
     !f.file && 'a video', !t.value.trim() && 'a title', !kids && 'the “made for kids” answer',
+    scheduled && !f.publish_at && 'a time to go public',
   ].filter(Boolean);
   const over = dl > 5000 || gl > 500 || /[<>]/.test(t.value + d.value);
   const ready = !missing.length && !over;
@@ -801,7 +849,8 @@ function counts() {
     : over ? `<span class="warn">${icon('warn')} ${/[<>]/.test(t.value + d.value) ? 'YouTube doesn’t allow < or > in the title or description.' : 'Something is over YouTube’s limit.'}</span>`
       : `<span class="todo">Still needed: ${missing.join(', ')}</span>`;
   const priv = $('input[name=privacy]:checked')?.value || 'private';
-  $('#f-go-label').textContent = `Upload as ${priv}`;
+  $('#f-go-label').textContent = priv === 'scheduled' ? (f.publish_at ? `Upload, public ${when(f.publish_at)}` : 'Upload and schedule')
+    : `Upload as ${priv}`;
   $('#f-go').setAttribute('aria-disabled', String(!ready));
   $('#f-go').classList.toggle('off', !ready);
   $('#f-clear').hidden = !(f.file || t.value.trim() || d.value.trim() || tags.length);
@@ -894,6 +943,7 @@ async function submitUpload(e) {
   if (!f.file) { formMsg('Choose a video first.'); return; }
   if (!f.title.trim()) { $('#f-title').focus(); formMsg('Give the video a title.'); return; }
   if (f.made_for_kids === null) { $('input[name=kids]')?.focus(); formMsg('Say whether the video is made for kids: YouTube requires an answer.'); return; }
+  if (f.privacy === 'scheduled' && !f.publish_at) { formMsg('Pick when the video goes public.'); return; }
   if ($('#f-go').classList.contains('off')) { formMsg('Fix what’s marked above first.'); return; }
   formMsg('');
   const btn = $('#f-go');
@@ -902,14 +952,18 @@ async function submitUpload(e) {
   try {
     await send(`/youtube/accounts/${to.id}/uploads`, 'POST', {
       file_path: f.file.path, title: f.title, description: f.description, tags: f.tags,
-      privacy: f.privacy, category_id: f.category_id, made_for_kids: f.made_for_kids, reel_export_id: f.file.reel_export_id || null,
+      privacy: f.privacy === 'scheduled' ? 'private' : f.privacy, publish_at: f.privacy === 'scheduled' ? f.publish_at : null,
+      category_id: f.category_id, made_for_kids: f.made_for_kids, reel_export_id: f.file.reel_export_id || null,
       project_id: f.file.match?.project_id || null, thumbnail: Boolean(f.file.thumb && f.sendThumb),
     });
     localStorage.setItem('pfKids', f.made_for_kids ? '1' : '0');
     localStorage.setItem('pfCategory', f.category_id);
     state.form = blankForm();
     $('#upload').close();
-    toast(`Uploading to ${to.title || to.handle}. You can keep working.`);
+    toast(f.privacy === 'scheduled' ? `Uploading to ${to.title || to.handle}. It goes public ${when(f.publish_at)}.`
+      : `Uploading to ${to.title || to.handle}. You can keep working.`);
+    slotsCache = { account: null, items: [] };
+    loadScheduled();
     if (to.id !== state.account.id) selectAccount(to.id);
     else loadUploads();
     loadMap();
@@ -946,7 +1000,9 @@ function renderUploads() {
         <b class="up-title" title="${esc(u.file_path)}">${esc(u.title)}</b>
         <span class="badge ${tone}">${u.status === 'uploading' ? '<i class="dot"></i>' : ''}${label}</span>
       </div>
-      <small class="muted">${esc(u.file_name)} · ${bytes(u.file_size)} · ${u.privacy} · ${ago(u.finished_at || u.created_at)}</small>
+      <small class="muted">${esc(u.file_name)} · ${bytes(u.file_size)} · ${u.publish_at ? 'scheduled' : u.privacy} · ${ago(u.finished_at || u.created_at)}</small>
+      ${u.publish_at && !['failed', 'canceled'].includes(u.status) ? `<span class="sched ${u.publish_at * 1000 < Date.now() ? 'past' : ''}">${icon('clock')}
+        ${u.publish_at * 1000 < Date.now() ? 'Went public' : 'Goes public'} <b>${esc(when(u.publish_at * 1000))}</b></span>` : ''}
       ${busy ? `<div class="bar"><span style="width:${pct}%"></span></div>
         <small class="muted tnum">${u.status === 'queued' ? (u.bytes_sent ? `Paused at ${pct}%` : 'Starts after the one before it') : `${pct}% · ${bytes(u.bytes_sent)} of ${bytes(u.file_size)}`}</small>` : ''}
       ${u.error ? `<p class="up-err">${esc(u.error)}</p>` : ''}
@@ -1217,6 +1273,7 @@ function bind() {
       if (d) { $('#f-desc').value = d; readForm(); renderSeoBits(); counts(); }
       return;
     }
+    if (t.dataset.when) { state.form.publish_at = t.dataset.when; renderWhen(); counts(); return; }
     if (t.dataset.dir !== undefined) { browse(t.dataset.dir); return; }
     if (t.dataset.file) {
       $('#picker').close();
@@ -1270,7 +1327,12 @@ function bind() {
     if (e.target.id === 'f-account') { readForm(); renderForm(); }
     if (e.target.id === 'f-sendthumb') state.form.sendThumb = e.target.checked;
     if (e.target.id === 'map-all') { state.mapAll = e.target.checked; localStorage.setItem('pfMapAll', state.mapAll ? '1' : '0'); renderMap(); }
-    if (e.target.name === 'kids' || e.target.name === 'privacy') counts();
+    if (e.target.name === 'privacy') { state.form.privacy = e.target.value; renderWhen(); }
+    if (e.target.id === 'f-when-at') {
+      state.form.publish_at = e.target.value ? new Date(e.target.value).toISOString() : '';
+      renderWhen();
+    }
+    if (e.target.name === 'kids' || e.target.name === 'privacy' || e.target.id === 'f-when-at') counts();
     if (e.target.id === 'client-file') addClient(e.target.files[0]);
     if (e.target.id === 'yt-expected') saveExpected(e.target);
   });
@@ -1309,4 +1371,5 @@ function bind() {
 
 bind();
 bindPlan({ toast, icon, glyph });
+bindRadar();
 load().then(tick);

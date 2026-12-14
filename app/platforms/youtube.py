@@ -383,15 +383,18 @@ def recent_videos(account: dict, limit: int = 12) -> list[dict]:
     return sorted(out, key=lambda v: order.get(v["id"], 0))
 
 
-def trending(account: dict, query: str, days: int = 7, limit: int = 12, lang: str | None = None) -> list[dict]:
+def trending(account: dict, query: str, days: float = 7, limit: int = 12, lang: str | None = None,
+             region: str | None = None) -> list[dict]:
     """The most-viewed short videos (under 4 minutes) matching `query` published in the last `days` days, read with
-    this channel's sign-in; `lang` (e.g. "en") favours videos in that language. A search costs 100 of the project's
-    10,000 daily quota units, so callers cache it."""
+    this channel's sign-in; `lang` (e.g. "en") favours videos in that language and `region` (e.g. "US") results for
+    viewers in that country. A search costs 100 of the project's 10,000 daily quota units, so callers cache it."""
     after = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
     params = {"part": "snippet", "q": query, "type": "video", "videoDuration": "short", "order": "viewCount",
-              "publishedAfter": after, "maxResults": max(1, min(limit, 25)), "safeSearch": "strict"}
+              "publishedAfter": after, "maxResults": max(1, min(limit, 50)), "safeSearch": "strict"}
     if lang:
         params["relevanceLanguage"] = lang
+    if region:
+        params["regionCode"] = region
     found = _get(account, "search", params)
     ids = [it["id"]["videoId"] for it in found.get("items") or [] if it.get("id", {}).get("videoId")]
     if not ids:
@@ -494,6 +497,13 @@ def _start_session(up: dict, size: int, account: dict) -> str:
                     "categoryId": up["category_id"]},
         "status": {"privacyStatus": up["privacy"], "selfDeclaredMadeForKids": bool(up["made_for_kids"])},
     }
+    when = up.get("publish_at")
+    if when and when > time.time() + 60:
+        # scheduled: YouTube keeps it private and makes it public at this time (UTC, as RFC 3339)
+        meta["status"].update(privacyStatus="private", publishAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when)))
+    elif when:
+        store.update_upload(up["id"], error="The scheduled time passed before the upload started, so the video is "
+                                            "private. Publish it in YouTube Studio.")
     mime = mimetypes.guess_type(up["file_name"])[0] or "video/*"
     for attempt in (0, 1):
         token = access_token(account, force=attempt == 1)

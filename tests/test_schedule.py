@@ -12,6 +12,10 @@ from app.platforms import schedule as s
 DHAKA = ZoneInfo("Asia/Dhaka")
 
 
+def best(day: dict) -> dict:
+    return next(s for s in day["slots"] if s["rank"] == 1)
+
+
 class HijriTest(unittest.TestCase):
     def test_known_dates(self):
         # Umm al-Qura: Rajab 1448 began Thu 10 Dec 2026; Sha'ban 9 Jan 2027; Ramadan 8 Feb 2027
@@ -45,6 +49,19 @@ class OccasionsTest(unittest.TestCase):
         self.assertEqual(soon["isra_miraj"]["start_posting"], "2026-12-29")
         self.assertEqual(soon["ramadan_start"]["in_days"], 56)
 
+    def test_western_dates(self):
+        self.assertEqual(s._nth_weekday(2026, 11, 3, 4), date(2026, 11, 26))  # Thanksgiving
+        self.assertEqual(s._nth_weekday(2027, 5, 6, 2), date(2027, 5, 9))  # US Mother's Day
+        self.assertEqual(s._nth_weekday(2026, 2, 6, -1), date(2026, 2, 22))  # last Sunday
+        self.assertIn("thanksgiving", {o["id"] for o in s.occasions_on(date(2026, 11, 26))})
+
+    def test_radar_upcoming_by_region(self):
+        us = {u["id"] for u in s.radar_upcoming("us", date(2027, 1, 20))}
+        pk = {u["id"] for u in s.radar_upcoming("pk", date(2027, 1, 20))}
+        self.assertIn("black_history", us)
+        self.assertNotIn("black_history", pk)
+        self.assertIn("mid_shaban", pk)
+
     def test_no_monday_fast_in_ramadan(self):
         self.assertNotIn("monday_fast", {o["id"] for o in s.occasions_on(date(2027, 2, 15))})
 
@@ -57,14 +74,36 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(len(d["heat"]), 48)
             self.assertTrue(d["slots"])
             self.assertTrue(d["ideas"])
-        best = p["days"][0]["slots"][0]
-        self.assertEqual(best["utc"], "14:00")  # the South Asia evening for a global English audience
-        self.assertEqual(best["time"], "8:00 PM")
+        top = best(p["days"][0])
+        self.assertEqual(top["utc"], "14:00")  # the South Asia evening for a global English audience
+        self.assertEqual(top["time"], "8:00 PM")
 
     def test_second_slot_reaches_other_viewers(self):
-        p = s.plan("UTC", "global", 2, now=datetime(2026, 12, 14, 0, 0, tzinfo=ZoneInfo("UTC")))
-        second = p["days"][1]["slots"][1]
+        p = s.plan("UTC", "global", 2, now=datetime(2026, 12, 14, 0, 0, tzinfo=ZoneInfo("UTC")), per_day=2)
+        second = next(x for x in p["days"][1]["slots"] if x["rank"] == 2)
         self.assertIn("UK", second["why"])
+
+    def test_four_a_day_cover_the_world(self):
+        p = s.plan("Asia/Dhaka", "global", 7, now=datetime(2026, 12, 14, 0, 0, tzinfo=DHAKA), per_day=4)
+        for d in p["days"]:
+            slots = d["slots"]
+            self.assertEqual(len(slots), 4)
+            self.assertEqual([x["at"] for x in slots], sorted(x["at"] for x in slots))  # in time order
+            ats = [datetime.fromisoformat(x["at"]) for x in slots]
+            self.assertTrue(all((b - a).total_seconds() >= 4 * 3600 for a, b in zip(ats, ats[1:])))
+            focus = {f for x in slots for f in x["focus"]}
+            self.assertIn("pk", focus)  # South Asia's evening...
+            self.assertTrue(focus & {"us", "usw"})  # ...and the US both get a time
+            self.assertEqual(len({x["idea"]["topic"] for x in slots}), 4)  # a different idea for each upload
+            for x in slots:
+                if x["west"]:
+                    self.assertTrue(x["idea"]["west"])
+
+    def test_christmas_ideas_go_to_western_times(self):
+        p = s.plan("Asia/Dhaka", "global", 1, start=date(2026, 12, 23),
+                   now=datetime(2026, 12, 23, 0, 0, tzinfo=DHAKA), per_day=4)
+        west = [x["idea"]["topic"] for x in p["days"][0]["slots"] if x["west"]]
+        self.assertIn("Who is Isa (Jesus) in the Quran?", west)
 
     def test_past_times_are_skipped_today(self):
         p = s.plan("Asia/Dhaka", "global", 1, now=datetime(2026, 12, 14, 21, 0, tzinfo=DHAKA))
@@ -75,7 +114,7 @@ class PlanTest(unittest.TestCase):
     def test_ramadan_moves_time_after_iftar(self):
         p = s.plan("Asia/Karachi", "south_asia", 1, start=date(2027, 2, 15),
                    now=datetime(2027, 2, 15, 0, 0, tzinfo=ZoneInfo("Asia/Karachi")))
-        hour = datetime.fromisoformat(p["days"][0]["slots"][0]["at"]).hour
+        hour = datetime.fromisoformat(best(p["days"][0])["at"]).hour
         self.assertGreaterEqual(hour, 19)  # never in the iftar dip
 
     def test_audience_changes_the_time(self):

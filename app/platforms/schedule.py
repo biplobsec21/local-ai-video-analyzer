@@ -341,6 +341,66 @@ EVERGREEN = [
 ]
 
 
+def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
+    """The n-th given weekday of a month (Monday = 0); n = -1 for the last one."""
+    if n > 0:
+        first = date(year, month, 1)
+        return first + timedelta(days=(weekday - first.weekday()) % 7 + 7 * (n - 1))
+    last = date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)
+    return last - timedelta(days=(last.weekday() - weekday) % 7)
+
+
+# Moments in the US, UK and Canada that English-speaking Muslim viewers there search around.
+# (id, name, date of that year, lead days, note, ideas, hashtags)
+WEST = [
+    ("black_history", "Black History Month (US & Canada)", lambda y: date(y, 2, 1), 5,
+     "A month of strong interest in Muslim figures of Black history.",
+     [_idea("Story", "Bilal ibn Rabah: the first muezzin", "Enslaved, tortured, then chosen to call the first adhan."),
+      _idea("Story", "Malcolm X's Hajj letter", "What he saw in Makkah changed how he saw the world."),
+      _idea("Story", "Muhammad Ali on faith, in his own words", "The greatest, and why he became Muslim.")],
+     ["#blackhistorymonth", "#bilal", "#malcolmx"]),
+    ("valentines", "Valentine's Day", lambda y: date(y, 2, 14), 3,
+     "Questions about love and marriage in Islam peak this week.",
+     [_idea("Q&A", "Love in Islam: what the Quran says about spouses (30:21)", "Islam's idea of love isn't one day a year."),
+      _idea("Story", "The love story of the Prophet ﷺ and Khadijah (RA)", "She proposed to him. Here's what happened.")],
+     ["#loveinislam", "#marriage", "#halal"]),
+    ("mothers_day_us", "Mother's Day (US & Canada)", lambda y: _nth_weekday(y, 5, 6, 2), 4,
+     "Mothers in Islam content is shared widely.",
+     [_idea("Reminder", "'Your mother, your mother, your mother' (Bukhari)", "He was asked who deserves the most. He said this 3 times."),
+      _idea("Dua", "Dua for parents (Quran 17:24)", "Say this for your mother tonight.")],
+     ["#mothersday", "#mother", "#islamicreminder"]),
+    ("fathers_day", "Father's Day (US, UK, Canada)", lambda y: _nth_weekday(y, 6, 6, 3), 3, "Fathers in Islam.",
+     [_idea("Story", "Luqman's advice to his son (Quran 31)", "A father's advice, preserved in the Quran.")],
+     ["#fathersday", "#luqman"]),
+    ("back_to_school", "Back to school (US)", lambda y: date(y, 8, 25), 5, "Students and parents look for tips.",
+     [_idea("Checklist", "How to pray at school or college", "No prayer room? Here's how students do it."),
+      _idea("Dua", "Dua before studying", "Say this before every exam.")],
+     ["#backtoschool", "#muslimstudent"]),
+    ("halloween", "Halloween", lambda y: date(y, 10, 31), 4, "The 'can Muslims celebrate it?' question peaks.",
+     [_idea("Q&A", "Can Muslims celebrate Halloween? Scholars' views", "The calm answer to a yearly question.")],
+     ["#halloween", "#muslimqa"]),
+    ("thanksgiving", "Thanksgiving (US)", lambda y: _nth_weekday(y, 11, 3, 4), 5, "Gratitude (shukr) content fits well.",
+     [_idea("Reminder", "Shukr: 'If you are grateful, I will increase you' (14:7)", "Gratitude isn't a holiday in Islam."),
+      _idea("Q&A", "Thanksgiving dinner: what Muslims should know", "Halal turkey, family and gratitude.")],
+     ["#thanksgiving", "#gratitude", "#shukr"]),
+]
+WEST_GLOBAL = {"christmas", "new_year", "islamophobia_day", "hijab_day"}  # Gregorian ones that matter most there
+
+# Ideas for the times that reach the US and UK evening: what English-speaking Muslims there watch most.
+EVERGREEN_WEST = [
+    _idea("Revert story", "Why I became Muslim: an American revert's story", "I grew up Christian in Texas."),
+    _idea("Explainer", "What Muslims believe about Jesus, in 60 seconds", "Most Christians don't know this."),
+    _idea("Day in the life", "Praying 5 times a day at an American office", "How I pray at work without missing one."),
+    _idea("Q&A", "Muslim answers a Christian's question, calmly", "He asked if we worship the same God."),
+    _idea("Reminder", "Being Muslim in the West: one ayah for hard days", "When you're the only Muslim in the room."),
+    _idea("Lifestyle", "Halal food finds and what to check on labels", "This 'halal' snack isn't. Check for this."),
+]
+
+
+def _west_hits(d: date) -> list[tuple]:
+    return [w for w in WEST if w[2](d.year) == d]
+
+
 def _gregorian_hits(d: date) -> list[tuple]:
     return [g for g in GLOBAL if (g[0], g[1]) == (d.month, d.day)]
 
@@ -361,7 +421,10 @@ def occasions_on(d: date) -> list[dict]:
                         "hashtags": ["#ayyamulbeed", "#sunnahfasting"], "lead": 1})
     for _m, _d, oid, name, lead, note, ideas, tags in _gregorian_hits(d):
         out.append({"id": oid, "kind": "global", "name": name, "note": note, "ideas": ideas, "hashtags": tags,
-                    "lead": lead})
+                    "lead": lead, "west": oid in WEST_GLOBAL})
+    for oid, name, _when, lead, note, ideas, tags in _west_hits(d):
+        out.append({"id": oid, "kind": "west", "name": name, "note": note, "ideas": ideas, "hashtags": tags,
+                    "lead": lead, "west": True})
     w = WEEKLY.get(d.weekday())
     if w and not (w[0] == "monday_fast" and h and h[1] == 9):  # every day is a fast in Ramadan
         oid, name, note, ideas, tags = w
@@ -388,17 +451,18 @@ def ideas_for(d: date, today: list[dict], soon: list[dict]) -> list[dict]:
     evergreen formats that rotate by day so each day differs."""
     out = []
 
-    def add(idea: dict, why: str, tags: list[str]) -> None:
-        if len(out) < 7 and all(i["topic"] != idea["topic"] for i in out):
-            out.append({**idea, "why": why, "hashtags": tags})
+    def add(idea: dict, why: str, tags: list[str], west: bool = False) -> None:
+        if len(out) < 8 and all(i["topic"] != idea["topic"] for i in out):
+            out.append({**idea, "why": why, "hashtags": tags, "west": west})
 
-    for o in sorted(today, key=lambda o: {"islamic": 0, "global": 1, "weekly": 2}[o["kind"]]):
+    for o in sorted(today, key=lambda o: {"islamic": 0, "global": 1, "west": 1, "weekly": 2}[o["kind"]]):
         for i in o["ideas"]:
-            add(i, f"Today: {o['name']}", o["hashtags"])
+            add(i, f"Today: {o['name']}", o["hashtags"], o.get("west", False))
     for o in soon:
         if o["in_days"] <= max(o["lead"], 1):
             for i in o["ideas"][:2]:
-                add(i, f"{o['name']} in {o['in_days']} day{'s' * (o['in_days'] != 1)}", o["hashtags"])
+                add(i, f"{o['name']} in {o['in_days']} day{'s' * (o['in_days'] != 1)}", o["hashtags"],
+                    o.get("west", False))
     h = to_hijri(d)
     ramadan = next((o for o in soon if o["id"] == "ramadan_start"), None)
     if ramadan and ramadan["in_days"] <= 70 and not (h and h[1] == 9):
@@ -445,6 +509,9 @@ def _clock(dt: datetime) -> str:
     return dt.strftime("%-I:%M %p")
 
 
+WEST_REGIONS = {"uk", "eu", "us", "usw"}
+
+
 def _band(a: float) -> str:
     return "peak" if a >= 0.85 else "busy" if a >= 0.6 else "steady" if a >= 0.4 else "quiet"
 
@@ -457,6 +524,8 @@ def _slot(when: datetime, score: float, parts: dict[str, float], weights: dict[s
         local = when.astimezone(ZoneInfo(r.tz))
         regions.append({"id": rid, "name": r.name, "time": _clock(local), "day": local.strftime("%a"),
                         "weight": weights[rid], "activity": round(a, 3), "band": _band(a)})
+    extra: list[dict] = []
+    lead: list[dict] = []
     if vs:  # a second time: say who it adds
         extra = sorted((x for x in regions if x["activity"] > vs[x["id"]] + 0.1),
                        key=lambda x: -x["weight"] * (x["activity"] - vs[x["id"]]))[:3]
@@ -466,12 +535,53 @@ def _slot(when: datetime, score: float, parts: dict[str, float], weights: dict[s
         lead = sorted((x for x in regions if x["band"] in ("peak", "busy")), key=lambda x: -x["activity"])[:3] \
             or regions[:2]
         why = "Its first hours land when viewers are busiest in " + ", ".join(f"{x['name']} ({x['time']})" for x in lead)
+    focus = [x["id"] for x in (extra if vs else lead)]
     return {"at": when.isoformat(), "utc": when.astimezone(ZoneInfo("UTC")).strftime("%H:%M"), "time": _clock(when),
-            "label": label, "score": round(100 * score / top) if top else 0, "why": why, "regions": regions}
+            "label": label, "focus": focus, "west": bool(focus) and sum(f in WEST_REGIONS for f in focus) * 2 >= len(focus), "score": round(100 * score / top) if top else 0, "why": why, "regions": regions}
+
+
+def _give_ideas(slots: list[dict], ideas: list[dict], d: date) -> None:
+    """One reel idea per upload: the strongest ideas go to the strongest times, and a time that mostly reaches the
+    US/UK evening gets an idea made for viewers there (today's Western occasion, else a rotating Western format)."""
+    used: set[str] = set()
+    west_pool = [i for i in ideas if i.get("west")] + [
+        {**EVERGREEN_WEST[(d.toordinal() + k) % len(EVERGREEN_WEST)], "why": "Made for US & UK viewers",
+         "hashtags": ["#muslimamerican", "#islam", "#muslim"], "west": True} for k in range(len(EVERGREEN_WEST))]
+    for s in sorted(slots, key=lambda s: s["rank"]):
+        pool = west_pool if s["west"] else ideas
+        s["idea"] = next((i for i in pool if i["topic"] not in used), pool[0] if pool else None)
+        if s["idea"]:
+            used.add(s["idea"]["topic"])
+
+
+def pick_slots(future: list[tuple], weights: dict[str, float], top: float, n: int) -> list[dict]:
+    """The best `n` upload times of a day, in time order. The first is the strongest time; each next one is the time
+    that adds the most: viewers the earlier picks reach less (often the UK/US evening), plus its own strength, since
+    every new Short gets its own first push. Times are kept apart (4 h for 4 a day, less for more)."""
+    if not future:
+        return []
+    gap = max(2.5, min(4.0, 20.0 / max(n, 1))) * 3600
+    best = max(future, key=lambda x: x[1])
+    picked = [(best, None)]
+    covered = dict(best[2])
+    while len(picked) < n:
+        far = [x for x in future if all(abs((x[0] - p[0][0]).total_seconds()) >= gap for p in picked)]
+        if not far:
+            break
+        gain = lambda x: sum(w * max(0.0, x[2][r] - covered[r]) for r, w in weights.items()) + 0.3 * x[1]  # noqa: E731
+        nxt = max(far, key=gain)
+        picked.append((nxt, dict(covered)))
+        covered = {r: max(covered[r], nxt[2][r]) for r in covered}
+    out = []
+    for rank, (x, vs) in enumerate(picked, 1):
+        s = _slot(*x, weights, top, "Best" if rank == 1 else f"#{rank}", vs=vs)
+        s["rank"] = rank
+        out.append(s)
+    return sorted(out, key=lambda s: s["at"])
 
 
 def plan(tz_name: str | None = None, audience: str = DEFAULT_AUDIENCE, days: int = 7, start: date | None = None,
-         now: datetime | None = None) -> dict:
+         now: datetime | None = None, per_day: int = 4) -> dict:
     """The next `days` days in the user's time zone: for each, its Hijri date, occasions, the best upload times, a
     half-hour heat strip, and what to post."""
     tz = zone(tz_name)
@@ -483,6 +593,7 @@ def plan(tz_name: str | None = None, audience: str = DEFAULT_AUDIENCE, days: int
     now = (now or datetime.now(tz)).astimezone(tz)
     first = start or now.date()
     days = max(1, min(days, 14))
+    per_day = max(1, min(per_day, 6))
 
     scored = []  # per day: [(when, score, parts)]
     for k in range(days):
@@ -500,19 +611,11 @@ def plan(tz_name: str | None = None, audience: str = DEFAULT_AUDIENCE, days: int
         d = first + timedelta(days=k)
         h = to_hijri(d)
         future = [x for x in row if x[0] > now] if d == now.date() else row
-        best = max(future, key=lambda x: x[1]) if future else None
-        second = None
-        if best:
-            # the second time should reach the viewers the best one misses (often the UK/US evening), not just be the
-            # next-highest point of the same peak: extra reach over the best time, plus a little of its own score
-            far = [x for x in future if abs((x[0] - best[0]).total_seconds()) >= 4 * 3600]
-            gain = lambda x: sum(w * max(0.0, x[2][r] - best[2][r]) for r, w in weights.items()) + 0.15 * x[1]  # noqa: E731
-            second = max(far, key=gain) if far else None
         today = occasions_on(d)
         soon = upcoming(d)
-        slots = [_slot(*best, weights, top, "Best")] if best else []
-        if second:
-            slots.append(_slot(*second, weights, top, "Second slot", vs=best[2]))
+        ideas = ideas_for(d, today, soon)
+        slots = pick_slots(future, weights, top, per_day)
+        _give_ideas(slots, ideas, d)
         out.append({
             "date": d.isoformat(),
             "weekday": d.strftime("%A"),
@@ -526,7 +629,7 @@ def plan(tz_name: str | None = None, audience: str = DEFAULT_AUDIENCE, days: int
                       "past": w <= now} for w, s, _p in row],
             "occasions": [{k2: v for k2, v in o.items() if k2 != "ideas"} for o in today],
             "upcoming": [{k2: v for k2, v in o.items() if k2 != "ideas"} for o in soon[:6]],
-            "ideas": ideas_for(d, today, soon),
+            "ideas": ideas,
         })
     return {
         "timezone": str(tz.key),
@@ -535,6 +638,8 @@ def plan(tz_name: str | None = None, audience: str = DEFAULT_AUDIENCE, days: int
                      "regions": [{"id": k, "name": REGIONS[k].name, "share": round(100 * v)} for k, v in
                                  sorted(weights.items(), key=lambda kv: -kv[1])]},
         "audiences": [{"id": k, "name": v[0]} for k, v in AUDIENCES.items()],
+        "per_day": per_day,
+        "radar_regions": [{"id": r[0], "name": r[1]} for r in RADAR_REGIONS],
         "days": out,
         "calendar_note": "Hijri dates follow the Umm al-Qura calendar. Pakistan, India and Bangladesh often start "
                          "months a day later by local moon sighting.",
@@ -599,6 +704,26 @@ TRENDS = {
                      "Rajab → Ramadan preparation series", "Jumu'ah Mubarak posts on Fridays"],
          "hashtags": ["#jummahmubarak", "#islamicreminder", "#ramadan"]},
     ],
+    "west": {
+        "title": "USA, UK & English-speaking viewers",
+        "formats": [
+            "Calm explainers on what Muslims believe about Jesus, Maryam and the Bible: searches rise every December",
+            "Muslim–Christian dialogue clips (respectful Q&A, not debates that mock)",
+            "Revert stories from Americans and Brits",
+            "Muslim family life and comedy that make faith feel normal",
+            "Identity: being fully Muslim and fully American/British",
+            "Modest fashion, hijab sports and lifestyle",
+        ],
+        "warning": "Every December, AI-made 'Muslims vs Christmas' ragebait goes viral and fact-checkers debunk it. "
+                   "Don't repost it; a calm reply with sources builds trust instead.",
+        "sources": [
+            {"title": "AAP: AI tools behind surge in viral Christmas ragebait",
+             "url": "https://aapnews.aap.com.au/news/ai-tools-behind-surge-in-viral-christmas-ragebait"},
+            {"title": "Yala Media: Muslim TikTok creators to follow in 2026",
+             "url": "https://blog.yalamediagroup.com/the-best-muslim-influencers-on-tiktok-to-follow-in-2026/"},
+            {"title": "American Muslim influencers", "url": "https://influencermarketing.ainfluencer.com/american-muslim-influencers/"},
+        ],
+    },
     "tips": [
         "Check every hadith and ayah reference before posting; mistakes spread fast and cost trust.",
         "Keep the main keyword (e.g. 'Rajab', 'Isra Miraj') in the first 40 characters of the title.",
@@ -623,6 +748,33 @@ LIVE_QUERIES = {
     "eid_fitr": "eid al fitr", "dhul_hijjah": "dhul hijjah", "arafah": "day of arafah", "eid_adha": "eid al adha",
     "ashura": "ashura", "hijri_new_year": "islamic new year", "mawlid": "prophet muhammad", "christmas": "jesus in islam",
     "jumuah": "jummah", "friday_eve": "surah kahf", "arabic_day": "learn quranic arabic", "longest_night": "tahajjud",
-    "new_year": "islamic reminder new year", "hijab_day": "hijab",
+    "new_year": "islamic reminder new year", "hijab_day": "hijab", "islamophobia_day": "islamophobia", "thanksgiving": "gratitude islam", "halloween": "halloween muslim", "back_to_school": "muslim student", "fathers_day": "father islam", "mothers_day_us": "mother in islam", "valentines": "love in islam", "black_history": "malcolm x islam",
 }
 DEFAULT_QUERY = "islamic shorts"
+
+# Trend radar: where to look. (id, name, YouTube regionCode, language to favour, plan audience it matches)
+RADAR_REGIONS = [
+    ("us", "USA", "US", "en", "west"), ("gb", "UK", "GB", "en", "west"), ("ca", "Canada", "CA", "en", "west"),
+    ("au", "Australia", "AU", "en", "west"), ("en", "Worldwide, English", None, "en", "global"),
+    ("all", "Worldwide, every language", None, None, "global"), ("pk", "Pakistan", "PK", None, "south_asia"),
+    ("in", "India", "IN", None, "south_asia"), ("bd", "Bangladesh", "BD", None, "south_asia"),
+    ("sa", "Saudi Arabia", "SA", None, "arab"), ("ae", "UAE", "AE", None, "arab"), ("eg", "Egypt", "EG", None, "arab"),
+    ("ng", "Nigeria", "NG", "en", "africa"), ("my", "Malaysia", "MY", None, "southeast_asia"),
+    ("id", "Indonesia", "ID", None, "southeast_asia"),
+]
+WESTERN_RADAR = {"us", "gb", "ca", "au", "en"}
+RADAR_QUERY = "islam|muslim|quran|islamic|allah"
+
+
+def radar_upcoming(region_id: str, d: date | None = None, days: int = 30) -> list[dict]:
+    """What will be searched in the next weeks for viewers in this region: the Islamic occasions everywhere, plus the
+    Western ones for English-speaking Western countries, with what to search for to see early traction."""
+    d = d or date.today()
+    western = region_id in WESTERN_RADAR
+    out = []
+    for o in upcoming(d, days):
+        if o["kind"] == "west" and not western:
+            continue
+        out.append({**o, "query": LIVE_QUERIES.get(o["id"], o["name"]),
+                    "western": bool(o.get("west")), "ideas": o["ideas"][:3]})
+    return out

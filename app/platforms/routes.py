@@ -34,7 +34,7 @@ MAX_FILE = 256 * 1024**3  # YouTube's limit
 OPEN_HOSTS = {"console.cloud.google.com", "support.google.com", "www.youtube.com", "studio.youtube.com",
               "myaccount.google.com", "developers.google.com"}
 # and the pages the upload planner's trend notes cite
-OPEN_HOSTS |= {urlsplit(s["url"]).hostname for s in schedule.TRENDS["sources"]}
+OPEN_HOSTS |= {urlsplit(s["url"]).hostname for s in schedule.TRENDS["sources"] + schedule.TRENDS["west"]["sources"]}
 
 
 def _fail(e: youtube.YouTubeError) -> NoReturn:
@@ -249,6 +249,30 @@ class UploadBody(BaseModel):
     reel_export_id: int | None = None
     project_id: int | None = None   # the reel (Reel Generator project); looked up from the file when not given
     thumbnail: bool = False         # send the reel's custom thumbnail once the video is processed
+    publish_at: str | None = None   # ISO time with offset: upload now, YouTube publishes it then
+
+
+SCHEDULE_MIN = 15 * 60       # YouTube wants a scheduled time in the future; leave time to upload and process
+SCHEDULE_MAX = 180 * 86400   # and not too far ahead
+
+
+def _publish_time(text: str | None) -> float | None:
+    if not text:
+        return None
+    from datetime import datetime
+    try:
+        when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as e:
+        raise HTTPException(400, "That isn't a time.") from e
+    if when.tzinfo is None:
+        raise HTTPException(400, "Give the time with its time zone.")
+    t = when.timestamp()
+    import time as _time
+    if t < _time.time() + SCHEDULE_MIN:
+        raise HTTPException(400, "Pick a time at least 15 minutes from now, so the video can upload and process first.")
+    if t > _time.time() + SCHEDULE_MAX:
+        raise HTTPException(400, "Pick a time within the next 6 months.")
+    return t
 
 
 def _reel_of(path: Path, fp: str | None, project_id: int | None) -> int | None:
@@ -291,8 +315,9 @@ def add_upload(account_pk: int, body: UploadBody):
     size = path.stat().st_size
     if not 0 < size <= MAX_FILE:
         raise HTTPException(400, "The file is empty or bigger than YouTube allows.")
+    publish_at = _publish_time(body.publish_at)
     try:
-        details = youtube.clean_details(body.model_dump())
+        details = youtube.clean_details({**body.model_dump(), "privacy": "private" if publish_at else body.privacy})
     except youtube.YouTubeError as e:
         _fail(e)
     try:
@@ -302,7 +327,7 @@ def add_upload(account_pk: int, body: UploadBody):
     project_id = _reel_of(path, fp, body.project_id)
     up_id = store.add_upload(a["id"], {**details, "file_path": str(path), "file_name": path.name, "file_size": size,
                                        "fingerprint": fp, "reel_export_id": body.reel_export_id,
-                                       "project_id": project_id})
+                                       "project_id": project_id, "publish_at": publish_at})
     if body.thumbnail:
         _queue_thumbnail(up_id, project_id)
     worker.wake()
@@ -508,9 +533,19 @@ def preview(path: str):
 # ---------- upload planner ----------
 
 @router.get("/schedule")
-def upload_plan(tz: str = "UTC", audience: str = schedule.DEFAULT_AUDIENCE, days: int = 7):
-    """The best upload times for the next days in the user's time zone, with occasions and what to post."""
-    return schedule.plan(tz, audience, days)
+def upload_plan(tz: str = "UTC", audience: str = schedule.DEFAULT_AUDIENCE, days: int = 7, per_day: int = 4):
+    """The best upload times for the next days in the user's time zone (per_day of them a day), with occasions and
+    what to post."""
+    return schedule.plan(tz, audience, days, per_day=per_day)
+
+
+@router.get("/youtube/accounts/{account_pk}/scheduled")
+def scheduled(account_pk: int):
+    """This channel's uploads scheduled to go public from now on: to mark the planner's times that are taken."""
+    import time as _time
+    _account(account_pk)
+    return {"items": [{"id": u["id"], "title": u["title"], "publish_at": u["publish_at"], "status": u["status"]}
+                      for u in store.scheduled_uploads(account_pk, _time.time() - 86400)]}
 
 
 @router.get("/schedule/slot")
@@ -543,22 +578,81 @@ def _trend_words(items: list[dict]) -> list[dict]:
 
 
 @router.get("/youtube/accounts/{account_pk}/trending")
-def trending(account_pk: int, occasion: str = "", q: str = "", lang: str = "", refresh: bool = False):
+def trending(account_pk: int, occasion: str = "", q: str = "", lang: str = "", region: str = "",
+             refresh: bool = False):
     """Most-viewed Islamic Shorts of the last 7 days for an occasion (or a search), cached for 6 hours.
+    region: a trend-radar region id (us, gb, en, all, pk, ...), which sets the country and language; else
     lang: a two-letter language to favour (e.g. "en"), or empty for every language."""
     import time as _time
     a = _account(account_pk)
     query = (q.strip()[:80] or schedule.LIVE_QUERIES.get(occasion) or schedule.DEFAULT_QUERY)
-    lang = lang.strip().lower()[:2] if lang.strip().isalpha() else ""
-    key = f"{lang}:{query.lower()}"
+    reg = next((r for r in schedule.RADAR_REGIONS if r[0] == region), None)
+    code = reg[2] if reg else None
+    lang = (reg[3] or "") if reg else (lang.strip().lower()[:2] if lang.strip().isalpha() else "")
+    key = f"{code or ''}:{lang}:{query.lower()}"
     hit = _trend_cache.get(key)
     if hit and not refresh and _time.time() - hit[0] < TREND_TTL:
         stamp, items = hit
     else:
         try:
-            items = youtube.trending(a, query, lang=lang or None)
+            items = youtube.trending(a, query, lang=lang or None, region=code)
         except youtube.YouTubeError as e:
             _fail(e)
         stamp = _time.time()
         _trend_cache[key] = (stamp, items)
-    return {"query": query, "lang": lang, "checked_at": stamp, "items": items, "words": _trend_words(items)}
+    return {"query": query, "lang": lang, "region": reg[1] if reg else None, "checked_at": stamp, "items": items,
+            "words": _trend_words(items)}
+
+
+_radar_cache: dict[str, tuple[float, dict]] = {}
+
+
+def _rising(items: list[dict], now: float) -> list[dict]:
+    """Shorts from the last 3 days by views per hour since they went up: the ones still climbing fast are the likeliest
+    to go viral this week."""
+    from datetime import datetime
+    out = []
+    for v in items:
+        try:
+            age_h = max(1.0, (now - datetime.fromisoformat(v["published_at"].replace("Z", "+00:00")).timestamp()) / 3600)
+        except (KeyError, TypeError, ValueError):
+            continue
+        out.append({**v, "hours": round(age_h), "per_hour": round((v.get("views") or 0) / age_h)})
+    return sorted(out, key=lambda v: -v["per_hour"])
+
+
+@router.get("/youtube/accounts/{account_pk}/radar")
+def trend_radar(account_pk: int, region: str = "us", q: str = "", refresh: bool = False):
+    """Trend radar for one region: the most-viewed Islamic Shorts of the last 7 days, the fastest-rising of the last 3
+    days (views per hour), the words in their titles, and what is coming up in the next 30 days. Two YouTube searches
+    (200 quota units), kept 6 hours."""
+    import time as _time
+    a = _account(account_pk)
+    reg = next((r for r in schedule.RADAR_REGIONS if r[0] == region), schedule.RADAR_REGIONS[0])
+    rid, name, code, lang, _aud = reg
+    query = q.strip()[:80] or schedule.RADAR_QUERY
+    key = f"{rid}:{query.lower()}"
+    hit = _radar_cache.get(key)
+    if hit and not refresh and _time.time() - hit[0] < TREND_TTL:
+        data = hit[1]
+    else:
+        try:
+            viral = youtube.trending(a, query, days=7, limit=24, lang=lang, region=code)
+            fresh = youtube.trending(a, query, days=3, limit=40, lang=lang, region=code)
+        except youtube.YouTubeError as e:
+            _fail(e)
+        now = _time.time()
+        rising = _rising(fresh, now)[:16]
+        data = {"checked_at": now, "viral": viral, "rising": rising,
+                "viral_words": _trend_words(viral), "rising_words": _trend_words(rising)}
+        _radar_cache[key] = (now, data)
+    return {"region": {"id": rid, "name": name, "western": rid in schedule.WESTERN_RADAR}, "query": query, **data,
+            "upcoming": schedule.radar_upcoming(rid),
+            "notes": schedule.TRENDS["west"] if rid in schedule.WESTERN_RADAR else None,
+            "regions": [{"id": r[0], "name": r[1]} for r in schedule.RADAR_REGIONS]}
+
+
+@router.get("/radar/regions")
+def radar_regions():
+    """The regions the trend radar can look at, and what is coming up for each (no YouTube call)."""
+    return {"regions": [{"id": r[0], "name": r[1]} for r in schedule.RADAR_REGIONS]}

@@ -4,6 +4,7 @@
    connected (channel, upload form, uploads, recent videos). Secrets never reach this page. */
 import { esc } from '../../shared/html.js';
 import { openThumbEditor } from '../../shared/thumb-editor.js';
+import { bindPlan, loadPlan, planAccount, planCard } from './plan.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const API = '/api/platforms';
@@ -171,7 +172,8 @@ function renderPanel() {
       renderVideos();
       if (state.map) renderMap();
       loadMap();
-    }
+      loadPlan(state.account);
+    } else planAccount(state.account);
     renderAccounts();
     renderFind();
     renderChannel();
@@ -258,6 +260,7 @@ function connectedView() {
     <div id="yt-find"></div>
     <div id="yt-banner"></div>
     <div id="yt-channel" class="card channel"></div>
+    ${planCard()}
     <div class="card queue">
       <div class="card-title"><h3>Uploads</h3><span id="yt-up-sub" class="muted"></span></div>
       <div id="yt-uploads" class="ups"></div>
@@ -1305,4 +1308,5 @@ function bind() {
 }
 
 bind();
+bindPlan({ toast, icon, glyph });
 load().then(tick);

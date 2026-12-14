@@ -383,6 +383,38 @@ def recent_videos(account: dict, limit: int = 12) -> list[dict]:
     return sorted(out, key=lambda v: order.get(v["id"], 0))
 
 
+def trending(account: dict, query: str, days: int = 7, limit: int = 12, lang: str | None = None) -> list[dict]:
+    """The most-viewed short videos (under 4 minutes) matching `query` published in the last `days` days, read with
+    this channel's sign-in; `lang` (e.g. "en") favours videos in that language. A search costs 100 of the project's
+    10,000 daily quota units, so callers cache it."""
+    after = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
+    params = {"part": "snippet", "q": query, "type": "video", "videoDuration": "short", "order": "viewCount",
+              "publishedAfter": after, "maxResults": max(1, min(limit, 25)), "safeSearch": "strict"}
+    if lang:
+        params["relevanceLanguage"] = lang
+    found = _get(account, "search", params)
+    ids = [it["id"]["videoId"] for it in found.get("items") or [] if it.get("id", {}).get("videoId")]
+    if not ids:
+        return []
+    data = _get(account, "videos", {"part": "snippet,statistics", "id": ",".join(ids)})
+    out = []
+    for v in data.get("items") or []:
+        sn, stats = v.get("snippet", {}), v.get("statistics", {})
+        thumbs = sn.get("thumbnails") or {}
+        out.append({
+            "id": v["id"],
+            "title": sn.get("title"),
+            "channel": sn.get("channelTitle"),
+            "published_at": sn.get("publishedAt"),
+            "thumbnail": (thumbs.get("medium") or thumbs.get("high") or thumbs.get("default") or {}).get("url"),
+            "views": _int(stats.get("viewCount")),
+            "likes": _int(stats.get("likeCount")),
+            "tags": (sn.get("tags") or [])[:12],
+            "url": f"https://www.youtube.com/shorts/{v['id']}",
+        })
+    return sorted(out, key=lambda v: -(v["views"] or 0))
+
+
 # ---------- uploading ----------
 
 def clean_details(body: dict) -> dict:

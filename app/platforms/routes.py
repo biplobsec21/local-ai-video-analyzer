@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from .. import config, media
 from ..folders import places
 from ..reelgen import store as reel_store
-from . import store, youtube
+from . import schedule, store, youtube
 from .worker import UploadWorker
 
 log = logging.getLogger("platforms.routes")
@@ -33,6 +33,8 @@ MAX_FILE = 256 * 1024**3  # YouTube's limit
 # pages the Platforms page may open in the system browser (the desktop app's window can't open web links itself)
 OPEN_HOSTS = {"console.cloud.google.com", "support.google.com", "www.youtube.com", "studio.youtube.com",
               "myaccount.google.com", "developers.google.com"}
+# and the pages the upload planner's trend notes cite
+OPEN_HOSTS |= {urlsplit(s["url"]).hostname for s in schedule.TRENDS["sources"]}
 
 
 def _fail(e: youtube.YouTubeError) -> NoReturn:
@@ -501,3 +503,62 @@ def preview(path: str):
     if p.suffix.lower() not in config.VIDEO_EXTENSIONS or not p.is_file():
         raise HTTPException(404, "That file isn't there.")
     return FileResponse(p)
+
+
+# ---------- upload planner ----------
+
+@router.get("/schedule")
+def upload_plan(tz: str = "UTC", audience: str = schedule.DEFAULT_AUDIENCE, days: int = 7):
+    """The best upload times for the next days in the user's time zone, with occasions and what to post."""
+    return schedule.plan(tz, audience, days)
+
+
+@router.get("/schedule/slot")
+def upload_slot(at: str, audience: str = schedule.DEFAULT_AUDIENCE):
+    """One upload time (an ISO time with offset) in full: where it lands in each region."""
+    try:
+        return schedule.slot_detail(at, audience)
+    except ValueError as e:
+        raise HTTPException(400, "That isn't a time.") from e
+
+
+_trend_cache: dict[str, tuple[float, list[dict]]] = {}
+TREND_TTL = 6 * 3600  # a YouTube search costs 100 quota units: keep each answer 6 hours
+_STOP = set("""a an and are as at be by for from how i in is it its me my of on or our the this to was we what when
+who why with you your shorts short video viral status new full ft vs""".split())
+
+
+def _trend_words(items: list[dict]) -> list[dict]:
+    """The words and tags that come up most in the trending titles: a quick read of what the topics are."""
+    import re
+    from collections import Counter
+    seen: Counter[str] = Counter()
+    for v in items:
+        words = {w.strip("#'") for w in re.findall(r"[#\w']{3,}", (v.get("title") or "").lower())}
+        words |= {t.lower().strip("#'") for t in v.get("tags") or [] if len(t) <= 30}
+        for w in words:
+            if w and w not in _STOP and not w.isdigit():
+                seen[w] += 1
+    return [{"word": w, "count": n} for w, n in seen.most_common(14) if n >= 2]
+
+
+@router.get("/youtube/accounts/{account_pk}/trending")
+def trending(account_pk: int, occasion: str = "", q: str = "", lang: str = "", refresh: bool = False):
+    """Most-viewed Islamic Shorts of the last 7 days for an occasion (or a search), cached for 6 hours.
+    lang: a two-letter language to favour (e.g. "en"), or empty for every language."""
+    import time as _time
+    a = _account(account_pk)
+    query = (q.strip()[:80] or schedule.LIVE_QUERIES.get(occasion) or schedule.DEFAULT_QUERY)
+    lang = lang.strip().lower()[:2] if lang.strip().isalpha() else ""
+    key = f"{lang}:{query.lower()}"
+    hit = _trend_cache.get(key)
+    if hit and not refresh and _time.time() - hit[0] < TREND_TTL:
+        stamp, items = hit
+    else:
+        try:
+            items = youtube.trending(a, query, lang=lang or None)
+        except youtube.YouTubeError as e:
+            _fail(e)
+        stamp = _time.time()
+        _trend_cache[key] = (stamp, items)
+    return {"query": query, "lang": lang, "checked_at": stamp, "items": items, "words": _trend_words(items)}

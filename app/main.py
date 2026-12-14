@@ -26,6 +26,7 @@ from . import (
     downloader,
     from_downloads,
     heat,
+    imagegen,
     media,
     platforms,
     reelgen,
@@ -54,6 +55,7 @@ async def lifespan(_app: FastAPI):
     downloader.start()
     reelgen.start()
     platforms.start()
+    imagegen.start()
     watcher = threading.Thread(target=_watch_gone_files, name="gone-files", daemon=True)
     watcher.start()
     yield
@@ -61,6 +63,7 @@ async def lifespan(_app: FastAPI):
     downloader.stop()
     reelgen.stop()
     platforms.stop()
+    imagegen.stop()
     worker.stop()
     textcheck.stop()
 
@@ -71,6 +74,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 app.include_router(downloader.router)  # Download Any Content: /api/download/...
 app.include_router(reelgen.router)  # Reel Generator: /api/reel-generator/...
 app.include_router(platforms.router)  # Platforms: /api/platforms/...
+app.include_router(imagegen.router)  # Image Generation library: /api/image-generation/...
 
 FRAME_NAME = re.compile(r"^frame_\d+\.jpg$")
 

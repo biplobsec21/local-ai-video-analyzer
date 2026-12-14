@@ -361,6 +361,7 @@ home page are both built from one list.
 | `/download` | Download Any Content: Facebook and Instagram reels, TikTok and YouTube videos and Pinterest pins into folders you choose |
 | `/reel-generator` | Reel Generator: a narration plus footage from your analyzed library, with animated subtitles, exported as an MP4 |
 | `/platforms` | Platforms: connect your YouTube channel (Facebook, TikTok and Instagram coming) and upload videos and reels to it |
+| `/image-generation` | Image Generation library: pictures and YouTube thumbnails made with ComfyUI on this Mac, from a prompt, reference pictures or a style |
 
 ```
 app/static/
@@ -939,6 +940,60 @@ file sent: title, description, tags, privacy, progress, the YouTube video id, `r
 the list) and `settings` (the channel address you expect). Sources: YouTube Data API
 [thumbnails.set](https://developers.google.com/youtube/v3/docs/thumbnails/set) and YouTube Help
 [Add video thumbnails](https://support.google.com/youtube/answer/72431).
+
+### Image Generation library
+
+`/image-generation` makes pictures and YouTube thumbnails on this Mac with [ComfyUI](https://www.comfy.org/) and
+**FLUX.2 [klein] 4B**, the distilled 4-step model from Black Forest Labs. It is licensed Apache 2.0, so it's free
+for commercial use, which a monetised channel needs. One model does all four jobs, and nothing leaves this Mac.
+
+| Mode | What it does |
+|---|---|
+| **From a description** | A picture from a prompt, square, wide 16:9, vertical 9:16 or portrait 4:5 |
+| **From pictures** | 1–4 reference pictures plus an instruction: *"make it night"*, *"put the man from picture 1 in the place from picture 2"* |
+| **Copy a style** | A new picture in the look of one you like, or one of your pictures redrawn in that look |
+| **YouTube thumbnail** | 1280 × 720 from what the video is about, a tone (the Reel Generator's moods), a vibe, and empty space left, right, top or bottom for the title; optionally a new thumbnail with the feel of one you have |
+
+**Reading a design.** The vision model the Footage Analyzer uses (`qwen3-vl` in Ollama) reads a picture's style,
+colours, lighting, mood, layout, background and any text on it. The result is kept with the picture and written
+into the prompt, along with the picture itself as a reference. That is how a style or a thumbnail's feel carries
+over to a new picture.
+
+**Words go on afterwards.** The model is told not to draw text, because generated lettering is unreliable. On a
+wide picture, **Use for a reel thumbnail** opens that reel's thumbnail editor with the picture as its background,
+and the title, fonts and look are added there. It's saved with the reel like any thumbnail, so Platforms sends it
+with the upload. **Fill in from a reel** in the thumbnail form takes the reel's SEO title, the start of what is
+said, and its tone.
+
+Each picture is made 1–4 times with different seeds. They're queued and made one at a time. While ComfyUI runs, the
+app's own models wait (the GPU lock). When the queue is empty, ComfyUI is asked to unload its models so the
+memory comes back. Pictures wait in the queue while ComfyUI is closed, and start once it is open.
+
+#### Setting up ComfyUI
+
+1. Install **ComfyUI Desktop** for Apple Silicon from [comfy.org/download](https://www.comfy.org/download). Open it
+   and finish its setup, choosing MPS for the GPU.
+2. Download the three model files (about 15.6 GB) into ComfyUI's `models` folder (usually `~/Documents/ComfyUI/models`):
+
+   | File | Folder | Size |
+   |---|---|---|
+   | [flux-2-klein-4b.safetensors](https://huggingface.co/Comfy-Org/flux2-klein/resolve/main/split_files/diffusion_models/flux-2-klein-4b.safetensors) | `diffusion_models/` | 7.75 GB |
+   | [qwen_3_4b.safetensors](https://huggingface.co/Comfy-Org/flux2-klein/resolve/main/split_files/text_encoders/qwen_3_4b.safetensors) | `text_encoders/` | 7.49 GB |
+   | [flux2-vae.safetensors](https://huggingface.co/Comfy-Org/flux2-dev/resolve/main/split_files/vae/flux2-vae.safetensors) | `vae/` | 321 MB |
+
+   Use these bf16 files: Apple's GPU can't run the fp8 versions.
+3. Press **Check again** on the page. The page finds ComfyUI at `127.0.0.1:8000` (the Desktop app) or `127.0.0.1:8188`
+   (started by hand). Another address can be set on the page or with `COMFYUI_URL`, but only on this Mac.
+
+The page lists any missing model file, with its link and folder, and any node an older ComfyUI lacks. Excluded on
+purpose: FLUX.2 [klein] 9B and FLUX.1 Kontext (non-commercial licences), and Qwen-Image-Edit (too big for 24 GB).
+
+`data/images.db` holds `images`: every picture made or added, with its mode, status, the full prompt, the request
+from the page, the reference ids, the design as read, size, seed and timing. The pictures are in `data/imagegen/`.
+`tests/fake_comfy.py` is a stand-in ComfyUI for the tests (`tests/test_imagegen.py`) and for trying the page
+without ComfyUI. Sources: [FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B),
+[ComfyUI's FLUX.2 klein guide](https://docs.comfy.org/tutorials/flux/flux-2-klein),
+[ComfyUI server API](https://docs.comfy.org/development/api-development/overview).
 
 ---
 

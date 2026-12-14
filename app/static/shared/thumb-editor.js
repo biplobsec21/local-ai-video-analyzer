@@ -2,7 +2,8 @@
    A picture to build on: a frame of the reel (its footage, or the exported video as viewers see it) or your own
    image; big text over it (the AI suggests short texts from what is said); and the look (zoom and move, darken,
    a shade behind the text, text style). Saved as a JPEG with the reel, with how it was built, so it can be edited
-   again. openThumbEditor({ projectId, name, onSaved }) */
+   again. openThumbEditor({ projectId, name, onSaved, picture })
+   picture: { url, name } to start from that picture (the Image Generation library hands its pictures in this way). */
 import { esc } from './html.js';
 
 const API = '/api/reel-generator';
@@ -279,7 +280,7 @@ function candidates(info) {
 
 const frameUrl = (t, source) => `${API}/projects/${st.id}/thumbnail/frame?t=${t}&source=${source}`;
 
-export async function openThumbEditor({ projectId, name = '', onSaved = null }) {
+export async function openThumbEditor({ projectId, name = '', onSaved = null, picture = null }) {
   css();
   if (!dlg) {
     dlg = document.createElement('dialog');
@@ -300,7 +301,8 @@ export async function openThumbEditor({ projectId, name = '', onSaved = null }) 
     st.hadSource = Boolean(st.info.thumbnail?.source_url);
     st.busy = null;
     render();
-    if (st.spec.bg.kind === 'image' && st.info.thumbnail?.source_url) await loadImage(st.info.thumbnail.source_url);
+    if (picture?.url) await usePicture(picture);
+    else if (st.spec.bg.kind === 'image' && st.info.thumbnail?.source_url) await loadImage(st.info.thumbnail.source_url);
     else if (st.spec.bg.kind === 'frame') {
       const cands = candidates(st.info);
       await loadFrame(st.info.thumbnail ? st.spec.bg.t : cands[Math.floor(cands.length / 2)] ?? 0, st.spec.bg.source);
@@ -336,6 +338,26 @@ async function loadFrame(t, source = 'footage') {
   st.busy = null;
   paintState();
   draw();
+}
+
+/* A picture handed in by another tool: it becomes the background (kept with the reel like a picture of your own),
+   and the shape follows it (a wide picture makes a 16:9 thumbnail). */
+async function usePicture({ url, name: fileName = 'picture.png' }) {
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error();
+    const blob = await r.blob();
+    const file = new File([blob], fileName, { type: blob.type || 'image/png' });
+    await loadImage(URL.createObjectURL(blob), file);
+    if (st.img) {
+      st.spec.shape = st.img.naturalWidth > st.img.naturalHeight ? '16:9' : '9:16';
+      Object.assign(st.spec, { zoom: 1, panX: 0, panY: 0 });
+      render();
+    }
+  } catch {
+    st.msg = 'That picture could not be loaded.';
+    paintState();
+  }
 }
 
 async function loadImage(src, file = null) {

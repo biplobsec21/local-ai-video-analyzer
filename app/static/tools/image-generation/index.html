@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Image Generation library</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232f7d5b'/><g stroke='white' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'><rect x='6' y='9' width='16' height='15' rx='3'/><path d='M22 19l-4-4-8 8M24 5v6M21 8h6'/></g></svg>">
+  <script src="/static/shared/boot.js"></script>
+  <link rel="stylesheet" href="/static/shared/theme.css">
+  <link rel="stylesheet" href="/static/shared/shell.css">
+  <link rel="stylesheet" href="/static/tools/image-generation/imagegen.css">
+</head>
+<body class="with-rail" data-tool="image-generation">
+  <nav id="rail" class="rail" aria-label="Tools"></nav>
+
+  <main class="page ig">
+    <header class="page-head">
+      <span class="tile"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="15" height="14" rx="2.5"/><circle cx="8.5" cy="10" r="1.6"/><path d="M18 15l-4-4-8.5 8M19.5 2.5v5M17 5h5"/></svg></span>
+      <div class="grow">
+        <h1>Image Generation library</h1>
+        <p>Pictures and YouTube thumbnails made on this Mac with ComfyUI and FLUX.2 [klein] 4B (free for commercial use).</p>
+      </div>
+      <div id="engine" class="engine" aria-live="polite"></div>
+    </header>
+
+    <!-- ComfyUI missing or not ready: the setup guide -->
+    <section id="setup" class="card setup" hidden></section>
+
+    <div class="ig-cols">
+      <!-- What to make -->
+      <section class="card make" aria-labelledby="make-title">
+        <h2 id="make-title" class="sr">Make a picture</h2>
+        <nav id="modes" class="modes" role="tablist" aria-label="What to make"></nav>
+        <form id="make" class="make-form" novalidate></form>
+      </section>
+
+      <!-- Everything made or added -->
+      <section class="lib" aria-labelledby="lib-title">
+        <div class="lib-head">
+          <h2 id="lib-title">Library</h2>
+          <nav id="filters" class="filters" aria-label="Show"></nav>
+          <span class="grow"></span>
+          <label class="btn small" title="Pictures to start from, styles to copy, thumbnails to remake">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0l-4 4m4-4l4 4M4 18v1a1 1 0 001 1h14a1 1 0 001-1v-1"/></svg>
+            Add pictures<input id="add-files" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
+          </label>
+        </div>
+        <div id="queue" class="queue" hidden></div>
+        <div id="grid" class="grid" aria-live="polite"></div>
+      </section>
+    </div>
+  </main>
+
+  <!-- One picture, large, with what can be done with it -->
+  <dialog id="viewer" class="viewer" aria-label="Picture"></dialog>
+
+  <!-- Choosing a picture from the library (a reference, a style, a thumbnail to remake) -->
+  <dialog id="picker" class="picker" aria-labelledby="picker-title">
+    <header class="picker-head">
+      <h2 id="picker-title">Choose a picture</h2>
+      <span class="grow"></span>
+      <label class="btn small">Add from this Mac<input id="picker-files" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden></label>
+      <button class="icon-btn" type="button" data-close aria-label="Close"><svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </header>
+    <div id="picker-grid" class="picker-grid"></div>
+  </dialog>
+
+  <!-- Choosing a reel (for its thumbnail, or to fill a thumbnail from what it says) -->
+  <dialog id="reels" class="picker reels" aria-labelledby="reels-title">
+    <header class="picker-head">
+      <h2 id="reels-title">Choose a reel</h2>
+      <span class="grow"></span>
+      <button class="icon-btn" type="button" data-close aria-label="Close"><svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </header>
+    <input id="reels-q" class="field" type="search" placeholder="Search reels" aria-label="Search reels">
+    <div id="reels-list" class="reels-list"></div>
+  </dialog>
+
+  <div id="drop" class="drop-hint" hidden><b>Drop to add to the library</b></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/static/tools/image-generation/imagegen.js"></script>
+  <script type="module" src="/static/shared/shell.js"></script>
+</body>
+</html>

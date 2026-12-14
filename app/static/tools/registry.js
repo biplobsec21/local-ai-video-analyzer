@@ -39,6 +39,12 @@ export const TOOLS = [
     description: 'Connect your YouTube, Facebook, TikTok and Instagram accounts and upload your reels to them.',
     icon: 'share',
   },
+  {
+    id: 'image-generation',
+    name: 'Image Generation library',
+    description: 'Make high-quality pictures and YouTube thumbnails on this Mac with ComfyUI: from a prompt, from reference pictures, or in the style of a picture you like.',
+    icon: 'image',
+  },
 ];
 
 export const toolPath = (tool) => `/${tool.id}`;

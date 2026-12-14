@@ -280,6 +280,23 @@ ALTER TABLE segments ADD COLUMN tone TEXT;  -- the whole narration's feeling, as
 """
 
 
+V8 = """
+ALTER TABLE projects ADD COLUMN source_width INTEGER;   -- the narration file's own picture: NULL not checked, 0 none
+ALTER TABLE projects ADD COLUMN source_height INTEGER;
+CREATE TABLE tags (                                       -- groups you put reels in, to find them again
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    created_at  REAL NOT NULL
+);
+CREATE TABLE project_tags (
+    project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    tag_id      INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY (project_id, tag_id)
+);
+CREATE INDEX idx_project_tags_tag ON project_tags(tag_id);
+"""
+
+
 class MigrationError(RuntimeError):
     pass
 
@@ -356,9 +373,13 @@ def _v7(c: sqlite3.Connection) -> None:
     _run_sql(c, V7)
 
 
-MIGRATIONS = [(1, _v1), (2, _v2), (3, _v3), (4, _v4), (5, _v5), (6, _v6), (7, _v7)]
+def _v8(c: sqlite3.Connection) -> None:
+    _run_sql(c, V8)
+
+
+MIGRATIONS = [(1, _v1), (2, _v2), (3, _v3), (4, _v4), (5, _v5), (6, _v6), (7, _v7), (8, _v8)]
 BACKUPS = {2: "reels.db.bak-v1", 3: "reels.db.bak-v2", 4: "reels.db.bak-v3", 5: "reels.db.bak-v4",
-           6: "reels.db.bak-v5", 7: "reels.db.bak-v6"}  # copy of the database made before that migration
+           6: "reels.db.bak-v5", 7: "reels.db.bak-v6", 8: "reels.db.bak-v7"}  # copy of the database made before that migration
 
 
 def version(db_path: Path) -> int:

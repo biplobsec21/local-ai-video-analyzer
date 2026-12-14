@@ -3,7 +3,7 @@
    The value is settings.footage = { categories: [...], topics: [...], only: bool }. */
 import { api, esc, send } from './common.js';
 
-export const EMPTY = { categories: [], topics: [], only: false };
+export const EMPTY = { categories: [], topics: [], only: false, original: false };
 const words = (s) => String(s).replace(/_/g, ' ');
 const title = (s) => { const w = words(s); return w[0].toUpperCase() + w.slice(1); };
 

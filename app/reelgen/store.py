@@ -318,7 +318,10 @@ LIST_COLUMNS = ("id, name, source_name, duration, language, language_name, stage
                 "EXISTS(SELECT 1 FROM reel_seo s WHERE s.project_id = projects.id AND s.title <> '') AS has_seo, "
                 "EXISTS(SELECT 1 FROM reel_seo s WHERE s.project_id = projects.id AND s.title <> '' AND "
                 f"COALESCE(json_extract(s.strategy_json, '$.rules'), 1) < {SEO_RULES}) AS seo_old, "
-                "EXISTS(SELECT 1 FROM reel_seo s WHERE s.project_id = projects.id AND s.edited = 1) AS seo_edited")
+                "EXISTS(SELECT 1 FROM reel_seo s WHERE s.project_id = projects.id AND s.edited = 1) AS seo_edited, "
+                "COALESCE(json_extract(settings_json, '$.footage.original'), 0) AS original, "
+                "(SELECT json_group_array(t.name) FROM project_tags pt JOIN tags t ON t.id = pt.tag_id "
+                "WHERE pt.project_id = projects.id) AS tags_json")
 
 
 def list_projects() -> list[dict]:
@@ -329,7 +332,58 @@ def list_projects() -> list[dict]:
             jobs.setdefault(j["project_id"], {})[j["kind"]] = _job(j)
     for r in rows_:
         r["jobs"] = jobs.get(r["id"], {})
+        r["tags"] = sorted(json.loads(r.pop("tags_json") or "[]"), key=str.casefold)
+        r["original"] = bool(r["original"])
     return rows_
+
+
+# ---------- groups (tags you put reels in) ----------
+
+TAG_MAX = 40   # characters
+TAGS_MAX = 12  # per reel
+
+
+def clean_tags(names) -> list[str]:
+    """Group names as stored: single spaces, no commas or #, at most TAG_MAX characters, each once (case ignored)."""
+    out: list[str] = []
+    for n in names or []:
+        n = " ".join(str(n).replace(",", " ").replace("#", " ").split())[:TAG_MAX].strip()
+        if n and n.casefold() not in {o.casefold() for o in out}:
+            out.append(n)
+    return out[:TAGS_MAX]
+
+
+def set_tags(project_id: int, names, *, add: bool = False) -> list[str]:
+    """Put the reel in these groups (with `add`, besides the ones it is in). Groups no reel is in any more go.
+    Returns the reel's groups."""
+    names = clean_tags(names)
+    now = time.time()
+    with connect() as c:
+        if not add:
+            c.execute("DELETE FROM project_tags WHERE project_id=?", (project_id,))
+        for n in names:
+            c.execute("INSERT OR IGNORE INTO tags(name, created_at) VALUES(?, ?)", (n, now))
+            tag = c.execute("SELECT id FROM tags WHERE name=?", (n,)).fetchone()["id"]
+            c.execute("INSERT OR IGNORE INTO project_tags(project_id, tag_id) VALUES(?, ?)", (project_id, tag))
+        c.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM project_tags)")
+        return sorted((r["name"] for r in c.execute(
+            "SELECT t.name FROM project_tags pt JOIN tags t ON t.id = pt.tag_id WHERE pt.project_id=?", (project_id,))),
+            key=str.casefold)
+
+
+def list_tags() -> list[dict]:
+    """Every group with how many reels are in it, the biggest first."""
+    with connect() as c:
+        c.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM project_tags)")  # a deleted reel's last group
+        return [dict(r) for r in c.execute(
+            "SELECT t.name, COUNT(*) AS count FROM tags t JOIN project_tags pt ON pt.tag_id = t.id "
+            "GROUP BY t.id ORDER BY count DESC, t.name COLLATE NOCASE")]
+
+
+def set_source_size(project_id: int, width: int, height: int) -> None:
+    """The narration file's own picture (0 x 0: it has none, it is only sound)."""
+    with connect() as c:
+        c.execute("UPDATE projects SET source_width=?, source_height=? WHERE id=?", (width, height, project_id))
 
 
 def update_project(project_id: int, fields: dict, version: int | None = None) -> int:

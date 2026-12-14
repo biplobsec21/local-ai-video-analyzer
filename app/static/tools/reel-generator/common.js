@@ -82,8 +82,13 @@ export function ago(ts) {
   return new Date(ts * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 }
 
-export const thumb = (id) => `/api/videos/${id}/thumb`;
-export const stream = (id) => `/api/videos/${id}/stream`;
+/* Clip video 0 is a reel's own video (a reel that keeps its picture instead of library footage): the editor says
+   which reel is open, so thumb(0) and stream(0) point at that reel's file. */
+let ownReel = null;
+export const setOwnReel = (id) => { ownReel = id; };
+export const ownStill = (id) => `${API}/projects/${id}/original.jpg`;
+export const thumb = (id) => (Number(id) === 0 && ownReel ? ownStill(ownReel) : `/api/videos/${id}/thumb`);
+export const stream = (id) => (Number(id) === 0 && ownReel ? `${API}/projects/${ownReel}/audio` : `/api/videos/${id}/stream`);
 
 /* Folder picker over /api/browse (the same places as the rest of the app). Resolves to a path or null. */
 export function pickFolder(start = '') {

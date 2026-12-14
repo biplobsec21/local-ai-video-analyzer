@@ -2,7 +2,7 @@
    Every change is saved by itself (debounced) and can be undone. While the app is finding footage for this reel,
    editing waits so the two don't overwrite each other. */
 import {
-  $, $$, API, ApiError, api, askExport, clock, exportName, confirmBox, esc, send, stream, thumb, timeLeft, toast,
+  $, $$, API, ApiError, api, askExport, clock, exportName, confirmBox, esc, send, setOwnReel, stream, thumb, timeLeft, toast,
 } from './common.js';
 import { Preview, playback } from './preview.js';
 import { openSeo } from './seo-panel.js';
@@ -32,7 +32,7 @@ const ed = {
 
 /* ---------- local copies of the server's rules (timeline.normalize, transcript spread) ---------- */
 function normClips(clips, duration) {
-  const good = clips.filter((c) => c && c.video_id).map((c) => ({ ...c, start: Math.max(0, c.start), end: Math.min(c.end, duration) }))
+  const good = clips.filter((c) => c && c.video_id != null).map((c) => ({ ...c, start: Math.max(0, c.start), end: Math.min(c.end, duration) }))
     .sort((a, b) => a.start - b.start);
   const out = [];
   for (const c of good) {
@@ -92,6 +92,7 @@ export async function openEditor(id) {
   $('#ed-saved').textContent = ''; // not the state of the reel open before
   if (!preview) setupPreview();
   if (!catalog) catalog = await api('/catalog');
+  setOwnReel(id); // clip video 0 is this reel's own video
   try {
     await loadProject();
   } catch (e) {
@@ -823,7 +824,8 @@ function renderFootage() {
   } else {
     html += '<section class="insp"><p class="muted">Select a clip on the timeline, or pick one below to fill the reel.</p></section>';
   }
-  html += focusBox();
+  html += ownBox();
+  if (!ed.settings.footage?.original) html += focusBox();
   if (seg) {
     const list = (ed.suggestions[segIdx] || []).map((s) => ({ ...s, video: ed.videos[s.video_id] })).filter((s) => s.video);
     html += `<section class="sugg"><div class="sec-head"><h3>Suggested for segment ${segIdx + 1}</h3>
@@ -854,6 +856,21 @@ function renderFootage() {
 
 /* Footage focus: categories and topics this reel's suggestions favour. Changing it saves with the reel;
    "Suggest again" re-scores every segment with it (the AI's keywords are kept, so it's quick). */
+/* A reel that keeps its own video, or one that could (made from a video with a picture). */
+function ownBox() {
+  const own = Boolean(ed.settings.footage?.original);
+  if (own) {
+    return `<section class="own-box"><h3>This reel keeps its own video</h3>
+      <p class="muted small">Its picture plays as it is, in step with its sound. Edit it here: split it, move a cut, remove a
+        part, or put a library clip over a part with <b>Use</b>. Subtitles, <b>Text &amp; shapes</b> and your watermark go on top.</p>
+      <button class="btn small" data-a="match" ${ed.locked ? 'disabled' : ''}
+        title="Replace the video with library footage chosen for each sentence">Match library footage instead</button></section>`;
+  }
+  if (!ed.project?.has_picture) return '';
+  return `<p class="own-line muted small">This reel was made from a video.
+    <button class="btn small ghost" data-a="own" title="Use the video's own picture instead of library footage">Use the original video</button></p>`;
+}
+
 function focusBox() {
   const f = ed.settings.footage || NO_FOCUS;
   const changed = ed.focus.applied !== null && JSON.stringify(f) !== ed.focus.applied;
@@ -963,7 +980,28 @@ $('#tab-footage').addEventListener('click', async (e) => {
   else if (act === 'left') moveClip(-1);
   else if (act === 'right') moveClip(1);
   else if (act === 'remove') removeClip();
-  else if (act === 'refocus' || act === 'regen') {
+  else if (act === 'own') {
+    if (ed.clips.length && !(await confirmBox('Use the original video?',
+      'The footage on the timeline is replaced by the video this reel was made from, as it is. Subtitles, text and the look stay.',
+      'Use the original video'))) return;
+    change(() => {
+      ed.settings.footage = { ...(ed.settings.footage || NO_FOCUS), original: true };
+      ed.clips = [{ video_id: 0, start: 0, end: ed.duration, in_point: 0, segment: null, manual: true }];
+      ed.sel = 0;
+    }, { settings: true });
+  } else if (act === 'match') {
+    if (!(await confirmBox('Match library footage instead?',
+      'The AI reads the transcript and chooses library footage for each sentence. The original video leaves the timeline; '
+      + 'your subtitles, text and look stay. You can switch back with “Use the original video”.', 'Match footage'))) return;
+    change(() => { ed.settings.footage = { ...(ed.settings.footage || NO_FOCUS), original: false }; }, { settings: true });
+    await save();
+    try {
+      await send(`/projects/${ed.id}/suggest`, 'POST', { rebuild: true, replace_manual: true });
+      ed.locked = true;
+      showNote();
+      poll();
+    } catch (err) { toast(err.message, { bad: true }); }
+  } else if (act === 'refocus' || act === 'regen') {
     const regen = act === 'regen';
     if (regen && !(await confirmBox('Regenerate the footage?',
       'The AI reads the transcript again and every clip is chosen again with this focus, including clips you picked, '

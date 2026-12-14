@@ -31,10 +31,16 @@ class Canceled(RuntimeError):
     pass
 
 
-def sources(clips: list[dict]) -> dict[int, dict]:
-    """Library rows for the clips' videos (read only)."""
+def sources(clips: list[dict], project: dict | None = None) -> dict[int, dict]:
+    """Library rows for the clips' videos (read only). The reel's own video (timeline.ORIGINAL) is its narration
+    file."""
     out = {}
     for vid in {c["video_id"] for c in clips}:
+        if vid == timeline.ORIGINAL:
+            if project and project.get("audio_path"):
+                out[vid] = {"file_path": project["audio_path"], "file_name": "the reel's own video",
+                            "duration_sec": project.get("duration")}
+            continue
         v = db.get_video(vid)
         if v:
             out[vid] = v
@@ -56,7 +62,7 @@ def preflight(project: dict) -> tuple[str, list[dict], dict[int, dict]]:
     clips = timeline.normalize(project.get("timeline"), project["duration"])
     if not clips:
         raise RenderError("There is no footage on the timeline yet. Pick clips for the segments first.")
-    rows = sources(clips)
+    rows = sources(clips, project)
     missing = sorted({(rows.get(c["video_id"]) or {}).get("file_name") or f"video #{c['video_id']}"
                       for c in clips if c["video_id"] not in rows or not Path(rows[c["video_id"]]["file_path"]).exists()})
     if missing:

@@ -209,6 +209,24 @@ body.ov-dragging, body.ov-dragging * { user-select: none; -webkit-user-select: n
 .seg-text { font-size: 13px; color: var(--ink-2); font-style: italic; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .chip { font-size: 11.5px; padding: 2px 9px; }
+.groups { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 10px; }
+.groups:empty { display: none; }
+.groups-label { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin-right: 2px; }
+.gchip { padding: 4px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--ink); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.gchip small { color: var(--muted); font-weight: 500; margin-left: 2px; }
+.gchip:hover { border-color: var(--accent); }
+.gchip.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.group-line { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 4px 0 0; }
+.group-line .tag-name { border: 0; background: none; color: inherit; font: inherit; padding: 0; cursor: pointer; }
+.group-line .tagchip.on { outline: 1.5px solid var(--accent); }
+.tag-add { border: 1px dashed var(--line); background: none; color: var(--muted); border-radius: 999px; padding: 1px 9px; font-size: 12px; cursor: pointer; }
+.tag-add:hover { border-color: var(--accent); color: var(--accent); }
+.tag-input { height: 24px; width: 150px; padding: 0 8px; border: 1px solid var(--accent); border-radius: 999px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; }
+.own-mark { color: var(--accent); font-weight: 600; }
+.own-box { display: grid; gap: 6px; padding: 12px 14px; margin-bottom: 12px; border: 1px solid var(--accent); border-radius: 12px; background: var(--accent-soft); }
+.own-box h3 { font-size: 14px; }
+.own-box .btn { justify-self: start; }
+.own-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; }
 .chip.mood { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 /* library videos: a list in a narrow panel, a grid of cards (2, 3 or 4 across) in a wide one */
 .vgrid { display: grid; gap: 8px; }
@@ -566,6 +584,18 @@ html.drawer-open { overflow: hidden; }
 .bk-tray-empty .ic { width: 26px; height: 26px; color: var(--accent); }
 .bk-tray-empty p { font-size: 13px; }
 .bk-opts { display: grid; gap: 12px; padding: 14px 18px; border-top: 1px solid var(--line); }
+.bk-mode { padding: 14px 18px; border-top: 1px solid var(--line); }
+.bk-mode .bk-check { align-items: flex-start; }
+.bk-mode .bk-check small { display: block; font-weight: 400; margin-top: 2px; }
+.bk-focus.off > :not(.bk-look-head) { display: none; }
+.bk-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 5px 6px; min-height: 36px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.bk-tags:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: var(--panel); }
+.bk-opts .bk-tags input[type=text] { flex: 1; min-width: 120px; height: 26px; border: 0; padding: 0 4px; background: transparent; box-shadow: none; }
+.bk-tag-pick { display: flex; flex-wrap: wrap; gap: 5px; }
+.tagchip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 600; line-height: 1.5; }
+.tagchip button { border: 0; background: none; color: inherit; font-size: 14px; line-height: 1; padding: 0 4px; cursor: pointer; opacity: .7; }
+.tagchip button:hover { opacity: 1; }
+button.tagchip.add { padding: 2px 9px; border: 1px dashed var(--accent); background: transparent; cursor: pointer; }
 .bk-opts .field { display: grid; gap: 6px; font-size: 13px; font-weight: 600; }
 .bk-opts input[type=text] { height: 36px; padding: 0 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; font-weight: 400; }
 .bk-opts input[type=text]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: var(--panel); }

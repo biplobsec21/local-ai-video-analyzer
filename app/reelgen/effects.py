@@ -179,7 +179,7 @@ DEFAULT_SETTINGS = {
     "overlays": [],
     # Footage focus: suggestions favour these library categories and topic words ("flower", "mosque"), or with
     # "only" use nothing else. Like overlays it belongs to one reel (set in the bulk panel or the editor).
-    "footage": {"categories": [], "topics": [], "only": False},
+    "footage": {"categories": [], "topics": [], "only": False, "original": False},
     # The channel name (or any short text) as a faint watermark at the right middle of every frame. Like the
     # subtitles it comes from "your default", so it is set once for every new reel.
     "watermark": {"text": "", "opacity": 15, "size": 3},
@@ -197,7 +197,9 @@ def clean_footage(raw) -> dict:
         if len(t) >= 2 and t not in topics:
             topics.append(t)
     topics = topics[:TOPICS_MAX]
-    return {"categories": cats, "topics": topics, "only": bool(raw.get("only")) and bool(cats or topics)}
+    return {"categories": cats, "topics": topics, "only": bool(raw.get("only")) and bool(cats or topics),
+            # keep the reel's own video instead of matching library footage (a reel made from a video)
+            "original": bool(raw.get("original"))}
 
 
 def _pick(value, allowed, default):

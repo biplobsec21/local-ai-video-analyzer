@@ -51,6 +51,32 @@ def _audio_info(path: Path) -> tuple[bool, float]:
     return bool(data.get("streams")), duration
 
 
+def _picture(path: Path) -> tuple[int, int]:
+    """The width and height of a media file's own picture, (0, 0) when it is only sound."""
+    try:
+        info = media.probe(path)
+        return int(info.get("width") or 0), int(info.get("height") or 0)
+    except (media.MediaError, OSError, ValueError):
+        return 0, 0
+
+
+def source_picture(p: dict) -> tuple[int, int]:
+    """The reel's narration file's picture, looked up once and kept (reels made before it was kept: on first use)."""
+    if p.get("source_width") is None:
+        w, h = _picture(Path(p.get("audio_path") or ""))
+        store.set_source_size(p["id"], w, h)
+        p["source_width"], p["source_height"] = w, h
+    return int(p["source_width"] or 0), int(p["source_height"] or 0)
+
+
+def original_card(p: dict) -> dict:
+    """The footage panel's card for the reel's own video (clip video_id 0)."""
+    w, h = source_picture(p)
+    return {"id": timeline.ORIGINAL, "file_name": "Original video", "duration": p.get("duration"), "width": w,
+            "height": h, "category": None, "subcategory": "the reel's own video", "scene": None, "tags": [],
+            "text": False, "original": True, "exists": Path(p.get("audio_path") or "").is_file()}
+
+
 def default_settings() -> dict:
     return effects.clean_settings(store.get_setting("default_settings"))
 
@@ -226,12 +252,16 @@ class BulkBody(BaseModel):
     clear_bucket: bool = False  # take the videos that became drafts out of the bucket
     seo: bool = False  # write each draft's YouTube SEO once it is transcribed and has footage
     seo_research: bool = True  # with it, look up YouTube and Google searches
+    original: bool = False  # keep each video's own picture: no library footage is matched
+    tags: list[str] = Field(default_factory=list, max_length=store.TAGS_MAX)  # groups to put every draft in
 
 
 @router.post("/bulk")
 def bulk(body: BulkBody):
     """Make a draft reel of every file: each is transcribed, then matched with library footage, one after
-    another in the background. Files that already became a reel are skipped (unless skip_made is off)."""
+    another in the background; with `original`, a video keeps its own picture instead (a file with only sound is
+    still matched). Every draft goes in the groups `tags`. Files that already became a reel are skipped (unless
+    skip_made is off)."""
     settings = effects.clean_settings(body.settings, base=default_settings()) if body.settings else default_settings()
     seen: set[str] = set()
     todo: list[tuple[BulkItem, Path, str | None]] = []
@@ -269,9 +299,16 @@ def bulk(body: BulkBody):
     batch_id = store.create_batch(name[:120], body.source_kind, body.source_ref)
     created = []
     made_paths: list[str] = []
+    matched: list[str] = []  # asked to keep their own picture, but they have none
+    tags = store.clean_tags(body.tags)
     for it, src, fp in todo:
         title = " ".join((it.title or "").split())[:120] or src.stem[:120] or "Reel"
-        pid = store.create_project(title, src.name, 0, settings, batch_id=batch_id, source_path=str(src),
+        own = _picture(src) if body.original else (0, 0)
+        keep_own = body.original and own[0] > 0
+        if body.original and not keep_own:
+            matched.append(src.name)
+        reel_settings = {**settings, "footage": {**settings["footage"], "original": keep_own}}
+        pid = store.create_project(title, src.name, 0, reel_settings, batch_id=batch_id, source_path=str(src),
                                    source_fingerprint=fp, source_download_id=it.download_file_id)
         try:  # a file either becomes a whole draft or leaves nothing behind
             folder = store.project_dir(pid)
@@ -284,6 +321,10 @@ def bulk(body: BulkBody):
                 skipped.append({"file": src.name, "reason": "No sound in this file"})
                 continue
             store.set_audio(pid, dest, round(duration, 3))
+            if body.original:
+                store.set_source_size(pid, *own)
+            if tags:
+                store.set_tags(pid, tags)
             store.add_job(pid, "transcribe")
             if body.seo:  # waits behind the transcription and footage suggestions
                 store.add_job(pid, "seo", {"language": "auto", "research": body.seo_research})
@@ -304,7 +345,8 @@ def bulk(body: BulkBody):
     elif body.clear_bucket:
         store.bucket_remove(made_paths)
     worker.wake()
-    return {"batch_id": batch_id, "name": name, "created": created, "skipped": skipped}
+    return {"batch_id": batch_id, "name": name, "created": created, "skipped": skipped,
+            "matched": [m for m in matched if m in {Path(p).name for p in made_paths}]}
 
 
 # ---------- the bucket: videos set aside to make reels of later ----------
@@ -373,9 +415,45 @@ def get_project(project_id: int):
     sugg = store.suggestions(project_id)
     ids = [c["video_id"] for c in clips] + [s["video_id"] for items in sugg.values() for s in items]
     p["videos"] = {str(k): v for k, v in matcher.cards(ids).items()}
+    w, _ = source_picture(p)
+    p["has_picture"] = w > 0  # the narration file has its own picture: the reel can keep it
+    if w > 0 or timeline.ORIGINAL in ids:  # its card, for the clip or for "Use the original video"
+        p["videos"][str(timeline.ORIGINAL)] = original_card(p)
     p["suggestions"] = {str(k): v for k, v in sugg.items()}
     p.pop("audio_path", None)
     return p
+
+
+@router.get("/projects/{project_id}/original.jpg")
+def original_still(project_id: int):
+    """A small picture of the reel's own video (for its clip on the timeline and its card), made once and kept."""
+    p = _project_or_404(project_id)
+    src = Path(p.get("audio_path") or "")
+    cache = store.project_dir(project_id) / "original.jpg"
+    if not cache.is_file() and src.is_file():
+        at = min(1.0, (p.get("duration") or 0) / 2)
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{at:.2f}", "-i", str(src), "-frames:v", "1",
+                        "-vf", "scale=360:-2", "-q:v", "4", "-y", str(cache)], capture_output=True, timeout=60, check=False)
+    if not cache.is_file():
+        raise HTTPException(404, "This reel's file has no picture.")
+    return FileResponse(cache, headers={"Cache-Control": "max-age=3600"})
+
+
+class TagsBody(BaseModel):
+    tags: list[str] = Field(default_factory=list, max_length=50)
+
+
+@router.get("/tags")
+def tags_list():
+    """The groups reels are in, with how many reels each has."""
+    return {"tags": store.list_tags()}
+
+
+@router.put("/projects/{project_id}/tags")
+def tags_set(project_id: int, body: TagsBody):
+    """Put a reel in these groups (replaces the ones it was in)."""
+    _project_or_404(project_id)
+    return {"tags": store.set_tags(project_id, body.tags)}
 
 
 class ProjectBody(BaseModel):
@@ -761,7 +839,7 @@ def jpeg_size(data: bytes) -> tuple[int, int] | None:
 def _thumb_out(p: dict) -> dict:
     t = store.thumbnail_get(p["id"])
     clips = [{"video_id": c["video_id"], "start": c["start"], "end": c["end"], "in_point": c.get("in_point") or 0}
-             for c in p.get("timeline") or [] if c.get("video_id")]
+             for c in p.get("timeline") or [] if c.get("video_id") is not None]  # 0: the reel's own video
     seo = store.seo_get(p["id"]) or {}
     if t:
         v = int(t["updated_at"])
@@ -878,11 +956,15 @@ def thumbnail_frame(project_id: int, t: float = 0.0, source: str = "footage"):
         if last and Path(last).is_file():
             path = Path(last)
     else:
-        clip = next((c for c in p.get("timeline") or [] if c.get("video_id") and c["start"] <= t < c["end"]), None)
-        clip = clip or next((c for c in reversed(p.get("timeline") or []) if c.get("video_id")), None)
-        video = db.get_video(clip["video_id"]) if clip else None
-        if video and Path(video["file_path"]).is_file():
-            path = Path(video["file_path"])
+        clips = [c for c in p.get("timeline") or [] if c.get("video_id") is not None]
+        clip = next((c for c in clips if c["start"] <= t < c["end"]), None) or (clips[-1] if clips else None)
+        if clip and clip["video_id"] == timeline.ORIGINAL:  # the reel's own video
+            file = p.get("audio_path") or ""
+        else:
+            video = db.get_video(clip["video_id"]) if clip else None
+            file = video["file_path"] if video else ""
+        if file and Path(file).is_file():
+            path = Path(file)
             seek = float(clip.get("in_point") or 0) + max(0.0, min(t, clip["end"] - 0.05) - clip["start"])
     if path is None:
         raise HTTPException(404, "No footage to take a frame from (is the drive connected, or the reel exported?).")

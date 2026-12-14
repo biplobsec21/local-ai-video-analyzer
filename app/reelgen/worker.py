@@ -109,16 +109,21 @@ class ReelWorker:
             store.finish_job(job["id"], "canceled")
             return
         speech = result["status"] == "speech"
+        own = effects.clean_settings(project.get("settings"))["footage"]["original"]
+        if own:  # the reel keeps its own video: transcribed for its subtitles and SEO, no footage is matched
+            fields = {"timeline": timeline.original(project["duration"]), "stage": "ready",
+                      "note": None if speech else "No speech found: add subtitles and text by hand"}
+        else:
+            fields = {"timeline": [] if not speech else None, "stage": "transcribed" if speech else "ready",
+                      "note": None if speech else "No speech found: add footage and text by hand"}
         store.update_project(project["id"], {
             "transcript": result, "language": result.get("language"), "language_name": result.get("language_name"),
-            "keywords": None, "timeline": [] if not speech else None,
-            "stage": "transcribed" if speech else "ready",
-            "note": None if speech else "No speech found: add footage and text by hand",
+            "keywords": None, **fields,
         })
         store.save_suggestions(project["id"], {}, replace_all=True)
         store.finish_job(job["id"], "done")
         log.info("transcribed reel %s: %s, %d segments", project["id"], result["status"], len(result["segments"]))
-        if speech:
+        if speech and not own:
             store.add_job(project["id"], "suggest", {"replace_manual": True})
 
     # ---------- suggest ----------
@@ -176,7 +181,9 @@ class ReelWorker:
             keywords[i] = info
         store.save_suggestions(project["id"], ranked, replace_all=wanted is None)
 
-        clips = None if params.get("rebuild") else project.get("timeline")
+        # a reel that keeps its own video: suggestions are offered, its timeline is never rebuilt
+        own = effects.clean_settings(project.get("settings"))["footage"]["original"]
+        clips = None if params.get("rebuild") and not own else project.get("timeline")
         if not clips:
             picks = matcher.pick(ranked, len(segments), {})
             clips = timeline.build(segments, project["duration"], picks)

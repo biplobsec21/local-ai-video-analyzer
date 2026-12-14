@@ -1,13 +1,14 @@
 /* Reel Generator: the list of reels (upload narrations, watch them get transcribed and matched to footage)
    and the router between it and the editor (#/p/<id>). */
 import {
-  $, API, STAGES, ago, api, askExport, clock, exportName, confirmBox, esc, send, thumb, timeLeft, toast,
+  $, API, STAGES, ago, api, askExport, clock, exportName, confirmBox, esc, ownStill, send, thumb, timeLeft, toast,
 } from './common.js';
 import { openEditor, closeEditor } from './editor.js';
 import { openBulk } from './bulk.js';
 
 const state = { projects: [], active: [], batches: [], batch: null, status: null, timer: 0, renaming: null, cards: null,
-  where: {}, whereAt: 0 }; // where: project id -> its uploads (Platforms), looked up every 30 s
+  where: {}, whereAt: 0, // where: project id -> its uploads (Platforms), looked up every 30 s
+  tags: [], tag: localStorage.getItem('rgGroup') || null, tagging: null }; // groups; the one shown; the reel getting one
 
 async function loadWhere() {
   if (Date.now() - state.whereAt < 30000) return;
@@ -105,11 +106,15 @@ async function refresh() {
   clearTimeout(state.timer);
   if ($('#home').hidden) return;
   try {
-    const [data, b] = await Promise.all([api('/projects'), api('/batches').catch(() => ({ batches: [] })), loadWhere()]);
+    const [data, b, g] = await Promise.all([api('/projects'), api('/batches').catch(() => ({ batches: [] })),
+      api('/tags').catch(() => ({ tags: [] })), loadWhere()]);
     state.projects = data.projects;
     state.active = data.active;
     state.batches = b.batches;
+    state.tags = g.tags;
     if (state.batch && !state.batches.some((x) => x.id === state.batch)) state.batch = null;
+    if (state.tag && !state.tags.some((t) => t.name === state.tag)) setGroup(null);
+    renderGroups();
     renderBatches();
     render();
     renderSeoBar();
@@ -157,13 +162,14 @@ function card(p) {
     const where = [...new Set(ups.map((u) => `${u.account || u.platform}${u.status === 'done' ? '' : ' (uploading)'}`))];
     meta.push(`<a class="seo-done" href="/platforms" title="Uploaded to: ${esc(where.join(', '))}. See where each reel is on Platforms.">On YouTube${ups.length > 1 ? ` ×${ups.length}` : ''}</a>`);
   }
+  if (p.original) meta.push('<span class="own-mark" title="This reel keeps its own video: no library footage is matched">Original video</span>');
   if (!note && p.speech === 'no_speech' && !p.clips) note = 'No speech found';
   const busy = ['waiting', 'transcribing', 'transcribed', 'suggesting'].includes(p.stage);
   const canOpen = !busy || p.segments;
   const name = state.renaming === p.id
     ? `<input class="rename" value="${esc(p.name)}" maxlength="120" aria-label="New name">`
     : `<h3 class="proj-name">${canOpen ? `<a href="#/p/${p.id}">${esc(p.name)}</a>` : esc(p.name)}</h3>`;
-  const art = p.cover
+  const art = p.cover === 0 ? `<img src="${ownStill(p.id)}" alt="" loading="lazy">` : p.cover
     ? `<img src="${thumb(p.cover)}" alt="" loading="lazy">`
     : '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h2l2-6 3 12 3-9 2 3h4"/></svg>';
   return `<article class="proj" data-id="${p.id}">
@@ -172,6 +178,7 @@ function card(p) {
       ${name}
       <p class="meta">${meta.join(' · ')}</p>
       <p class="stage-line"><span class="badge ${st.tone}">${busy ? '<span class="dot"></span>' : ''}${st.label}</span>${note ? `<span class="note">${note}</span>` : ''}</p>
+      ${groupLine(p)}
       ${jobLine(p)}
     </div>
     <div class="proj-actions">
@@ -187,6 +194,66 @@ function card(p) {
     </div>
   </article>`;
 }
+
+/* ---------- groups ---------- */
+function setGroup(name) {
+  state.tag = name || null;
+  if (state.tag) localStorage.setItem('rgGroup', state.tag); else localStorage.removeItem('rgGroup');
+}
+
+/* The groups a reel is in (click one to see only that group), and adding one. */
+function groupLine(p) {
+  const tags = p.tags || [];
+  const adding = state.tagging === p.id;
+  if (!tags.length && !adding) {
+    return `<p class="group-line"><button type="button" class="tag-add" data-act="tag" title="Put this reel in a group">+ Group</button></p>`;
+  }
+  return `<p class="group-line">${tags.map((t) => `<span class="tagchip ${state.tag === t ? 'on' : ''}"><button type="button" class="tag-name" data-act="group" data-tag="${esc(t)}" title="Show only this group">${esc(t)}</button><button type="button" data-act="untag" data-tag="${esc(t)}" aria-label="Take this reel out of ${esc(t)}" title="Take it out of this group">×</button></span>`).join('')}
+    ${adding ? `<input class="tag-input" list="tag-list" maxlength="40" placeholder="Group name, Return" aria-label="Add a group">`
+    : `<button type="button" class="tag-add" data-act="tag" title="Put this reel in another group">+</button>`}</p>`;
+}
+
+/* The group filter above the list. */
+function renderGroups() {
+  const el = $('#groups');
+  if (!state.tags.length) { el.innerHTML = ''; return; }
+  el.innerHTML = `<span class="groups-label">Groups</span>
+    <button type="button" class="gchip ${state.tag ? '' : 'on'}" data-group="">All</button>
+    ${state.tags.map((t) => `<button type="button" class="gchip ${state.tag === t.name ? 'on' : ''}" data-group="${esc(t.name)}">${esc(t.name)} <small>${t.count}</small></button>`).join('')}
+    <datalist id="tag-list">${state.tags.map((t) => `<option value="${esc(t.name)}"></option>`).join('')}</datalist>`;
+}
+
+$('#groups').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-group]');
+  if (!b) return;
+  setGroup(b.dataset.group);
+  state.cards = null;
+  renderGroups();
+  render();
+  renderSeoBar();
+});
+
+async function finishTag(input, save) {
+  const id = Number(input.closest('.proj').dataset.id);
+  const p = state.projects.find((x) => x.id === id);
+  state.tagging = null;
+  const add = input.value.split(',').map((x) => x.trim()).filter(Boolean);
+  input.blur();
+  if (save && add.length) {
+    try {
+      await send(`/projects/${id}/tags`, 'PUT', { tags: [...(p.tags || []), ...add] });
+    } catch (err) { toast(err.message, { bad: true }); }
+  }
+  refresh();
+}
+$('#projects').addEventListener('keydown', (e) => {
+  if (!e.target.classList.contains('tag-input')) return;
+  if (e.key === 'Enter') finishTag(e.target, true);
+  if (e.key === 'Escape') finishTag(e.target, false);
+});
+$('#projects').addEventListener('focusout', (e) => {
+  if (e.target.classList.contains('tag-input') && state.tagging) finishTag(e.target, true);
+});
 
 /* Bulk batches: progress while drafts are being made, and a filter to see one batch's reels. */
 function renderBatches() {
@@ -225,7 +292,9 @@ if (location.hash === '#bucket') {
 
 /* ---------- YouTube SEO for many reels ---------- */
 const SEO_RESEARCH = 'rgSeoResearch'; // shared with the SEO panel
-const shownReels = () => (state.batch ? state.projects.filter((p) => p.batch_id === state.batch) : state.projects);
+/* The reels on the list: one batch's and/or one group's, or all. */
+const shownReels = () => state.projects.filter((p) => (!state.batch || p.batch_id === state.batch)
+  && (!state.tag || (p.tags || []).includes(state.tag)));
 const noSpeech = (p) => p.speech === 'no_speech' || (p.stage === 'failed' && !p.segments);
 const pendingSeo = () => state.active.filter((j) => j.kind === 'seo');
 
@@ -233,7 +302,8 @@ function renderSeoBar() {
   const shown = shownReels();
   const btn = $('#seo-bulk');
   btn.hidden = !shown.length;
-  $('#seo-bulk-label').textContent = state.batch ? `Write SEO for this batch…` : 'Write SEO for all reels…';
+  const which = state.tag ? 'this group' : state.batch ? 'this batch' : 'all reels';
+  $('#seo-bulk-label').textContent = `Write SEO for ${which}…`;
   const jobs = pendingSeo();
   const running = jobs.find((j) => j.status === 'running');
   $('#seo-progress').innerHTML = jobs.length
@@ -261,7 +331,7 @@ function openSeoBulk() {
     <small class="muted">Their tags may still have footage words, and the main phrase was never checked against real searches.${oldEdited ? ` ${oldEdited} more you edited by hand ${oldEdited === 1 ? 'is' : 'are'} left alone.` : ''}</small>`;
   overwrite.checked = false;
   research.checked = localStorage.getItem(SEO_RESEARCH) !== '0';
-  $('#seob-title').textContent = state.batch ? 'Write YouTube SEO for this batch' : 'Write YouTube SEO for all reels';
+  $('#seob-title').textContent = `Write YouTube SEO for ${state.tag ? 'this group' : state.batch ? 'this batch' : 'all reels'}`;
   $('#seob-text').textContent = 'Each reel gets a title, description, tags and hashtags written from what is said in it, '
     + 'in the narration\'s language. They are written one after another in the background: you can keep working.';
   const update = () => {
@@ -309,15 +379,15 @@ $('#seo-progress').addEventListener('click', async (e) => {
 
 function render() {
   const list = $('#projects');
-  const shown = state.batch ? state.projects.filter((p) => p.batch_id === state.batch) : state.projects;
-  $('#count').textContent = state.projects.length ? `${state.batch ? `${shown.length} of ` : ''}${state.projects.length}` : '';
+  const shown = shownReels();
+  $('#count').textContent = state.projects.length ? `${shown.length < state.projects.length ? `${shown.length} of ` : ''}${state.projects.length}` : '';
   if (!state.projects.length) {
     state.cards = null;
     list.innerHTML = `<div class="empty-state"><span class="tile"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l11-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></span>
       <h2>No reels yet</h2><p>Add a narration above. It is transcribed on this Mac, then matched with footage you already analyzed in Footage Analyzer.</p></div>`;
     return;
   }
-  if (document.activeElement?.classList.contains('rename')) return; // don't redraw under the cursor
+  if (document.activeElement?.classList.contains('rename') || document.activeElement?.classList.contains('tag-input')) return; // don't redraw under the cursor
   // Replace only the cards that changed, so a click on one reel isn't lost while another one's progress ticks.
   const cards = shown.map((p) => [p.id, card(p)]);
   if (!state.cards || [...list.children].some((el) => !state.cards.has(Number(el.dataset.id)))) {
@@ -345,6 +415,7 @@ function render() {
   }
   const input = $('.rename', list);
   if (input) { input.focus(); input.select(); }
+  $('.tag-input', list)?.focus();
 }
 
 $('#projects').addEventListener('click', async (e) => {
@@ -367,6 +438,19 @@ $('#projects').addEventListener('click', async (e) => {
     } else if (act === 'rename') {
       state.renaming = id;
       render();
+      return;
+    } else if (act === 'tag') {
+      state.tagging = id;
+      render();
+      return;
+    } else if (act === 'untag') {
+      await send(`/projects/${id}/tags`, 'PUT', { tags: (p.tags || []).filter((t) => t !== btn.dataset.tag) });
+    } else if (act === 'group') {
+      setGroup(btn.dataset.tag);
+      state.cards = null;
+      renderGroups();
+      render();
+      renderSeoBar();
       return;
     } else if (act === 'delete') {
       const ok = await confirmBox(`Delete “${p.name}”?`,

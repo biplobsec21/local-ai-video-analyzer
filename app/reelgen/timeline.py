@@ -1,13 +1,15 @@
 """The footage track: clips that cover the reel from start to end, with no black gaps.
 
 A clip is {"video_id", "start", "end", "in_point", "segment", "manual"}: library video `video_id` plays from
-`in_point` (seconds into the source) during start..end of the reel. By default each clip covers one transcript
+`in_point` (seconds into the source) during start..end of the reel. video_id ORIGINAL (0) is the reel's own video:
+the narration file's picture, for a reel that keeps it instead of library footage. By default each clip covers one transcript
 segment, from its start to the next segment's start, so pauses are covered by the clip before them.
 """
 
 import itertools
 
 MIN_CLIP = 0.1
+ORIGINAL = 0  # the reel's own video (library ids start at 1)
 # A clip shorter than its time on screen is slowed down to this speed at most, then looped.
 MIN_SPEED = 0.6
 
@@ -30,6 +32,12 @@ def build(segments: list[dict], duration: float, picks: dict[int, int]) -> list[
             clips.append({"video_id": picks[i], "start": start, "end": end, "in_point": 0.0,
                           "segment": i, "manual": False})
     return normalize(clips, duration)
+
+
+def original(duration: float) -> list[dict]:
+    """The timeline of a reel that keeps its own video: one clip of it, in step with the narration."""
+    return normalize([{"video_id": ORIGINAL, "start": 0.0, "end": duration, "in_point": 0.0, "segment": None,
+                       "manual": True}], duration)
 
 
 def normalize(clips: list[dict] | None, duration: float) -> list[dict]:

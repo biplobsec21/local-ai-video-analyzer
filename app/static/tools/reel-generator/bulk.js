@@ -66,6 +66,9 @@ const st = {
   nameTouched: false,
   skipMade: true,
   seo: localStorage.getItem('rgBulkSeo') === '1', // write each draft's YouTube SEO once it is ready (remembered)
+  original: localStorage.getItem('rgBulkOriginal') === '1', // keep each video's own picture, no footage (remembered)
+  tags: [], // groups to put the drafts in
+  allTags: [], // groups that exist, to choose from
   busy: false,
   onDone: null,
   defaults: null, // the settings new reels get (from /catalog)
@@ -110,6 +113,7 @@ export function openBulk({ onDone, view } = {}) {
   document.documentElement.classList.add('drawer-open');
   loadBucket(view === 'bucket');
   loadOptions().then(() => { renderFocus(); recount(); });
+  api('/tags').then((r) => { st.allTags = r.tags || []; renderTray(); }).catch(() => {});
   if (!st.lists) loadLists();
   if (!st.defaults) {
     api('/catalog').then((c) => { st.defaults = c.default_settings; renderTray(); }).catch(() => {});
@@ -360,13 +364,25 @@ function renderTray() {
       </div>`).join('')
       : `<div class="bk-tray-empty">${I.spark}<p>Click videos to select them. Select from several lists and folders; they
           all go in one batch.</p></div>`}</div>
+    <div class="bk-mode">
+      <label class="bk-check"><input type="checkbox" id="bk-original" ${st.original ? 'checked' : ''}>
+        <span>Keep each video as it is <small class="muted">No library footage is matched: the reel uses the video's own
+          picture and sound, transcribed for subtitles. You edit it in the editor (subtitles, text, your watermark, cuts).
+          Files with only sound still get footage.</small></span></label>
+    </div>
     ${lookHtml(items)}
-    <div class="bk-look bk-focus">
-      <div class="bk-look-head"><h4>Footage</h4><small class="muted">${esc(summary(st.footage))}</small></div>
+    <div class="bk-look bk-focus ${st.original ? 'off' : ''}">
+      <div class="bk-look-head"><h4>Footage</h4><small class="muted">${st.original ? 'Not used: each reel keeps its own video' : esc(summary(st.footage))}</small></div>
       <p class="muted small bk-focus-intro">Footage is matched to what is said. Choose categories or topics to favour them.</p>
       <div id="bk-focus">${focusHtml(st.footage, st.focusCount)}</div>
     </div>
     <div class="bk-opts">
+      <div class="field"><span>Groups <small class="muted">put these reels in groups to find them again on the list</small></span>
+        <div class="bk-tags">${st.tags.map((t) => `<span class="tagchip">${esc(t)}<button type="button" data-untag="${esc(t)}" aria-label="Remove the group ${esc(t)}">×</button></span>`).join('')}
+          <input id="bk-tag" type="text" list="bk-tag-list" maxlength="40" placeholder="${st.tags.length ? 'Add another…' : 'Type a group name, press Return'}" autocomplete="off" aria-label="Add a group"></div>
+        <datalist id="bk-tag-list">${st.allTags.filter((t) => !st.tags.some((x) => x.toLowerCase() === t.name.toLowerCase())).map((t) => `<option value="${esc(t.name)}">${t.count} reel${t.count === 1 ? '' : 's'}</option>`).join('')}</datalist>
+        ${st.allTags.length ? `<div class="bk-tag-pick">${st.allTags.filter((t) => !st.tags.some((x) => x.toLowerCase() === t.name.toLowerCase())).slice(0, 8).map((t) => `<button type="button" class="tagchip add" data-addtag="${esc(t.name)}" title="${t.count} reel${t.count === 1 ? '' : 's'} in it">+ ${esc(t.name)}</button>`).join('')}</div>` : ''}
+      </div>
       <label class="field"><span>Batch name</span>
         <input id="bk-name" type="text" maxlength="120" value="${esc(st.name)}" placeholder="Shown above your reels" autocomplete="off"></label>
       <label class="bk-check"><input type="checkbox" id="bk-skip" ${st.skipMade ? 'checked' : ''}>
@@ -377,7 +393,7 @@ function renderTray() {
         <span>Write the YouTube SEO of each one too <small class="muted">title, description and tags, once it's transcribed (about 15 s each)</small></span></label>
     </div>
     <div class="bk-go">
-      <p class="muted small">${n ? `About ${Math.max(1, Math.round((secs * 0.6 + n * (st.seo ? 35 : 20)) / 60))} min on this Mac. You can keep working; drafts appear in your list as they're ready.` : 'Nothing selected yet.'}</p>
+      <p class="muted small">${n ? `About ${Math.max(1, Math.round((secs * 0.6 + n * ((st.seo ? 15 : 0) + (st.original ? 2 : 20))) / 60))} min on this Mac. You can keep working; drafts appear in your list as they're ready.` : 'Nothing selected yet.'}</p>
       <button type="button" class="btn primary big" data-bk="go" ${n && !st.busy ? '' : 'disabled'}>
         ${st.busy ? '<span class="spin"></span> Adding…' : `${I.spark} Generate ${n || ''} draft${n === 1 ? '' : 's'}`}</button>
     </div>`;
@@ -480,7 +496,9 @@ async function generate() {
       source_kind: one ? one.kind : 'files',
       source_ref: one ? one.ref : null,
       skip_made: st.skipMade,
-      settings: { ...(st.defaults ? lookSettings() : {}), footage: st.footage },
+      settings: { ...(st.defaults ? lookSettings() : {}), footage: { ...st.footage, original: st.original } },
+      original: st.original,
+      tags: [...st.tags, ...((($('#bk-tag')?.value) || '').trim() ? [$('#bk-tag').value.trim()] : [])],
       clear_bucket: st.clearBucket,
       seo: st.seo,
       seo_research: localStorage.getItem('rgSeoResearch') !== '0',
@@ -492,7 +510,9 @@ async function generate() {
       st.picked.clear();
       st.nameTouched = false;
       close();
-      toast(`Generating ${made} draft${made === 1 ? '' : 's'}${skipped ? ` (${skipped} skipped: ${[...new Set(r.skipped.map((s) => s.reason.toLowerCase()))].join(', ')})` : ''}. They fill in below as they're ready.`);
+      const sound = r.matched?.length ? ` ${r.matched.length} ha${r.matched.length === 1 ? 's' : 've'} only sound, so footage is matched for ${r.matched.length === 1 ? 'it' : 'them'}.` : '';
+      toast(`Generating ${made} draft${made === 1 ? '' : 's'}${skipped ? ` (${skipped} skipped: ${[...new Set(r.skipped.map((s) => s.reason.toLowerCase()))].join(', ')})` : ''}. They fill in below as they're ready.${sound}`);
+      st.tags = [];
       st.onDone?.(r.batch_id);
     } else {
       toast(`Nothing to make: ${r.skipped.map((s) => `${s.file} (${s.reason.toLowerCase()})`).slice(0, 3).join(', ')}${skipped > 3 ? '…' : ''}`, { bad: true });
@@ -597,14 +617,33 @@ dlg.addEventListener('input', (e) => {
   }
 });
 dlg.addEventListener('change', (e) => {
+  if (e.target.id === 'bk-tag' && e.target.value.trim() && st.allTags.some((t) => t.name === e.target.value.trim())) { addTags(e.target.value); return; } // picked from the list
   if (onFocus(e)) return;
   if (e.target.id === 'bk-skip') st.skipMade = e.target.checked;
   if (e.target.id === 'bk-clear-bucket') st.clearBucket = e.target.checked;
   if (e.target.id === 'bk-seo') { st.seo = e.target.checked; localStorage.setItem('rgBulkSeo', st.seo ? '1' : '0'); renderTray(); }
+  if (e.target.id === 'bk-original') { st.original = e.target.checked; localStorage.setItem('rgBulkOriginal', st.original ? '1' : '0'); renderTray(); }
   if (e.target.dataset.tune === 'dim') { saveLook(); renderTray(); } // the preset card notes "Changed below"
   if (e.target.id === 'bk-wm' && st.defaults) saveWatermark();
 });
+/* Groups: Return or a comma adds what is typed; Backspace in an empty box takes the last one off. */
+function addTags(text) {
+  const names = String(text || '').split(',').map((x) => x.replace(/#/g, ' ').split(/\s+/).filter(Boolean).join(' ').slice(0, 40)).filter(Boolean);
+  for (const n of names) if (!st.tags.some((t) => t.toLowerCase() === n.toLowerCase()) && st.tags.length < 12) st.tags.push(n);
+  renderTray();
+  $('#bk-tag')?.focus();
+}
+dlg.addEventListener('click', (e) => {
+  const un = e.target.closest('[data-untag]');
+  const add = e.target.closest('[data-addtag]');
+  if (un) { st.tags = st.tags.filter((t) => t !== un.dataset.untag); renderTray(); $('#bk-tag')?.focus(); }
+  if (add) addTags(add.dataset.addtag);
+});
 dlg.addEventListener('keydown', (e) => {
+  if (e.target.id === 'bk-tag') {
+    if ((e.key === 'Enter' || e.key === ',') && e.target.value.trim()) { e.preventDefault(); e.stopPropagation(); addTags(e.target.value); return; }
+    if (e.key === 'Backspace' && !e.target.value && st.tags.length) { st.tags.pop(); renderTray(); $('#bk-tag')?.focus(); return; }
+  }
   if (onFocus(e)) return;
   if (e.target.id === 'bk-path' && e.key === 'Enter') { e.preventDefault(); openFolder(e.target.value.trim()); }
   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); generate(); }

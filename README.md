@@ -502,6 +502,22 @@ one after the other in the background. The batch appears above your reels with i
 only its reels, then **Open** any of them to edit. The narration is hard-linked into the reel's folder when it is
 on the same drive (no extra space), otherwise copied; the original file is never changed.
 
+**Keep each video as it is** (in the same panel, remembered) makes reels that use the video itself instead of
+library footage: each one is transcribed (for its subtitles and SEO) but nothing is matched, and its timeline is
+one clip, **Original video**, playing in step with its own sound. Edit it like any reel: split it, move a cut,
+remove a part, put a library clip over a part with **Use**, add subtitles, **Text & shapes** and your watermark, and
+export. The look chosen below applies to it too (a dark overlay darkens your video; pick **Classic bottom** or set
+**Dark overlay** to off to keep it as it is), and words already written on the video stay under the subtitles. A file
+with only sound has no picture to keep, so footage is matched for it. In the editor, **Match library footage
+instead** switches a reel to library footage, and **Use the original video** switches any reel made from a video
+back. The reel list marks these reels **Original video**.
+
+**Groups** (in the same panel) put the drafts in one or more groups of your own: type a name and press Return, or
+click one you already have. On the reel list, **Groups** above the reels shows each group with how many reels it
+has; click one to see only its reels (with a batch chosen too, both apply), and **Write SEO for this group** writes
+theirs. Each reel shows its groups: **+ Group** puts it in another (Return; several at once with commas), **×**
+takes it out, and clicking a group name shows that group. A group no reel is in any more disappears.
+
 **Look** (in the same panel) sets how every draft looks, with a live preview on the first selected video's cover:
 **Your default** (the look saved with **Use these settings for new reels**), **Centered on dark** (large subtitles in
 the middle over footage darkened by a 55% black layer), **Boxed words** or **Classic bottom**. Then fine-tune the
@@ -683,7 +699,7 @@ it.
 [docs/seo-audit.md](docs/seo-audit.md) found:
 
 ```bash
-uv run python -m unittest discover -s tests    # 68 tests, under a second, no model and no network
+uv run python -m unittest discover -s tests    # 79 tests, a second or two, no model and no network
 ```
 
 ```bash
@@ -784,13 +800,14 @@ what was actually published.
 
 | Table | One row per | Main columns |
 | --- | --- | --- |
-| `projects` | reel | name, source_name, batch_id → `batches`, source_path, source_fingerprint and source_download_id (the file it was made from, so it is marked **Reel made**), audio_path, duration, language, language_name, stage, note, version, speech_status (speech, no_speech, no_audio), transcript_model, settings_json (the look), last_export_path |
+| `projects` | reel | name, source_name, batch_id → `batches`, source_path, source_fingerprint and source_download_id (the file it was made from, so it is marked **Reel made**), audio_path, duration, language, language_name, stage, note, version, speech_status (speech, no_speech, no_audio), transcript_model, settings_json (the look; footage.original: the reel keeps its own video), last_export_path, source_width and source_height (the file's own picture; 0 when it is only sound) |
 | `segments` | sentence of a reel | project_id, idx, start_sec, end_sec, text, edited (corrected by hand), words_json (each word's time), keywords_json and category (the AI's footage keywords), mood and tone (the feeling of the sentence and of the whole narration) |
-| `clips` | clip on a reel's timeline | project_id, position, start_sec, end_sec, in_point, segment_idx, manual, video_id → library `videos`, **video_fingerprint**, category and tags_json (copied from the library when saved) |
+| `clips` | clip on a reel's timeline | project_id, position, start_sec, end_sec, in_point, segment_idx, manual, video_id → library `videos` (0: the reel's own video), **video_fingerprint**, category and tags_json (copied from the library when saved) |
 | `exports` | exported file (kept when the reel is deleted; project_id becomes empty) | project_id, job_id, project_name, project_version, file_path, file_name, **fingerprint** (of the MP4), size_bytes, duration, width, height, fps, language, text (all sentences), settings_json, segment_count, clip_count, backfilled, created_at |
 | `export_segments` | sentence as it was exported | export_id, idx, start_sec, end_sec, text, edited, words_json, keywords_json, category |
 | `export_clips` | clip as it was exported | export_id, position, start_sec, end_sec, in_point, segment_idx, manual, video_id, **video_fingerprint**, and the library video as it was then: file_name, file_path, video_duration, category, subcategory, tags_json, description |
 | `batches` | bulk run from **Select in bulk** | name, source_kind (downloads, folder, files), source_ref (the download list id or the folder), created_at |
+| `tags`, `project_tags` | group of reels, and which reels are in it | name (unique, case ignored), created_at; project_id, tag_id (`reels.db` version 8; `reels.db.bak-v7` is the copy made before it) |
 | `suggestions`, `jobs`, `settings` | footage suggestion, background job, setting | |
 | `v_reels` (view) | reel | name, language, duration, stage, full text, segment and clip counts, the footage's categories and tags (JSON arrays), export count |
 | `v_batches` (view) | batch | name, total, working, ready, exported, failed |

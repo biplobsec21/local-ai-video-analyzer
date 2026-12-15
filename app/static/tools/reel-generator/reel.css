@@ -848,6 +848,12 @@ dialog[open] { animation: pop .16s var(--ease); }
 .seo-score-head { display: flex; align-items: center; gap: 12px; font-size: 14px; }
 .seo-meter { flex: 1; height: 6px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 8%, transparent); overflow: hidden; }
 .seo-meter i { display: block; height: 100%; background: var(--accent); border-radius: inherit; transition: width .3s; }
+.seo-meter.weak i { background: var(--warn); }
+.seo-weak { font-size: 13px; color: var(--warn); }
+.seo-checks li.key { font-weight: 600; }
+.seo-checks li.key small { font-weight: 400; }
+textarea.seo-input.seo-about { min-height: 70px; font-size: 13px; }
+.seo-screen { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 3px; font-size: 12.5px; max-height: 180px; overflow-y: auto; }
 .seo-checks { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 6px 16px; }
 .seo-checks li { display: flex; gap: 8px; font-size: 13px; align-items: flex-start; }
 .seo-checks li .ic { width: 16px; height: 16px; flex: none; margin-top: 2px; }

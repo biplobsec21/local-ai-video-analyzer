@@ -14,6 +14,7 @@ transaction, so a failed upgrade leaves the database exactly as it was.
 6  earlier descriptions of a reel's SEO (reel_seo.descriptions_json), and its thumbnail (reel_thumbnail): the
    picture file and how it was built (frame or own image, text, look), so it can be edited again.
    reels.db is copied to reels.db.bak-v5 first.
+10 "What is this video about?", a note for the SEO (projects.about). reels.db is copied to reels.db.bak-v9 first.
 """
 
 import json
@@ -297,6 +298,29 @@ CREATE INDEX idx_project_tags_tag ON project_tags(tag_id);
 """
 
 
+V9 = """
+ALTER TABLE clips ADD COLUMN scale REAL NOT NULL DEFAULT 1;    -- zoom on top of the fit (framing.py)
+ALTER TABLE clips ADD COLUMN pos_x REAL NOT NULL DEFAULT 0;    -- its centre from the frame's centre, share of the width
+ALTER TABLE clips ADD COLUMN pos_y REAL NOT NULL DEFAULT 0;    -- and of the height
+ALTER TABLE clips ADD COLUMN crop_x REAL NOT NULL DEFAULT 0;   -- the part of the source it uses, shares of the source
+ALTER TABLE clips ADD COLUMN crop_y REAL NOT NULL DEFAULT 0;
+ALTER TABLE clips ADD COLUMN crop_w REAL NOT NULL DEFAULT 1;
+ALTER TABLE clips ADD COLUMN crop_h REAL NOT NULL DEFAULT 1;
+ALTER TABLE export_clips ADD COLUMN scale REAL NOT NULL DEFAULT 1;
+ALTER TABLE export_clips ADD COLUMN pos_x REAL NOT NULL DEFAULT 0;
+ALTER TABLE export_clips ADD COLUMN pos_y REAL NOT NULL DEFAULT 0;
+ALTER TABLE export_clips ADD COLUMN crop_x REAL NOT NULL DEFAULT 0;
+ALTER TABLE export_clips ADD COLUMN crop_y REAL NOT NULL DEFAULT 0;
+ALTER TABLE export_clips ADD COLUMN crop_w REAL NOT NULL DEFAULT 1;
+ALTER TABLE export_clips ADD COLUMN crop_h REAL NOT NULL DEFAULT 1;
+"""
+
+
+V10 = """
+ALTER TABLE projects ADD COLUMN about TEXT;  -- what the video is about, in the creator's words, for its SEO
+"""
+
+
 class MigrationError(RuntimeError):
     pass
 
@@ -377,9 +401,19 @@ def _v8(c: sqlite3.Connection) -> None:
     _run_sql(c, V8)
 
 
-MIGRATIONS = [(1, _v1), (2, _v2), (3, _v3), (4, _v4), (5, _v5), (6, _v6), (7, _v7), (8, _v8)]
+def _v9(c: sqlite3.Connection) -> None:
+    _run_sql(c, V9)
+
+
+def _v10(c: sqlite3.Connection) -> None:
+    _run_sql(c, V10)
+
+
+MIGRATIONS = [(1, _v1), (2, _v2), (3, _v3), (4, _v4), (5, _v5), (6, _v6), (7, _v7), (8, _v8), (9, _v9),
+              (10, _v10)]
 BACKUPS = {2: "reels.db.bak-v1", 3: "reels.db.bak-v2", 4: "reels.db.bak-v3", 5: "reels.db.bak-v4",
-           6: "reels.db.bak-v5", 7: "reels.db.bak-v6", 8: "reels.db.bak-v7"}  # copy of the database made before that migration
+           6: "reels.db.bak-v5", 7: "reels.db.bak-v6", 8: "reels.db.bak-v7",
+           9: "reels.db.bak-v8", 10: "reels.db.bak-v9"}  # copy of the database made before that migration
 
 
 def version(db_path: Path) -> int:

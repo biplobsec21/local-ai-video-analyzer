@@ -1,5 +1,5 @@
-/* YouTube SEO for one reel: a panel from the right (80% wide). The local AI plans from the transcript (topic, intent,
-   audience, vibe, search phrases, questions), looks up what people search on YouTube and Google, then writes titles,
+/* YouTube SEO for one reel: a panel from the right (80% wide). The local AI plans from the transcript, your note on what
+   the video is about and the text shown in the reel's own video (topic, intent, audience, vibe, search phrases, questions), looks up what people search on YouTube and Google, then writes titles,
    a description, tags and hashtags. Each part can be written again, with an instruction; everything can be edited
    by hand and is saved with the reel. */
 import { $, api, esc, send, toast } from './common.js';
@@ -8,8 +8,9 @@ import { openThumbEditor } from '/static/shared/thumb-editor.js';
 const dlg = $('#seo');
 const RESEARCH_KEY = 'rgSeoResearch';
 const INTENT = { learn: 'Learn', how_to: 'How-to', inspiration: 'Inspiration', reminder: 'Reminder', story: 'Story', news: 'News', entertainment: 'Entertainment' };
-const STEPS = ['Reading the transcript…', 'Planning: topic, intent, audience and vibe…', 'Looking up what people search on YouTube and Google…',
+const STEPS = ['Reading the transcript and the text on screen…', 'Planning: topic, intent, audience and vibe…', 'Looking up what people search on YouTube and Google…',
   'Writing titles, description and tags…', 'Checking it against the rules…'];
+const KEY_WEIGHT = 10; // seo.KEY_WEIGHT on the server: a failed check this heavy makes the result weak
 const svg = (d) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
 const I = {
   x: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
@@ -26,18 +27,20 @@ const st = {
   id: null, name: '', exportPath: null, seo: null, hasText: false, languages: {}, language: 'auto',
   busy: null, step: 0, stepTimer: 0, saveTimer: 0, research: localStorage.getItem(RESEARCH_KEY) !== '0',
   pending: null, pollTimer: 0, // being written in the background ("Write SEO for all reels" on the list)
+  about: '', aboutTimer: 0, onScreen: [], // your note on what the video is about; the text read in its own video
   thumb: null, // the reel's thumbnail {url, width, height}
 };
 
 export async function openSeo({ id, name, exportPath }) {
-  Object.assign(st, { id, name, exportPath, seo: null, busy: 'load', pending: null });
+  await flushAbout(); // a note typed just before the panel was closed, for the reel it was typed in
+  Object.assign(st, { id, name, exportPath, seo: null, busy: 'load', pending: null, about: '', onScreen: [] });
   render();
   dlg.showModal();
   document.documentElement.classList.add('drawer-open');
   try {
     const r = await api(`/projects/${id}/seo`);
     if (st.id !== id) return;
-    Object.assign(st, { seo: r.seo, hasText: r.has_text, languages: r.languages, busy: null, pending: r.pending, thumb: r.thumbnail });
+    Object.assign(st, { seo: r.seo, hasText: r.has_text, languages: r.languages, busy: null, pending: r.pending, thumb: r.thumbnail, about: r.about || '', onScreen: r.on_screen || [] });
     if (r.seo?.language) st.language = r.seo.language;
   } catch (e) {
     st.busy = null;
@@ -62,6 +65,7 @@ function watchPending() {
         const fresh = r.seo && r.seo.updated_at !== st.seo?.updated_at; // not when the queue was stopped
         if (fresh && !st.busy && !st.saveTimer) {
           st.seo = r.seo;
+          st.onScreen = r.on_screen || [];
           if (r.seo.language) st.language = r.seo.language;
         }
         if (fresh) toast('SEO written in the background');
@@ -83,6 +87,7 @@ async function generate(part) {
   if (st.busy) return;
   const instruction = part === 'all' ? '' : ($(`[data-ask="${part}"]`)?.value || '').trim();
   await flush();
+  if (!await flushAbout()) return; // the plan is made with the note
   st.busy = part;
   st.step = part === 'all' ? 0 : 3;
   clearInterval(st.stepTimer);
@@ -96,6 +101,7 @@ async function generate(part) {
     const r = await send(`/projects/${id}/seo`, 'POST', { part, instruction, language: st.language, research: st.research });
     if (st.id !== id) return;
     st.seo = r.seo;
+    st.onScreen = r.on_screen || [];
     toast(part === 'all' ? 'SEO written' : `New ${part === 'tags' ? 'tags and hashtags' : part === 'title' ? 'titles' : 'description'} written`);
   } catch (e) {
     toast(e.message, { bad: true });
@@ -143,6 +149,35 @@ async function flush() {
   }
 }
 
+/* The note is saved on its own: it belongs to the reel, with or without SEO. False when it could not be saved. */
+function aboutLater() {
+  clearTimeout(st.aboutTimer);
+  const el = $('#seo-saved');
+  if (el) el.textContent = 'Unsaved changes';
+  st.aboutTimer = setTimeout(flushAbout, 700);
+}
+
+async function flushAbout() {
+  if (!st.aboutTimer) return true;
+  clearTimeout(st.aboutTimer);
+  st.aboutTimer = 0;
+  const id = st.id;
+  try {
+    const r = await send(`/projects/${id}/seo/about`, 'PUT', { about: st.about });
+    if (st.id !== id) return false;
+    if (st.seo && r.seo && !st.saveTimer) { // the checks are judged against the note too
+      Object.assign(st.seo, { checks: r.seo.checks, score: r.seo.score });
+      renderChecks();
+    }
+    const el = $('#seo-saved');
+    if (el) el.textContent = 'Saved';
+    return true;
+  } catch (e) {
+    toast(`Could not save the note: ${e.message}`, { bad: true });
+    return false;
+  }
+}
+
 /* ---------- drawing ---------- */
 const tagLen = (tags) => tags.reduce((n, t) => n + t.length + (t.includes(' ') ? 2 : 0), 0) + Math.max(0, tags.length - 1);
 
@@ -166,7 +201,7 @@ function bodyHtml() {
     return `<div class="seo-empty">${I.alert}<h3>No transcript yet</h3>
       <p class="muted">SEO is written from what is said in the reel. Wait until the narration is transcribed, or check that it has speech.</p></div>`;
   }
-  return `<aside class="seo-side">${thumbHtml()}${controlsHtml()}${st.seo ? planHtml(st.seo.strategy) + searchesHtml(st.seo.research) : ''}</aside>
+  return `<aside class="seo-side">${thumbHtml()}${aboutHtml()}${controlsHtml()}${st.seo ? planHtml(st.seo.strategy) + searchesHtml(st.seo.research) : ''}</aside>
     <section class="seo-main">${st.busy === 'all' ? busyHtml() : st.seo ? resultHtml(st.seo) : introHtml()}</section>`;
 }
 
@@ -177,6 +212,17 @@ function thumbHtml() {
     ${t ? `<button type="button" class="seo-thumb-img ${t.width > t.height ? 'wide' : 'tall'}" data-seo="thumb" title="Edit the thumbnail"><img src="${esc(t.url)}" alt="The reel's thumbnail"></button>`
     : '<p class="muted small">Build one from a frame of the reel or your own picture, with big text. It is sent with the YouTube upload.</p>'}
     <button type="button" class="btn small block" data-seo="thumb">${I.img}${t ? 'Edit thumbnail' : 'Make thumbnail'}</button>
+  </div>`;
+}
+
+function aboutHtml() {
+  const n = st.onScreen.length;
+  return `<div class="seo-card">
+    <h3><label for="seo-about">What is this video about?</label> <small class="muted">optional</small></h3>
+    <textarea id="seo-about" class="seo-input seo-about" rows="3" maxlength="400" placeholder="For example: the meaning of 5 Arabic words from Surah Al-Fatihah we say in every salah">${esc(st.about)}</textarea>
+    <p class="muted small">Say it when the narration doesn't name its subject. It is used the next time the SEO is written.</p>
+    ${n ? `<details class="seo-earlier"><summary>Text read on screen (${n}) <small class="muted">used too</small></summary>
+      <ul class="seo-screen">${st.onScreen.map((x) => `<li dir="auto">${esc(x.text)}</li>`).join('')}</ul></details>` : ''}
   </div>`;
 }
 
@@ -191,7 +237,7 @@ function controlsHtml() {
     <label class="seo-check"><input type="checkbox" id="seo-research" ${st.research ? 'checked' : ''}>
       <span>Look up what people search on YouTube and Google<small class="muted">Only short search phrases are sent, never the transcript.</small></span></label>
     <button type="button" class="btn primary block" data-gen="all" ${st.busy ? 'disabled' : ''}>${I.spark}${st.seo ? 'Write everything again' : 'Write SEO'}</button>
-    ${st.seo ? `<p class="muted small">Plans again from the transcript, looks up searches again, and replaces the title, description and tags${st.seo.edited ? ', including your edits' : ''}.</p>` : ''}
+    ${st.seo ? `<p class="muted small">Plans again from the transcript, your note and the text on screen, looks up searches again, and replaces the title, description and tags${st.seo.edited ? ', including your edits' : ''}.</p>` : ''}
   </div>`;
 }
 
@@ -281,7 +327,7 @@ function resultHtml(s) {
     ? `<a class="btn" href="/platforms?file=${encodeURIComponent(st.exportPath)}" target="_blank" rel="noopener">${I.up}Upload to YouTube</a>`
     : '<span class="muted small">Export the reel to upload it with this SEO.</span>';
   return `${st.pending ? `<p class="seo-pending"><span class="spin"></span>Being written again in the background: this will be replaced when it's done.</p>` : ''}
-    <div class="seo-score" id="seo-checks">${checksHtml(s.checks)}</div>
+    <div class="seo-score" id="seo-checks">${checksHtml(s.checks, s.score)}</div>
 
     <div class="seo-card seo-part">
       ${partHead('title', 'Title', `<span class="seo-count ${t.length > 100 ? 'bad' : t.length > 70 ? 'warn' : ''}" id="c-title">${t.length}/100</span>`)}
@@ -314,16 +360,20 @@ function resultHtml(s) {
     </div>`;
 }
 
-function checksHtml(checks = []) {
+function checksHtml(checks = [], score = 0) {
   const ok = checks.filter((c) => c.ok).length;
-  return `<div class="seo-score-head"><b>${ok} of ${checks.length}</b> checks pass
-      <span class="seo-meter"><i style="width:${checks.length ? (ok / checks.length) * 100 : 0}%"></i></span></div>
-    <ul class="seo-checks">${checks.map((c) => `<li class="${c.ok ? 'ok' : 'no'}" title="${esc(c.tip)}">${c.ok ? I.check : I.alert}<span>${esc(c.label)}<small class="muted">${esc(c.tip)}</small></span></li>`).join('')}</ul>`;
+  const key = checks.find((c) => !c.ok && c.weight >= KEY_WEIGHT);
+  const sorted = [...checks].sort((a, b) => a.ok - b.ok || (a.ok ? 0 : (b.weight || 1) - (a.weight || 1))); // what to fix first
+  return `<div class="seo-score-head"><b>Score ${score} of 100</b>
+      <span class="seo-meter ${key ? 'weak' : ''}"><i style="width:${score}%"></i></span>
+      <span class="muted small">${ok} of ${checks.length} checks pass</span></div>
+    ${key ? `<p class="seo-weak">Weak: few people will find this. ${esc(key.tip)}</p>` : ''}
+    <ul class="seo-checks">${sorted.map((c) => `<li class="${c.ok ? 'ok' : 'no'}${c === key ? ' key' : ''}" title="${esc(c.tip)}">${c.ok ? I.check : I.alert}<span>${esc(c.label)}<small class="muted">${esc(c.tip)}</small></span></li>`).join('')}</ul>`;
 }
 
 function renderChecks() {
   const el = $('#seo-checks');
-  if (el && st.seo) el.innerHTML = checksHtml(st.seo.checks);
+  if (el && st.seo) el.innerHTML = checksHtml(st.seo.checks, st.seo.score);
 }
 
 function rerenderKeepScroll() {
@@ -358,7 +408,7 @@ async function copy(part) {
 }
 
 /* ---------- events ---------- */
-function close() { flush(); dlg.close(); }
+function close() { flush(); flushAbout(); dlg.close(); }
 
 dlg.addEventListener('click', (e) => {
   if (e.target === dlg) { close(); return; }
@@ -414,6 +464,9 @@ dlg.addEventListener('input', (e) => {
     c.textContent = `${n}/100`;
     c.className = `seo-count ${n > 100 ? 'bad' : n > 70 ? 'warn' : ''}`;
     saveLater();
+  } else if (t.id === 'seo-about') {
+    st.about = t.value;
+    aboutLater();
   } else if (t.id === 'seo-desc') {
     $('#c-desc').textContent = `${t.value.length}/5000`;
     saveLater();

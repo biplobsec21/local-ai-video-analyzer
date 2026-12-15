@@ -53,13 +53,18 @@ SAMPLES = [
      "segments": [(0, 8, "اے اللہ ہمارے گناہ معاف فرما"),
                   (8, 16, "ہمارے دلوں کو سکون عطا فرما"),
                   (16, 24, "ہماری مشکلات آسان فرما آمین")]},
+    {"id": "en-note-names-the-surah", "language": "en", "never": ["urdu", "ramadan", "mosque"],  # only the note says it
+     "about": "The meaning of Arabic words from Surah Al-Fatihah we say in every salah",
+     "segments": [(0, 11, "You say these words every single day. Do you know what they mean? Praise and thanks."),
+                  (11, 20, "Lord, the one who made you and takes care of you. The most merciful."),
+                  (20, 31, "It means we worship. You say we, even when you pray alone.")]},
 ]
 NOTES = {"kw_real", "chapters"}  # checklist items that may fail without a fault: a niche phrase, chapters left out
 
 
 def project(sample: dict) -> dict:
     segs = [{"start": a, "end": b, "text": t} for a, b, t in sample["segments"]]
-    return {"name": "", "duration": segs[-1]["end"], "language": sample["language"],
+    return {"name": "", "about": sample.get("about"), "duration": segs[-1]["end"], "language": sample["language"],
             "transcript": {"language": sample["language"], "segments": segs}}
 
 
@@ -71,7 +76,7 @@ def write_seo(sample: dict, research: bool) -> dict:
     out = seo.write(b, plan, found, lang_name, ["title", "description", "tags"], {}, "", [])
     out["title"] = out["titles"][0]
     out = seo.repair(b, plan, found, lang_name, out, [], [])
-    checks = seo.checks({**out, "strategy": plan, "research": found}, b["duration"], [], b["text"])
+    checks = seo.checks({**out, "strategy": plan, "research": found}, b["duration"], [], b=b)
     return {"b": b, "lang_name": lang_name, "plan": plan, "found": found, "out": out, "checks": checks}
 
 

@@ -73,7 +73,8 @@ def frame_times(duration: float | None, count: int) -> list[float]:
     return [duration * (i + 0.5) / count for i in range(count)]
 
 
-def _grab(path: Path, at: float, out: Path, max_side: int) -> bool:
+def grab(path: Path, at: float, out: Path, max_side: int) -> bool:
+    """One frame as a JPEG, its longer side at most `max_side`."""
     try:
         _run([
             "ffmpeg", "-v", "error", "-y", "-ss", f"{at:.3f}", "-i", str(path),
@@ -91,7 +92,7 @@ def extract_frames(path: Path, out_dir: Path, duration: float | None, count: int
     frames = []
     for at in frame_times(duration, count):
         out = out_dir / f"frame_{len(frames)}.jpg"
-        if _grab(path, at, out, max_side):
+        if grab(path, at, out, max_side):
             frames.append(out)
     if not frames:
         raise MediaError("Could not extract any frames from this video")
@@ -149,7 +150,7 @@ def volume_root(path: Path) -> Path | None:
 def thumbnail(path: Path, out: Path, duration: float | None) -> bool:
     at = min(1.0, duration * 0.3) if duration else 0.0
     out.parent.mkdir(parents=True, exist_ok=True)
-    return _grab(path, at, out, 360)
+    return grab(path, at, out, 360)
 
 
 def iter_videos(folder: Path, recursive: bool, extensions: set[str]) -> Iterator[Path]:

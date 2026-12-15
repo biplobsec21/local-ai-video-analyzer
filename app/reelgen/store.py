@@ -154,7 +154,8 @@ SEO_JSON = ("tags", "hashtags", "titles", "descriptions", "strategy", "research"
 # results written before it worth writing again: the panel, the reel list and the bulk dialog then say so.
 #   1  before the audit of December 2026 (docs/seo-audit.md)
 #   2  footage words kept out, main phrase checked against real searches, non-Latin narrations quoted
-SEO_RULES = 2
+#   3  the creator's note and the text in the reel's own video used; chapters named after their own part
+SEO_RULES = 3
 
 
 def seo_get(project_id: int) -> dict | None:

@@ -732,8 +732,10 @@ def _seo_out(seo: dict | None, p: dict) -> dict:
     job = store.latest_job(p["id"], "seo")
     pending = job if job and job["status"] in ("queued", "running") else None
     t = store.thumbnail_get(p["id"])
-    checks = reel_seo.checks(seo, p.get("duration"), store.seo_titles(p["id"]), reel_seo.brief(p)["text"]) if seo else None
-    out = {"seo": {**seo, "checks": checks} if seo else None, "has_text": has_text,
+    b = reel_seo.brief(p)
+    checks = reel_seo.checks(seo, p.get("duration"), store.seo_titles(p["id"]), b=b) if seo else None
+    out = {"seo": {**seo, "checks": checks, "score": reel_seo.score(checks)} if seo else None, "has_text": has_text,
+           "about": b["about"], "on_screen": reel_seo.shown_lines(b["shown"], b["text"]),
            "thumbnail": {"url": f"{API}/projects/{p['id']}/thumbnail.jpg?v={int(t['updated_at'])}",
                          "width": t["width"], "height": t["height"]} if t else None,
            "languages": reel_seo.LANGUAGES,
@@ -745,6 +747,18 @@ def _seo_out(seo: dict | None, p: dict) -> dict:
 def seo_get(project_id: int):
     p = _project_or_404(project_id)
     return _seo_out(store.seo_get(project_id), p)
+
+
+class AboutBody(BaseModel):
+    about: str = Field("", max_length=2000)
+
+
+@router.put("/projects/{project_id}/seo/about")
+def seo_about(project_id: int, body: AboutBody):
+    """Save the creator's note on what the video is about: the SEO is planned with it, and checked against it."""
+    _project_or_404(project_id)
+    store.update_project(project_id, {"about": reel_seo.clean_about(body.about) or None})
+    return _seo_out(store.seo_get(project_id), _project_or_404(project_id))
 
 
 class SeoBody(BaseModel):

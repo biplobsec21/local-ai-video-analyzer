@@ -639,11 +639,19 @@ and hashtags written from what is said in the reel (the transcript, with your co
 
 1. **Plan.** The AI model on this Mac reads the transcript and works out the topic, why people would watch
    (learn, how-to, inspiration, reminder, story, news, entertainment), who it is for, the vibe, the main phrase people
-   search, related phrases, the names in it (people, places, prayers) and the questions it answers. It is given
-   only what is said: the footage is stock video under the narration, and its labels ("mosque", "storm") used to
-   end up as tags. A named thing the narration never says is left out, and so is a related phrase that brings in
-   another occasion (a word of the plan counts as the video's subject only when it is said, is in the main phrase or
-   comes up in two of the plan's phrases).
+   search, related phrases, the names in it (people, places, prayers) and the questions it answers. Library footage is
+   not described to it: that is stock video under the narration, and its labels ("mosque", "storm") used to
+   end up as tags. A named thing that is in none of what it is given is left out, and so is a related phrase that
+   brings in another occasion (a word of the plan counts as the video's subject only when it is given, is in the main
+   phrase or comes up in two of the plan's phrases). Two more things say what the video is about, because a narration
+   doesn't always name its subject:
+   - **What is this video about?** An optional note at the side of the panel ("the meaning of 5 Arabic words from Surah
+     Al-Fatihah we say in every salah"). It saves by itself with the reel and is used the next time the SEO is written,
+     also for many reels at once.
+   - **The text on screen**, when the reel keeps its own video. A frame every 2 seconds is read with macOS's text
+     recognition, Latin and Arabic, in about 4 seconds, and kept until the video changes. The panel lists what was read.
+     A reference like "Al-Fatihah 1:2" is understood as a verse. The AI that writes the description doesn't get the
+     Arabic lines, so a letter read wrong can't end up in a quoted verse.
 2. **Research.** With **Look up what people search on YouTube and Google** on, it asks YouTube's and Google's public
    search suggestions what people type for those phrases right now and ranks them by how often they come up and how
    close they are to what is said. Only short search phrases leave the Mac, never the transcript. Turn it off to work
@@ -675,7 +683,8 @@ and hashtags written from what is said in the reel (the transcript, with your co
    - **Chapters.** A reel of 30 seconds or more gets 3-6 chapter timestamps at the end of the description, following
      YouTube's rules (the first at 0:00, at least 3, each 10 seconds or longer). The times come from the transcript:
      a chapter starts with a sentence when one starts close to the even spot. The AI names each chapter from what is
-     said in it. A name in English under an Arabic description is asked again, and no chapters are written if it
+     said in it. A name about another part of the video is asked again, then replaced by the part's own opening words.
+     A name in English under an Arabic description is asked again, and no chapters are written if it
      stays that way. Shorter reels get none. YouTube doesn't say it shows chapters on Shorts, so on a vertical reel
      under 3 minutes they may not appear.
    - **One message.** The main search phrase is in the title, the first line of the description and the first
@@ -687,8 +696,11 @@ and hashtags written from what is said in the reel (the transcript, with your co
 4. **Check.** A checklist scores it: title length, the main phrase early in the title, whether the title differs
    from your other reels', whether the main phrase is a search people really type, a first line that answers,
    description length, tags, hashtags, whether a real search phrase is used, the chapters (YouTube's rules, also
-   after you edit them), whether title, description and tags share the main phrase, whether every tag is about the
-   video, whether the hashtags repeat its main words, and whether it is free of filler.
+   after you edit them), whether each chapter is named after what is said at its time, whether title, description and
+   tags share the main phrase, whether every tag is about the video, whether a tag names a language the video isn't in
+   ("prayer meaning in urdu" for an English reel), whether the hashtags repeat its main words, and whether it is free of
+   filler. The score counts what matters more: a main phrase nobody searches takes more than half of the 100 points,
+   however tidy the rest is, and the panel then says the result is weak.
    - **No SEO slop.** The AI is told to write plainly, with something specific from the narration in every
      sentence, and no hype or filler: no "perfect for…", "journey", "unlock", "powerful", "life-changing", "in this
      video", emojis, or generic calls like "like and subscribe". The description ends with one specific question
@@ -714,11 +726,11 @@ it.
 [docs/seo-audit.md](docs/seo-audit.md) found:
 
 ```bash
-uv run python -m unittest discover -s tests    # 79 tests, a second or two, no model and no network
+uv run python -m unittest discover -s tests    # about 15 seconds, no model and no network
 ```
 
 ```bash
-uv run python -m bench.seo_check               # the real model on five sample narrations, about 90 seconds
+uv run python -m bench.seo_check               # the real model on six sample narrations, about 2 minutes
 ```
 
 - The tests pin each fault with the bad answer the model really gave: footage words as tags, a main phrase nobody

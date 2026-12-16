@@ -398,6 +398,29 @@ That's all. The server opens `/<your-id>` from the folder by itself, and the sid
 new entry. A tool that needs its own server endpoints adds them under `/api/<your-id>/...` in `app/`, the way
 Download Any Content does in `app/downloader/`.
 
+### Scholars
+
+Talks by scholars, kept apart from the footage and analyzed by **what is said**. They have their own database
+(`data/scholars.db`), so they never show in All videos, its counts or categories, and never end up behind a reel's
+narration.
+
+- **Add talks** from your download lists or from a folder. Nothing is copied. The scholar's name comes from the account
+  that posted the list and is yours to correct; it is never guessed from a face. Videos already in the footage library are
+  left there: select them in Footage Analyzer and choose **Move to Scholars…** (they lose their tags, hearts and captions).
+- **Listening:** the whole talk is transcribed, however long. Whisper often takes accented English for Urdu or Arabic, so a
+  sample is tried as English first, and a transcript that repeats itself is made again in the next likely language.
+- **Reading:** the local text model files the talk under one of 20 topics and writes a title, a short summary and key points,
+  always in English. A long talk is read in parts. Quotes are **never written by the model**: it only picks sentence numbers,
+  and the words and times are copied from the transcript.
+- **Finding:** filter by scholar, topic, language or length, or search what was said. Clicking a quote plays the video from
+  that moment. **Save** keeps a quote under Saved, also when the talk is analyzed again.
+- The queue takes turns with the footage queue and the Reel Generator, follows the same **Heat & pace** settings, and pauses
+  itself when the drive or Ollama is gone.
+
+Transcripts can get names, Arabic, verses and hadith wrong. Listen to a quote before posting it.
+
+The code is in `app/scholars/` (`store`, `worker`, `insight`, `routes`) and `app/static/tools/scholars/`.
+
 ### Download Any Content
 
 Downloads **Facebook reels**, **Instagram reels**, **TikTok videos**, **YouTube videos and Shorts** and **Pinterest

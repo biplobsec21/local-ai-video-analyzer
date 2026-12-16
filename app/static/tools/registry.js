@@ -22,6 +22,12 @@ export const TOOLS = [
     icon: 'film',
   },
   {
+    id: 'scholars',
+    name: 'Scholars',
+    description: 'Talks by scholars, kept apart from your footage: each one filed by topic with a summary, key points and its best quotes.',
+    icon: 'book',
+  },
+  {
     id: 'download',
     name: 'Download Any Content',
     description: 'Download Facebook and Instagram reels, TikTok and YouTube videos and Pinterest pins into folders you choose, and keep track of what is saved.',

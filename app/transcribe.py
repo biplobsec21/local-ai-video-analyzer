@@ -13,6 +13,7 @@ Only the first WHISPER_MAX_SECONDS (60 s) are transcribed: enough to know what a
 """
 
 import json
+import math
 import re
 import subprocess
 import tempfile
@@ -168,6 +169,49 @@ def _detect_language(wav: Path) -> tuple[str | None, float]:
     return (m.group(1), float(m.group(2))) if m else (None, 0.0)
 
 
+def languages_heard(path: Path, duration: float | None) -> dict[str, float]:
+    """The languages a talk sounds like, with how sure Whisper is (0-1, averaged over two or three places).
+    An English lecture may open in Arabic, and an accent can pass for another language for a while."""
+    heard: dict[str, float] = {}
+    places = 0
+    with tempfile.TemporaryDirectory(prefix="footage-language-") as tmp:
+        for n, at in enumerate((0.2, 0.55, 0.75) if duration else (0,)):
+            wav = Path(tmp) / f"{n}.wav"
+            res = subprocess.run(
+                ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-ss", f"{(duration or 0) * at:.1f}", "-t", "30",
+                 "-i", str(path), "-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(wav)],
+                capture_output=True, text=True, timeout=120)
+            if res.returncode or not wav.exists():
+                continue
+            language, p = _detect_language(wav)
+            if language:
+                places += 1
+                heard[language] = heard.get(language, 0) + p
+                if heard[language] >= 1.7:  # two places agree, both clearly
+                    break
+    return {k: v / places for k, v in heard.items()}
+
+
+def sample(path: Path, at: float, language: str, seconds: int = 30) -> tuple[str, float, int]:
+    """A short stretch transcribed in one language: (text, how sure Whisper is of its words 0-1, number of tokens)."""
+    with tempfile.TemporaryDirectory(prefix="footage-sample-") as tmp:
+        wav = Path(tmp) / "a.wav"
+        res = subprocess.run(
+            ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-ss", f"{at:.1f}", "-t", str(seconds),
+             "-i", str(path), "-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(wav)],
+            capture_output=True, text=True, timeout=120)
+        if res.returncode or not wav.exists():
+            return "", 0.0, 0
+        try:
+            data = _whisper(wav, config.WHISPER_MODEL, language, ("-ojf",))
+        except TranscribeError:
+            return "", 0.0, 0
+    pieces = data.get("transcription") or []
+    sure = [t["p"] for s in pieces for t in s.get("tokens") or [] if not t["text"].startswith("[_")]
+    logs = [math.log(max(p, 1e-4)) for p in sure]
+    return _join([s.get("text") or "" for s in pieces]), math.exp(sum(logs) / len(logs)) if logs else 0.0, len(logs)
+
+
 def _is_raw_byte(ch: str) -> bool:
     return "\udc80" <= ch <= "\udcff"
 
@@ -259,12 +303,13 @@ def looks_broken(text: str) -> bool:
     return bool(LOOP.search(text)) or text.count("�") > max(3, len(text) // 40)
 
 
-def transcribe(path: Path, max_seconds: int | None = None, words: bool = False) -> dict:
+def transcribe(path: Path, max_seconds: int | None = None, words: bool = False, language: str | None = None) -> dict:
     """Transcribe a video's speech: the whole video unless WHISPER_MAX_SECONDS limits it.
 
     max_seconds: None = the configured limits (WHISPER_MAX_SECONDS, WHISPER_SLOW_MAX_SECONDS);
     a number = that limit for every language, 0 = the whole file (Reel Generator).
     words: also time every word (a second, word-level whisper run), returned as "words".
+    language: the language spoken, when it is known (e.g. "en"); None = detect it.
 
     Returns {"status": "speech" | "no_speech" | "no_audio", "language", "language_name",
              "text", "segments", "model", "seconds", "max_seconds"}; max_seconds None = whole video.
@@ -284,15 +329,15 @@ def transcribe(path: Path, max_seconds: int | None = None, words: bool = False) 
         _extract_wav(path, wav, limit)
         model = config.WHISPER_MODEL
         # Fast first pass: with VAD, music and silence give no segments and we stop here.
-        data = _whisper(wav, model, "auto")
-        guessed = ((data.get("result") or {}).get("language") or "").lower() or None
+        data = _whisper(wav, model, language or "auto")
+        guessed = language or ((data.get("result") or {}).get("language") or "").lower() or None
         segments = _segments(data)
-        language = guessed
         if segments:
-            detected, p = _detect_language(wav)
-            # Trust large-v3 when it is confident; on a couple of words it can be wrong too
-            # (it called "got you, got you" Portuguese), so then keep turbo's guess.
-            language = detected if detected and (p >= 0.5 or not guessed) else guessed
+            if not language:
+                detected, p = _detect_language(wav)
+                # Trust large-v3 when it is confident; on a couple of words it can be wrong too
+                # (it called "got you, got you" Portuguese), so then keep turbo's guess.
+                language = detected if detected and (p >= 0.5 or not guessed) else guessed
             better = config.WHISPER_MODEL_BY_LANG.get(language or "")
             if better and _model_file(better).exists():
                 # Bangla: always the full large-v3 model (more accurate).

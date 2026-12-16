@@ -33,6 +33,7 @@ WEIGHTS = {"suggested": 3.0, "object": 2.5, "category": 2.0, "subcategory": 1.5,
            "atmosphere": 1.0, "description": 1.0}
 CATEGORY_BONUS = 2.0
 FOCUS_BONUS = 3.0
+FAVOURITE_BONUS = 4.0  # on top, for favourites when Favourites is in the focus: they go before its other footage
 ORIENTATION_BONUS = 0.5
 LENGTH_BONUS = 0.3
 
@@ -300,7 +301,9 @@ class LibraryIndex:
             row = c.execute("SELECT COUNT(*), MAX(analyzed_at), MAX(updated_at) FROM videos WHERE status='done'"
                             ).fetchone()
             text = c.execute("SELECT COUNT(*), MAX(checked_at), COUNT(decision) FROM video_text").fetchone()
-        return (*tuple(row), *tuple(text))
+            mine = c.execute("SELECT COUNT(*), MAX(added_at) FROM custom_category_videos").fetchone()
+            liked = c.execute("SELECT COUNT(favourite_at), MAX(favourite_at) FROM videos").fetchone()
+        return (*tuple(row), *tuple(text), *tuple(mine), *tuple(liked))
 
     @staticmethod
     def _text_footage(c) -> set[int]:
@@ -328,7 +331,7 @@ class LibraryIndex:
             with db.connect() as c:
                 self.text_footage = self._text_footage(c)
                 for r in c.execute("SELECT id, file_path, file_name, duration_sec, width, height, category, "
-                                   "subcategory, scene, description, json_extract(analysis_json, '$.time_of_day') AS time "
+                                   "subcategory, scene, description, favourite_at, json_extract(analysis_json, '$.time_of_day') AS time "
                                    "FROM videos WHERE status='done'"):
                     if r["id"] in self.text_footage:
                         continue
@@ -340,7 +343,12 @@ class LibraryIndex:
                         "description": [words(v["description"])] if v["description"] else [],
                         "suggested": [], "object": [], "atmosphere": [],
                     }
+                    # chosen by the user: "favourites", and the categories made by hand it is in, as "custom:<id>"
+                    v["custom"] = {db.FAVOURITES} if v["favourite_at"] else set()
                     videos[v["id"]] = v
+                for r in c.execute("SELECT category_id, video_id FROM custom_category_videos"):
+                    if r["video_id"] in videos:
+                        videos[r["video_id"]]["custom"].add(f"{db.CUSTOM_PREFIX}{r['category_id']}")
                 for r in c.execute("SELECT t.video_id, t.kind, t.tag FROM video_tags t "
                                    "JOIN videos v ON v.id = t.video_id WHERE v.status='done'"):
                     v = videos.get(r["video_id"])
@@ -381,13 +389,14 @@ def _score_keyword(v: dict, kw: list[str]) -> float:
 
 def focus_videos(footage: dict | None) -> dict[int, float] | None:
     """The videos in a reel's footage focus: {video id: how well it matches the topic words (0 for a category
-    only)}. A video is in when its category is chosen OR it matches a topic. None when nothing is chosen."""
+    only), plus FAVOURITE_BONUS for a favourite when Favourites is chosen}. A video is in when its category is
+    chosen OR it matches a topic. None when nothing is chosen."""
     footage = footage or {}
     cats, topics = set(footage.get("categories") or []), footage.get("topics") or []
     if not cats and not topics:
         return None
     INDEX.refresh()
-    out = {vid: 0.0 for vid, v in INDEX.videos.items() if v["category"] in cats}
+    out = {vid: 0.0 for vid, v in INDEX.videos.items() if v["category"] in cats or cats & v.get("custom", set())}
     for t in topics:
         w = words(t)
         if not w:
@@ -396,6 +405,10 @@ def focus_videos(footage: dict | None) -> dict[int, float] | None:
             s = _score_keyword(INDEX.videos[vid], w)
             if s:
                 out[vid] = max(out.get(vid, 0.0), s)
+    if db.FAVOURITES in cats:
+        for vid in out:
+            if db.FAVOURITES in INDEX.videos[vid].get("custom", ()):
+                out[vid] += FAVOURITE_BONUS
     return out
 
 
@@ -493,6 +506,7 @@ def focus_options(limit: int = 36) -> dict:
     many analyzed videos each has, for the footage focus picker."""
     INDEX.refresh()
     cats = Counter(v["category"] for v in INDEX.videos.values() if v["category"])
+    mine = Counter(k for v in INDEX.videos.values() for k in v.get("custom", ()))
     topic_count: Counter = Counter()  # by stem, so "flower" and "flowers" are one topic
     spelled: dict[str, Counter] = {}  # stem -> how it is written, to show the commonest form
     for v in INDEX.videos.values():
@@ -501,6 +515,8 @@ def focus_options(limit: int = 36) -> dict:
             spelled.setdefault(stem(w), Counter())[w] += 1
         topic_count.update({stem(w) for w in seen})
     return {
+        "favourites": mine.get(db.FAVOURITES, 0),
+        "custom": [{"id": g["key"], "name": g["name"], "count": mine.get(g["key"], 0)} for g in db.custom_categories()],
         "categories": [{"id": k, "count": cats.get(k, 0)} for k in analyzer.CATEGORIES],
         "topics": [{"id": spelled[s].most_common(1)[0][0], "count": n} for s, n in topic_count.most_common(limit) if n >= 2],
         "total": len(INDEX.videos),
@@ -530,6 +546,7 @@ def video_card(v: dict) -> dict:
         "id": v["id"], "file_name": v.get("file_name"), "duration": v.get("duration_sec"),
         "width": v.get("width"), "height": v.get("height"), "category": v.get("category"),
         "subcategory": v.get("subcategory"), "scene": v.get("scene"), "tags": (tags or [])[:8],
+        "favourite": bool(v.get("favourite")),
         "text": v["id"] in INDEX.text_footage,  # text over the picture: never picked automatically
     }
 
@@ -544,7 +561,7 @@ def cards(video_ids: list[int]) -> dict[int, dict]:
     with db.connect() as c:
         marks = ",".join("?" * len(ids))
         for r in c.execute(f"SELECT id, file_path, file_name, duration_sec, width, height, category, subcategory, "
-                           f"scene, status FROM videos WHERE id IN ({marks})", ids):
+                           f"scene, status, favourite_at IS NOT NULL AS favourite FROM videos WHERE id IN ({marks})", ids):
             v = dict(r)
             tags = [t["tag"] for t in c.execute(
                 "SELECT tag FROM video_tags WHERE video_id=? AND kind IN ('suggested','object') ORDER BY kind DESC, pos "

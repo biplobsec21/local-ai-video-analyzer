@@ -6,7 +6,7 @@ import {
 } from './common.js';
 import { Preview, playback } from './preview.js';
 import { openSeo } from './seo-panel.js';
-import { EMPTY as NO_FOCUS, countLater, focusEvent, focusHtml, loadOptions, summary } from './focus.js';
+import { EMPTY as NO_FOCUS, FAVOURITES, bumpFavourites, countLater, focusEvent, focusHtml, loadOptions, summary } from './focus.js';
 import { FONT_FACTOR, MAX_OVERLAYS, OverlayStage, label, newOverlay, uid, visibleAt } from './overlays.js';
 
 const MIN_CLIP = 0.1;
@@ -777,13 +777,38 @@ function moveClip(dir) {
 }
 
 /* ---------- Footage panel ---------- */
+/* The heart: a favourite in Footage Analyzer, to choose as a footage focus. Not for the reel's own video (id 0). */
+const heart = (v) => `<button type="button" class="vheart" data-fav="${v.id}" aria-pressed="${Boolean(v.favourite)}"
+  title="${v.favourite ? 'Remove from favourites' : 'Add to favourites'}" aria-label="Favourite"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0112 7.4 4.3 4.3 0 0119.5 10c0 5.4-7.5 10-7.5 10z"/></svg></button>`;
+
+async function toggleFavourite(btn) {
+  const id = Number(btn.dataset.fav);
+  const on = btn.getAttribute('aria-pressed') !== 'true';
+  try {
+    const res = await fetch('/api/videos/favourite', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [id], on }),
+    });
+    if (!res.ok) throw new Error('Could not change the favourite. Try again.');
+    const { changed } = await res.json();
+    if (ed.videos[id]) ed.videos[id].favourite = on;
+    for (const v of ed.search.items) if (v.id === id) v.favourite = on;
+    document.querySelectorAll(`#tab-footage [data-fav="${id}"]`).forEach((b) => {
+      b.setAttribute('aria-pressed', String(on));
+      b.title = on ? 'Remove from favourites' : 'Add to favourites';
+    });
+    bumpFavourites(on ? changed : -changed);
+    const body = $('#focus-box .focus-body');
+    if (body) countLater(ed.settings.footage || NO_FOCUS, (n) => { ed.focus.count = n; if (ed.tab === 'footage') renderFootage(); });
+  } catch (err) { toast(err.message, { bad: true }); }
+}
+
 /* A library video. In the panel's grids it is a card (thumbnail on top, in the reel's shape); `row` is the
    wide version used for the selected clip. Videos already in the reel are marked. */
 function videoCard(v, actions, extra = '', cls = '') {
   const inReel = cls !== 'row' && ed.clips.some((c) => c.video_id === v.id);
   return `<div class="vcard ${cls} ${inReel ? 'used' : ''}" data-v="${v.id}">
     <div class="vthumb" data-preview="${v.id}"><img src="${thumb(v.id)}" alt="" loading="lazy">
-      ${v.duration ? `<span class="dur">${clock(v.duration, false)}</span>` : ''}${inReel ? '<span class="vbadge">In reel</span>' : ''}${v.text ? '<span class="vbadge text" title="Text over the picture: never picked automatically. You can still use it.">Text</span>' : ''}</div>
+      ${v.duration ? `<span class="dur">${clock(v.duration, false)}</span>` : ''}${inReel ? '<span class="vbadge">In reel</span>' : ''}${v.text ? '<span class="vbadge text" title="Text over the picture: never picked automatically. You can still use it.">Text</span>' : ''}${v.id ? heart(v) : ''}</div>
     <div class="vinfo"><b title="${esc(v.file_name || '')}">${esc(v.file_name || `video #${v.id}`)}</b>
       <span class="muted small">${esc([v.category, v.subcategory].filter(Boolean).join(' · ').replace(/_/g, ' '))}</span>${extra}
       ${actions ? `<span class="vact">${actions}</span>` : ''}</div>
@@ -843,6 +868,8 @@ function renderFootage() {
     <form id="lib-form" class="lib-form">
       <input id="lib-q" type="search" placeholder="Search tags, scenes, descriptions…" value="${esc(ed.search.q)}" aria-label="Search the library">
       <select id="lib-cat" aria-label="Category"><option value="">All categories</option>
+        <option value="${FAVOURITES}" ${ed.search.category === FAVOURITES ? 'selected' : ''}>♥ Favourites</option>
+        ${catalog.custom_categories?.length ? `<optgroup label="My categories">${catalog.custom_categories.map((c) => `<option value="${c.key}" ${c.key === ed.search.category ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</optgroup>` : ''}
         ${catalog.categories.map((k) => `<option value="${k}" ${k === ed.search.category ? 'selected' : ''}>${k.replace(/_/g, ' ')}</option>`).join('')}</select>
     </form>
     <div id="lib-results" class="vgrid"></div>
@@ -969,6 +996,8 @@ $('#tab-footage').addEventListener('change', (e) => {
 });
 $('#tab-footage').addEventListener('click', async (e) => {
   if (onFocusEvent(e)) return;
+  const fav = e.target.closest('[data-fav]');
+  if (fav) { toggleFavourite(fav); return; }
   const use = e.target.closest('[data-use]');
   const add = e.target.closest('[data-add]');
   const a = e.target.closest('[data-a]');

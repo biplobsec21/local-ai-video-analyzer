@@ -240,6 +240,13 @@ Use the [benchmark tool](bench/README.md) to compare them on your own videos.
 8. **Delete**: *Remove from library* (file stays) or *Move file to Trash* (recoverable). To delete many at once,
    tick videos (top-left of a card; <kbd>Shift</kbd>-click for a range), or **Select this page** / **Select all**,
    then **Delete…** in the bar at the bottom. <kbd>Esc</kbd> clears the selection.
+   **My categories** (sidebar) are your own groups: press **+**, name one and click the videos to put in it, or tick
+   videos anywhere and use **Add to category…**. A video can be in several, its AI category stays as it is, and
+   analyzing it again changes nothing here. Deleting one of these categories keeps its videos.
+   **Favourites**: press the heart on any video you like (or <kbd>F</kbd> while it is open, or **Favourite** for the
+   ticked ones). In Reel Generator, choose **Favourites** under Footage: they are used first where they fit what is
+   said, also next to other categories and topics; with **Only use this footage** and nothing else chosen, a reel is
+   made of favourites alone.
    Trashed a video in Finder instead? It leaves the library by itself within about 30 seconds. (Only when its
    folder is still there: if a whole folder or drive disappears, its videos stay, in case it was renamed or unplugged.)
 9. **Discarded**: videos set aside, in two tabs.
@@ -533,7 +540,7 @@ the whole video. It is saved in **Your default** as soon as you leave the box, s
 it too. Leave it empty for no watermark.
 
 **Footage** (in the same panel) is the drafts' footage focus. Footage is normally matched to what is said; choose
-library **Categories** (nature, religion…) and **Topics** (words found in your footage's subcategories, like waterfall,
+**Favourites**, **My categories**, library **Categories** (nature, religion…) and **Topics** (words found in your footage's subcategories, like waterfall,
 mosque, flower, or type your own) and suggestions favour videos in any of them, while other good matches still show
 up. With **Only use this footage**, nothing else is suggested. Each reel keeps its focus (settings `footage`); change
 it in the editor under **Footage → Footage focus**, then **Suggest again with this focus**: every segment is

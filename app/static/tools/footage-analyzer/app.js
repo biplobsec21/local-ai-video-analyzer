@@ -46,6 +46,12 @@ const LANG = {
   ja: 'Japanese', ko: 'Korean', zh: 'Chinese',
 };
 
+const FAVOURITES = 'favourites'; // the videos with a heart, wherever a category is a filter
+/* Categories made by hand are "custom:<id>" wherever a category is a filter. */
+const myCategories = () => (state.summary && state.summary.custom_categories) || [];
+const myCategory = (key = state.category) => myCategories().find((x) => x.key === key) || null;
+const catName = (key) => { const m = myCategory(key); return m ? m.name : human(key); };
+
 const VIEW_TITLES = {
   all: 'All videos', pending: 'Not analyzed', active: 'In progress', done: 'Analyzed',
   failed: 'Needs attention', discarded: 'Discarded',
@@ -81,6 +87,7 @@ const state = {
   pageNum: 1,
   perPage: PER_PAGE.includes(Number(localStorage.getItem('perPage'))) ? Number(localStorage.getItem('perPage')) : 60,
   selected: new Set(), // ids of selected videos (kept across pages, cleared when the filters change)
+  picking: null, // the category made by hand ({id, key, name}) that footage is being chosen for
   lastPicked: null, // id of the last video ticked, for shift-click ranges
   folders: [],
   summary: null,
@@ -190,7 +197,7 @@ function updateNav() {
   $('.nav-item[data-page="folders"]').classList.toggle('on', state.page === 'folders');
   $('.nav-item[data-page="downloads"]').classList.toggle('on', state.page === 'downloads');
   $('#search').placeholder = state.page === 'downloads' ? 'Search downloads…' : 'Search videos…';
-  $$('#cat-nav .nav-item').forEach((b) => b.classList.toggle('on', state.page === 'library' && b.dataset.cat === state.category));
+  $$('#fav-nav, #mine-nav .nav-item, #cat-nav .nav-item').forEach((b) => b.classList.toggle('on', state.page === 'library' && b.dataset.cat === state.category));
 }
 
 function renderSpeechEngine(sp) {
@@ -248,13 +255,17 @@ function renderSidebar(s) {
   const c = s.counts;
   const values = {
     total: c.total, pending: c.pending, active: c.queued + c.analyzing, done: c.done,
-    failed: c.failed, discarded: c.discarded, folders: c.folders,
+    failed: c.failed, discarded: c.discarded, folders: c.folders, favourites: s.favourites,
   };
   $$('[data-count]').forEach((el) => { el.textContent = num(values[el.dataset.count]); });
   $('.nav-item[data-status="failed"]').classList.toggle('has', c.failed > 0);
 
   const cats = s.categories || [];
-  if (state.category && !cats.some((x) => x.name === state.category)) state.category = '';
+  if (state.category && state.category !== FAVOURITES && !myCategory() && !cats.some((x) => x.name === state.category)) state.category = '';
+  $('#mine-nav').innerHTML = myCategories().map((x) => `
+    <button class="nav-item" data-cat="${x.key}" title="${esc(x.name)}">
+      ${icon('mark')}<span>${esc(x.name)}</span><em>${num(x.count)}</em>
+    </button>`).join('') || '<p class="mine-none">Group footage your own way: press + or select some videos.</p>';
   $('#cat-label').hidden = !cats.length;
   $('#cat-nav').innerHTML = cats.map((x) => `
     <button class="nav-item" data-cat="${esc(x.name)}">
@@ -448,7 +459,7 @@ function renderHeader() {
   let title = VIEW_TITLES[state.status];
   if (folders) title = 'Folders';
   else if (state.folder) title = baseName(state.folder);
-  else if (state.category) title = human(state.category);
+  else if (state.category) title = catName(state.category);
   $('#view-title').textContent = title;
 
   if (folders) {
@@ -483,11 +494,14 @@ function renderHeader() {
   $('#exp-csv').href = exportHref('csv');
   $('#exp-json').href = exportHref('json');
 
+  $('#mine-actions').hidden = folders || !!state.picking || !myCategory();
+  $('#pick-banner').hidden = folders || !state.picking;
+  if (state.picking) $('#pick-title').textContent = `Choose footage for “${state.picking.name}”`;
   renderDiscardPanel();
 
   const chips = [];
   if (!folders && state.folder) chips.push({ key: 'folder', label: `Folder: ${baseName(state.folder)}` });
-  if (!folders && state.category) chips.push({ key: 'category', label: `Category: ${human(state.category)}` });
+  if (!folders && state.category) chips.push({ key: 'category', label: state.category === FAVOURITES ? 'Favourites' : `Category: ${catName(state.category)}` });
   if (state.q) chips.push({ key: 'q', label: `Search: “${state.q}”` });
   $('#filters').innerHTML = chips.map((f) =>
     `<span class="filter-chip">${esc(f.label)}<button data-clear="${f.key}" aria-label="Remove filter">${icon('x')}</button></span>`).join('');
@@ -502,7 +516,7 @@ const lastPage = (total = state.total) => Math.max(1, Math.ceil(total / state.pe
 async function loadVideos(mode = 'reset') {
   if (state.page === 'folders') { await loadFolders(); return; }
   if (state.page === 'downloads') { await loadDownloads(); return; }
-  if (mode === 'reset') { state.pageNum = 1; clearSelection(); }
+  if (mode === 'reset') { state.pageNum = 1; if (!state.picking) clearSelection(); }
   const fetchPage = () => api(`/api/videos?${new URLSearchParams({
     status: statusParam(), category: state.category, folder: state.folder, q: state.q, sort: state.sort,
     limit: state.perPage, offset: (state.pageNum - 1) * state.perPage,
@@ -632,11 +646,210 @@ function renderSelection() {
   document.body.classList.toggle('has-bulk', !bar.hidden);
   if (bar.hidden) return;
   $('#bulk-count').textContent = `${num(n)} selected`;
-  $('#bulk-keep').hidden = state.status !== 'discarded';
+  const picking = state.picking;
+  $('#bulk-keep').hidden = state.status !== 'discarded' || !!picking;
+  $('#bulk-delete').hidden = !!picking;
+  $('#bulk-cat').hidden = !!picking;
+  $('#bulk-fav').hidden = !!picking;
+  $('#bulk-fav span').textContent = state.category === FAVOURITES ? 'Remove from favourites' : 'Favourite';
+  $('#bulk-uncat').hidden = !!picking || !myCategory();
+  $('#bulk-pick').hidden = !picking;
+  if (picking) $('#bulk-pick span').textContent = `Add to “${picking.name}”`;
   $('#bulk-page').hidden = onPage === state.videos.length || state.total <= state.videos.length;
   const all = $('#bulk-all');
-  all.hidden = n >= state.total;
+  // While choosing footage the selection can hold videos from other views, so compare with this one only.
+  all.hidden = picking ? state.total <= state.videos.length : n >= state.total;
   all.textContent = `Select all ${num(state.total)}`;
+}
+
+/* ---------- favourites: the heart ---------- */
+const heartHTML = (v, cls = '') => `<button class="heart ${cls}" data-fav="${v.id}" aria-pressed="${!!v.favourite}"
+  title="${v.favourite ? 'Remove from favourites' : 'Add to favourites'}" aria-label="Favourite">${icon('heart')}</button>`;
+
+// Mark or unmark videos. The hearts change in place: a video you unmark in Favourites stays until you leave,
+// so a slip can be undone with another click.
+async function setFavourite(ids, on) {
+  try {
+    const r = await postJSON('/api/videos/favourite', { ids, on });
+    const set = new Set(ids);
+    state.videos.forEach((v) => { if (set.has(v.id)) v.favourite = on ? 1 : 0; });
+    if (state.open && set.has(state.open.id)) state.open.favourite = on ? 1 : 0;
+    $$('[data-fav]').forEach((b) => {
+      if (!set.has(Number(b.dataset.fav))) return;
+      b.setAttribute('aria-pressed', String(on));
+      b.title = on ? 'Remove from favourites' : 'Add to favourites';
+    });
+    if (state.summary) {
+      state.summary.favourites += on ? r.changed : -r.changed;
+      $('[data-count="favourites"]').textContent = num(state.summary.favourites);
+    }
+    return r.changed;
+  } catch (err) { toast(err.message); return null; }
+}
+
+const toggleFavourite = (btn) => setFavourite([Number(btn.dataset.fav)], btn.getAttribute('aria-pressed') !== 'true');
+
+async function favouriteSelected() {
+  const ids = [...state.selected];
+  if (!ids.length) return;
+  const on = state.category !== FAVOURITES;
+  const n = await setFavourite(ids, on);
+  if (n === null) return;
+  toast(on ? (n ? `${plural(n, 'video')} added to favourites` : 'Already in favourites') : `${plural(n, 'video')} removed from favourites`);
+  clearSelection();
+  if (!on) loadVideos('refresh');
+}
+
+/* ---------- my categories: made by hand, filled with the videos you select ---------- */
+const mineDlg = { mode: 'new', ids: [], category: null, has: new Set() }; // mode: new | rename | add
+
+// new: name a category (then choose its footage) · rename: the open category · add: put videos (ids) in some
+function openMine(mode, { ids = [], has = [] } = {}) {
+  Object.assign(mineDlg, { mode, ids, category: mode === 'rename' ? myCategory() : null, has: new Set(has) });
+  if (mode === 'rename' && !mineDlg.category) return;
+  const list = mode === 'add' ? myCategories() : [];
+  $('#mine-title').textContent = { new: 'New category', rename: 'Rename category', add: `Add ${plural(ids.length, 'video')} to` }[mode];
+  $('#mine-list').hidden = !list.length;
+  $('#mine-list').innerHTML = list.map((x) => {
+    const on = mineDlg.has.has(x.id);
+    return `<label class="check"><input type="checkbox" value="${x.id}" ${on ? 'checked disabled' : ''}>
+      <span>${esc(x.name)}</span><small>${on ? 'already in it' : num(x.count)}</small></label>`;
+  }).join('');
+  $('#mine-name-label').textContent = list.length ? 'Or a new category' : 'Name';
+  $('#mine-name').value = mineDlg.category ? mineDlg.category.name : '';
+  $('#mine-save').textContent = { new: 'Create and choose footage', rename: 'Rename', add: 'Add' }[mode];
+  $('#mine-msg').textContent = '';
+  $('#mine-dialog').showModal();
+  if (!list.length) $('#mine-name').select();
+}
+
+async function saveMine(e) {
+  e.preventDefault();
+  const { mode, ids, category } = mineDlg;
+  const name = $('#mine-name').value.trim();
+  const picked = $$('#mine-list input:checked:not(:disabled)').map((x) => Number(x.value));
+  if (!name && !picked.length) {
+    $('#mine-msg').textContent = $('#mine-list').hidden ? 'Give the category a name.' : 'Tick a category, or name a new one.';
+    $('#mine-name').focus();
+    return;
+  }
+  const btn = $('#mine-save');
+  btn.disabled = true;
+  try {
+    if (mode === 'rename') {
+      await api(`/api/categories/${category.id}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
+      });
+      toast('Category renamed');
+    } else {
+      // The new one first: if its name is taken, nothing has been added yet.
+      const made = name ? await postJSON('/api/categories', { name, ids }) : null;
+      const into = made ? [made] : [];
+      for (const id of picked) into.push(await postJSON(`/api/categories/${id}/videos`, { ids }));
+      if (mode === 'add') {
+        toast(into.length === 1 ? mineMessage(into[0]) : `Added to ${into.length} categories`);
+        clearSelection();
+      } else {
+        $('#mine-dialog').close();
+        await pollOnce();
+        startPicking(made);
+        return;
+      }
+    }
+    $('#mine-dialog').close();
+    await refreshMine();
+  } catch (err) {
+    $('#mine-msg').textContent = err.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+const mineMessage = (r) => (r.added ? `Added ${plural(r.added, 'video')} to “${r.name}”` : `Already in “${r.name}”`);
+
+// After a change: the sidebar counts, the videos on screen and the open video's categories
+async function refreshMine() {
+  await pollOnce();
+  await loadVideos('refresh');
+  if (!state.open) return;
+  try {
+    const { custom_categories: mine } = await api(`/api/videos/${state.open.id}`);
+    state.open.custom_categories = mine;
+    const box = $('#mine-section'); // only this part: the transcript may be being edited
+    if (box) box.outerHTML = mineHTML(state.open);
+  } catch { /* the video was just removed */ }
+}
+
+function startPicking(category) {
+  clearSelection();
+  state.picking = { id: category.id, key: category.key, name: category.name };
+  state.q = '';
+  $('#search').value = '';
+  setStatus('all');
+  window.scrollTo({ top: 0 });
+}
+
+function openMyCategory(key) {
+  state.picking = null;
+  clearSelection();
+  state.q = '';
+  $('#search').value = '';
+  state.folder = '';
+  state.category = ''; // setCategory() on the open category would close it
+  setCategory(key);
+}
+
+async function finishPicking() {
+  const { picking } = state;
+  const ids = [...state.selected];
+  if (!picking || !ids.length) return;
+  const btn = $('#bulk-pick');
+  btn.disabled = true;
+  try {
+    toast(mineMessage(await postJSON(`/api/categories/${picking.id}/videos`, { ids })));
+    await pollOnce();
+    openMyCategory(picking.key);
+  } catch (err) { toast(err.message); } finally { btn.disabled = false; }
+}
+
+async function removeFromMine(category, ids) {
+  if (!category || !ids.length) return;
+  try {
+    const r = await postJSON(`/api/categories/${category.id}/videos/remove`, { ids });
+    toast(`Removed ${plural(r.removed, 'video')} from “${r.name}”`);
+    clearSelection();
+    await refreshMine();
+  } catch (err) { toast(err.message); }
+}
+
+async function deleteMine() {
+  const category = myCategory();
+  if (!category) return;
+  if (await ask({
+    title: `Delete “${category.name}”?`,
+    text: category.count ? `Only the category goes. Its ${plural(category.count, 'video')} stay${category.count === 1 ? 's' : ''} in the library.` : 'It has no videos.',
+    buttons: [{ label: 'Cancel', value: false }, { label: 'Delete category', value: true, kind: 'danger-solid' }],
+  }) !== true) return;
+  try {
+    await api(`/api/categories/${category.id}`, { method: 'DELETE' });
+    toast('Category deleted');
+    setStatus('all');
+    await pollOnce();
+  } catch (err) { toast(err.message); }
+}
+
+const mineLine = (v) => ((v.custom_categories || []).length
+  ? `<div class="mine-line" title="My categories">${icon('mark')}<span>${esc(v.custom_categories.map((x) => x.name).join(', '))}</span></div>` : '');
+
+function mineHTML(v) {
+  const mine = v.custom_categories || [];
+  return `<section class="section" id="mine-section">
+    <div class="section-head"><h4>My categories</h4>
+      <div class="btn-row"><button class="btn small" data-act="mine-add">${icon('plus')}Add to category…</button></div></div>
+    <div class="chips">${mine.map((x) => `<span class="chip mine">${esc(x.name)}<button data-act="mine-remove" data-cat-id="${x.id}"
+      title="Remove from this category" aria-label="Remove from ${esc(x.name)}">${icon('x')}</button></span>`).join('')
+      || '<span class="muted">In none of your categories.</span>'}</div>
+  </section>`;
 }
 
 /* ---------- Discarded: reasons and the text-on-screen check ---------- */
@@ -865,7 +1078,7 @@ function cardHTML(v) {
       ${v.duration_sec ? `<span class="dur">${fmtDur(v.duration_sec)}</span>` : ''}
       ${pfBadge(v.origin)}
     </div>
-    <div class="body"><h3 title="${esc(v.file_name)}" ${v.caption_title && v.title_language ? `lang="${esc(v.title_language)}"` : ''}>${esc(displayTitle(v))}</h3>${cardInfo(v)}</div>
+    <div class="body">${heartHTML(v)}<h3 title="${esc(v.file_name)}" ${v.caption_title && v.title_language ? `lang="${esc(v.title_language)}"` : ''}>${esc(displayTitle(v))}</h3>${cardInfo(v)}${mineLine(v)}</div>
   </article>`;
 }
 
@@ -879,8 +1092,8 @@ function rowHTML(v) {
   return `<div class="row${on ? ' selected' : ''}" tabindex="0" role="button" data-id="${v.id}">
     ${tickHTML(on, `data-check="${v.id}"`, 'Select video')}
     <img loading="lazy" alt="" src="/api/videos/${v.id}/thumb" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'noimg'}))">
-    <div class="t"><b>${esc(displayTitle(v))}</b><small>${v.origin ? `${pfIcon(v.origin.platform, 'ic pf-ic')}${esc([pfName(v.origin.platform), v.origin.username && `@${v.origin.username}`].filter(Boolean).join(' · '))}` : esc(v.file_name)}</small></div>
-    <div>${cat}</div>
+    <div class="t">${heartHTML(v)}<b>${esc(displayTitle(v))}</b><small>${v.origin ? `${pfIcon(v.origin.platform, 'ic pf-ic')}${esc([pfName(v.origin.platform), v.origin.username && `@${v.origin.username}`].filter(Boolean).join(' · '))}` : esc(v.file_name)}</small></div>
+    <div>${cat}${mineLine(v)}</div>
     <div class="tags-line c-tags">${tags}</div>
     <div class="num c-dur">${fmtDur(v.duration_sec)}</div>
     <div class="num">${v.status === 'done' ? esc(words(v.subcategory)) : ''}</div>
@@ -903,7 +1116,13 @@ function renderVideos() {
     renderSelection();
     empty.hidden = false;
     const total = state.summary ? state.summary.counts.total : 0;
-    empty.innerHTML = total
+    const mine = myCategory();
+    empty.innerHTML = state.category === FAVOURITES && !state.q && !state.folder && !state.picking
+      ? `${icon('heart', 'ic big')}<h2>No favourites yet</h2><p>Press the heart on any video you like. In Reel Generator, choose Favourites under Footage to build reels from them.</p>`
+      : mine && !mine.count && !state.q && !state.picking
+      ? `${icon('mark', 'ic big')}<h2>No footage in “${esc(mine.name)}” yet</h2><p>Choose videos from your library to put in it.</p>
+         <button class="btn primary" data-fill-mine>${icon('plus')}Add footage</button>`
+      : total
       ? `${icon('search', 'ic big')}<h2>No videos match</h2><p>Try a different search, category or folder, or clear the filters.</p>
          <button class="btn" data-clear="all">Clear filters</button>`
       : `${icon('film', 'ic big')}<h2>Let's tag your first videos</h2>
@@ -935,7 +1154,7 @@ function renderFolders() {
   const box = $('#videos');
   $('#empty').hidden = true;
   $('#pager').hidden = true;
-  clearSelection();
+  if (state.picking) renderSelection(); else clearSelection();
   $('.seg').hidden = true;
   $('#sort').hidden = true;
   const q = state.q.toLowerCase();
@@ -1045,6 +1264,8 @@ async function loadDownloads() {
 }
 
 function renderDlHeader() {
+  $('#mine-actions').hidden = true;
+  $('#pick-banner').hidden = true;
   const pending = $('#analyze-pending');
   $('#retry-failed').hidden = true;
   $('#export-menu').hidden = true;
@@ -1079,7 +1300,7 @@ function renderDownloads() {
   const box = $('#videos');
   $('#empty').hidden = true;
   $('#pager').hidden = true;
-  clearSelection();
+  if (state.picking) renderSelection(); else clearSelection();
   $('.seg').hidden = true;
   $('#sort').hidden = true;
   box.className = 'dl-page';
@@ -1963,13 +2184,14 @@ function detailHTML(v) {
     <div class="d-head">
       <div class="d-title"><h2 id="d-title">${esc(displayTitle(v))}</h2><p title="${esc(v.file_path)}">${esc(v.file_path)}</p></div>
       <span class="d-pos">${pos}</span>
+      ${heartHTML(v, 'icon-btn')}
       <button class="icon-btn" data-act="prev" aria-label="Previous video" ${idx <= 0 ? 'disabled' : ''}>${icon('left')}</button>
       <button class="icon-btn" data-act="next" aria-label="Next video" ${idx < 0 || idx >= state.videos.length - 1 ? 'disabled' : ''}>${icon('right')}</button>
       <button class="icon-btn" data-act="close" aria-label="Close">${icon('x')}</button>
     </div>
     <div class="d-body">
       <div class="media">${player}<div>${summary}</div></div>
-      ${originHTML(v)}${sections}${frames}${json}
+      ${originHTML(v)}${mineHTML(v)}${sections}${frames}${json}
       <div class="d-actions">
         ${busy ? '' : v.status === 'discarded' && v.discard_reason === 'text'
     ? `<button class="btn primary" data-act="keep" title="It's fine: use it like any other video">${icon('redo')}Move back to library</button>`
@@ -2071,6 +2293,8 @@ async function onDrawerAction(btn, e) {
         loadVideos('refresh');
       } catch (err) { toast(err.message); }
       break;
+    case 'mine-add': openMine('add', { ids: [v.id], has: (v.custom_categories || []).map((x) => x.id) }); break;
+    case 'mine-remove': removeFromMine({ id: Number(btn.dataset.catId) }, [v.id]); break;
     case 'copy-hashtags': copy((a.suggested_tags || []).map((t) => `#${t.replace(/_/g, '')}`).join(' '), 'Hashtags'); break;
     case 'copy-tags': copy((a.suggested_tags || []).map(words).join(', '), 'Tags'); break;
     case 'copy-json': copy(JSON.stringify(a, null, 2), 'JSON'); break;
@@ -2316,7 +2540,7 @@ async function uploadFiles(fileList) {
    ========================================================= */
 function viewScopeText() {
   if (state.folder) return `in “${baseName(state.folder)}”`;
-  if (state.category) return `in ${human(state.category)}`;
+  if (state.category) return `in ${catName(state.category)}`;
   if (state.q) return 'matching your search';
   return 'in the library';
 }
@@ -2416,9 +2640,23 @@ function init() {
     if (s) { setStatus(s.dataset.status); return; }
     if (e.target.closest('[data-page="folders"]')) { showFolders(); return; }
     if (e.target.closest('[data-page="downloads"]')) { showDownloads(); return; }
+    if (e.target.closest('#mine-new')) { openMine('new'); return; }
     const c = e.target.closest('[data-cat]');
     if (c) setCategory(c.dataset.cat);
   });
+
+  // My categories
+  $('#bulk-fav').addEventListener('click', favouriteSelected);
+  $('#mine-form').addEventListener('submit', saveMine);
+  $('#mine-cancel').addEventListener('click', () => $('#mine-dialog').close());
+  $('#mine-dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+  $('#mine-fill').addEventListener('click', () => startPicking(myCategory()));
+  $('#mine-rename').addEventListener('click', () => openMine('rename'));
+  $('#mine-delete').addEventListener('click', deleteMine);
+  $('#pick-cancel').addEventListener('click', () => openMyCategory(state.picking.key));
+  $('#bulk-pick').addEventListener('click', finishPicking);
+  $('#bulk-cat').addEventListener('click', () => openMine('add', { ids: [...state.selected] }));
+  $('#bulk-uncat').addEventListener('click', () => removeFromMine(myCategory(), [...state.selected]));
 
   // Toolbar
   let t;
@@ -2547,6 +2785,7 @@ function init() {
       else if (state.page === 'folders') { renderFolders(); renderHeader(); } else if (state.page === 'downloads') { renderDownloads(); renderHeader(); } else { updateNav(); loadVideos('reset'); }
     }
     if (e.target.closest('[data-open-add]')) openAdd('folder');
+    if (e.target.closest('[data-fill-mine]')) startPicking(myCategory());
     const of = e.target.closest('[data-open-folder]');
     if (of) setFolder(of.dataset.openFolder);
     const af = e.target.closest('[data-analyze-folder]');
@@ -2576,6 +2815,12 @@ function init() {
       toggleSelect(Number(tick.dataset.check), e.shiftKey);
       return;
     }
+    const fav = e.target.closest('[data-fav]');
+    if (fav) {
+      e.stopPropagation();
+      toggleFavourite(fav);
+      return;
+    }
     const del = e.target.closest('[data-del]');
     if (del) {
       e.stopPropagation();
@@ -2586,7 +2831,7 @@ function init() {
     const el = e.target.closest('[data-id]');
     if (!el) return;
     // While some videos are selected, a click (or Cmd/Shift-click) picks videos instead of opening them
-    if (state.selected.size || e.metaKey || e.shiftKey) toggleSelect(Number(el.dataset.id), e.shiftKey);
+    if (state.picking || state.selected.size || e.metaKey || e.shiftKey) toggleSelect(Number(el.dataset.id), e.shiftKey);
     else openDetail(Number(el.dataset.id));
   });
   videos.addEventListener('keydown', (e) => {
@@ -2601,7 +2846,7 @@ function init() {
     const el = e.target.closest('[data-id]');
     if (!el) return;
     e.preventDefault();
-    if (state.selected.size) toggleSelect(Number(el.dataset.id));
+    if (state.picking || state.selected.size) toggleSelect(Number(el.dataset.id));
     else openDetail(Number(el.dataset.id));
   });
 
@@ -2609,6 +2854,7 @@ function init() {
   // Player (Downloads → a list → ▶)
   $('#play-dialog').addEventListener('click', onPlayerClick);
   $('#play-dialog').addEventListener('close', () => { $('#play-body').innerHTML = ''; state.dl.playing = null; });
+  $('#drawer').addEventListener('click', (e) => { const f = e.target.closest('[data-fav]'); if (f) toggleFavourite(f); });
   $('#drawer').addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (b && !b.disabled) onDrawerAction(b, e); });
   $('#drawer').addEventListener('input', (e) => { if (e.target.matches('.seg-text')) autosize(e.target); });
   $('#scrim').addEventListener('click', closeDetail);
@@ -2666,10 +2912,11 @@ function init() {
     if (e.key === 'Escape' && !state.open && state.page === 'downloads' && state.dl.picked.size && !document.querySelector('dialog[open]')) {
       state.dl.picked.clear(); renderDownloads(); return;
     }
-    if (!state.open || $('#add-dialog').open) return;
+    if (!state.open || $('#add-dialog').open || $('#mine-dialog').open) return;
     if (e.key === 'Escape') closeDetail();
     else if (e.key === 'ArrowLeft' && !typing) step(-1);
     else if (e.key === 'ArrowRight' && !typing) step(1);
+    else if (e.key.toLowerCase() === 'f' && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) toggleFavourite($('#drawer [data-fav]'));
   });
 
   pollLoop();

@@ -257,6 +257,98 @@ def list_video_ids(status: str = "all", category: str = "", folder: str = "", q:
     return {"ids": db.list_ids(status=status, category=category, folder=folder, q=q)}
 
 
+# ---------- favourites: the heart on a video ----------
+
+class FavouriteRequest(BaseModel):
+    ids: list[int] = Field(min_length=1)
+    on: bool = True
+
+
+@app.post("/api/videos/favourite")
+def favourite_videos(req: FavouriteRequest):
+    """Mark videos as favourites, or with on=false take the mark off."""
+    return {"changed": db.set_favourite(req.ids, req.on), "on": req.on}
+
+
+# ---------- my categories: made by hand, filled with the videos you select ----------
+
+CATEGORY_NAME_MAX = 40
+
+
+class CategoryName(BaseModel):
+    name: str
+
+
+class NewCategory(CategoryName):
+    ids: list[int] = Field(default_factory=list)  # videos to put in it right away
+
+
+class CategoryVideos(BaseModel):
+    ids: list[int] = Field(min_length=1)
+
+
+def _category_name(raw: str) -> str:
+    name = " ".join(raw.split())
+    if not name:
+        raise HTTPException(400, "Give the category a name.")
+    if len(name) > CATEGORY_NAME_MAX:
+        raise HTTPException(400, f"Keep the name to {CATEGORY_NAME_MAX} characters.")
+    return name
+
+
+def _require_category(category_id: int) -> dict:
+    category = db.custom_category(category_id)
+    if not category:
+        raise HTTPException(404, "That category isn't there any more.")
+    return category
+
+
+@app.get("/api/categories")
+def list_categories():
+    return {"categories": db.custom_categories()}
+
+
+@app.post("/api/categories")
+def create_category(req: NewCategory):
+    name = _category_name(req.name)
+    category_id = db.create_custom_category(name)
+    if category_id is None:
+        raise HTTPException(409, f"You already have a category called “{name}”.")
+    added = db.add_to_custom_category(category_id, req.ids)
+    return {**_require_category(category_id), "added": added}
+
+
+@app.patch("/api/categories/{category_id}")
+def rename_category(category_id: int, req: CategoryName):
+    _require_category(category_id)
+    name = _category_name(req.name)
+    if not db.rename_custom_category(category_id, name):
+        raise HTTPException(409, f"You already have a category called “{name}”.")
+    return _require_category(category_id)
+
+
+@app.delete("/api/categories/{category_id}")
+def delete_category(category_id: int):
+    """Delete a category made by hand. Its videos stay in the library."""
+    _require_category(category_id)
+    db.delete_custom_category(category_id)
+    return {"deleted": category_id}
+
+
+@app.post("/api/categories/{category_id}/videos")
+def add_category_videos(category_id: int, req: CategoryVideos):
+    _require_category(category_id)
+    added = db.add_to_custom_category(category_id, req.ids)
+    return {**_require_category(category_id), "added": added}
+
+
+@app.post("/api/categories/{category_id}/videos/remove")
+def remove_category_videos(category_id: int, req: CategoryVideos):
+    _require_category(category_id)
+    removed = db.remove_from_custom_category(category_id, req.ids)
+    return {**_require_category(category_id), "removed": removed}
+
+
 @app.get("/api/folders")
 def folders():
     """Per-folder progress: how many videos are done, waiting, failed or copies."""

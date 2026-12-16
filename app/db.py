@@ -62,6 +62,22 @@ CREATE TABLE IF NOT EXISTS video_text (
     checked_at  REAL NOT NULL
 );
 
+-- Categories made by hand ("My categories"). They sit next to the AI's category: a video can be in several,
+-- and analyzing it again leaves them alone. Everywhere a category is a filter, one of these is "custom:<id>".
+-- AUTOINCREMENT: ids are never reused, so a reel's footage focus can't end up on another category.
+CREATE TABLE IF NOT EXISTS custom_categories (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    created_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS custom_category_videos (
+    category_id INTEGER NOT NULL REFERENCES custom_categories(id) ON DELETE CASCADE,
+    video_id    INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    added_at    REAL NOT NULL,
+    PRIMARY KEY (category_id, video_id)
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -94,6 +110,8 @@ MIGRATIONS = {
     "discard_reason": "ALTER TABLE videos ADD COLUMN discard_reason TEXT",
     # "Analyze anyway": skip the copy check for this video
     "keep_anyway": "ALTER TABLE videos ADD COLUMN keep_anyway INTEGER NOT NULL DEFAULT 0",
+    # When the user marked it as a favourite (the heart); NULL = not one
+    "favourite_at": "ALTER TABLE videos ADD COLUMN favourite_at REAL",
 }
 
 INDEXES = """
@@ -107,13 +125,15 @@ CREATE INDEX IF NOT EXISTS idx_tags_tag        ON video_tags(tag);
 CREATE INDEX IF NOT EXISTS idx_videos_seo      ON videos(seo_status, seo_queued_at, id);
 CREATE INDEX IF NOT EXISTS idx_videos_discard  ON videos(status, discard_reason);
 CREATE INDEX IF NOT EXISTS idx_text_has        ON video_text(has_text, decision);
+CREATE INDEX IF NOT EXISTS idx_videos_fav      ON videos(favourite_at) WHERE favourite_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_custom_video    ON custom_category_videos(video_id);
 """
 
 LIST_COLUMNS = (
     "id, file_path, file_name, folder, source, size_bytes, duration_sec, width, height, status, stage, "
     "attempts, error, duplicate_of, discard_reason, category, subcategory, scene, model, analysis_ms, "
     "analyzed_at, updated_at, "
-    "seo_status, exported_path, audio_status, audio_lang, audio_job, "
+    "favourite_at IS NOT NULL AS favourite, seo_status, exported_path, audio_status, audio_lang, audio_job, "
     "CASE WHEN seo_status='done' THEN json_extract(seo_json, '$.title') END AS caption_title, "
     "CASE WHEN seo_status='done' THEN json_extract(seo_json, '$.title_language') END AS title_language, "
     "(SELECT t.found FROM video_text t WHERE t.video_id=videos.id AND t.has_text=1) AS screen_text"
@@ -273,6 +293,7 @@ def _attach_tags(c: sqlite3.Connection, rows: list[dict]) -> list[dict]:
         return rows
     ids = [r["id"] for r in rows]
     tags: dict[int, list[str]] = {i: [] for i in ids}
+    mine: dict[int, list[dict]] = {i: [] for i in ids}
     for chunk in range(0, len(ids), 900):  # SQLite caps bound parameters
         part = ids[chunk:chunk + 900]
         marks = ",".join("?" * len(part))
@@ -282,8 +303,16 @@ def _attach_tags(c: sqlite3.Connection, rows: list[dict]) -> list[dict]:
             part,
         ):
             tags[t["video_id"]].append(t["tag"])
+        for m in c.execute(
+            "SELECT m.video_id, g.id, g.name FROM custom_category_videos m "
+            f"JOIN custom_categories g ON g.id = m.category_id WHERE m.video_id IN ({marks}) "
+            "ORDER BY g.name COLLATE NOCASE",
+            part,
+        ):
+            mine[m["video_id"]].append({"id": m["id"], "name": m["name"]})
     for r in rows:
         r["tags"] = tags[r["id"]]
+        r["custom_categories"] = mine[r["id"]]
     return rows
 
 
@@ -297,7 +326,12 @@ def _filters(status: str, category: str, folder: str, q: str) -> tuple[str, list
     elif status and status != "all":
         where.append("status = ?")
         args.append(status)
-    if category:
+    if category == FAVOURITES:
+        where.append("favourite_at IS NOT NULL")
+    elif category.startswith(CUSTOM_PREFIX):
+        where.append("id IN (SELECT video_id FROM custom_category_videos WHERE category_id = ?)")
+        args.append(custom_id(category))
+    elif category:
         where.append("category = ?")
         args.append(category)
     if folder:
@@ -308,9 +342,11 @@ def _filters(status: str, category: str, folder: str, q: str) -> tuple[str, list
         where.append(
             "(lower(file_name) LIKE ? OR lower(folder) LIKE ? OR category LIKE ? OR subcategory LIKE ? "
             "OR scene LIKE ? OR lower(description) LIKE ? OR lower(transcript) LIKE ? "
-            "OR id IN (SELECT video_id FROM video_tags WHERE tag LIKE ?))"
+            "OR id IN (SELECT video_id FROM video_tags WHERE tag LIKE ?) "
+            "OR id IN (SELECT m.video_id FROM custom_category_videos m "
+            "JOIN custom_categories g ON g.id = m.category_id WHERE g.name LIKE ?))"
         )
-        args += [like] * 8
+        args += [like] * 9
     return (" WHERE " + " AND ".join(where)) if where else "", args
 
 
@@ -345,6 +381,7 @@ def get_video(video_id: int) -> dict | None:
         if not row:
             return None
         video = dict(row)
+        video["favourite"] = int(video["favourite_at"] is not None)
         video["analysis"] = json.loads(video.pop("analysis_json") or "null")
         video["captions"] = json.loads(video.pop("seo_json") or "null")
         video["speech"] = json.loads(video.pop("transcript_json") or "null")
@@ -473,9 +510,99 @@ def summary() -> dict:
             "transcriptions": transcriptions,
             "counts": counts,
             "categories": categories,
+            "custom_categories": _custom_categories(c),
+            "favourites": c.execute("SELECT COUNT(*) FROM videos WHERE favourite_at IS NOT NULL").fetchone()[0],
             "avg_ms": round(avg) if avg else None,
             "last_change": last_change,
         }
+
+
+# ---------- favourites and categories made by hand ----------
+
+FAVOURITES = "favourites"  # the favourites, wherever a category is a filter
+CUSTOM_PREFIX = "custom:"
+
+
+def set_favourite(ids: list[int], on: bool) -> int:
+    """Mark or unmark favourites. Returns how many changed."""
+    now = time.time()
+    with connect() as c:
+        before = c.total_changes
+        if on:
+            c.executemany("UPDATE videos SET favourite_at=? WHERE id=? AND favourite_at IS NULL", [(now, i) for i in ids])
+        else:
+            c.executemany("UPDATE videos SET favourite_at=NULL WHERE id=? AND favourite_at IS NOT NULL", [(i,) for i in ids])
+        return c.total_changes - before
+
+
+def custom_id(category: str) -> int:
+    """The id in "custom:<id>"; 0 (no such category, so no videos) when it isn't a number."""
+    digits = category[len(CUSTOM_PREFIX):]
+    return int(digits) if digits.isascii() and digits.isdigit() and len(digits) < 16 else 0
+
+
+def _custom_categories(c: sqlite3.Connection) -> list[dict]:
+    return [
+        {"id": r["id"], "key": f"{CUSTOM_PREFIX}{r['id']}", "name": r["name"], "count": r["n"]}
+        for r in c.execute(
+            """SELECT g.id, g.name, COUNT(m.video_id) AS n FROM custom_categories g
+               LEFT JOIN custom_category_videos m ON m.category_id = g.id
+               GROUP BY g.id ORDER BY g.name COLLATE NOCASE"""
+        )
+    ]
+
+
+def custom_categories() -> list[dict]:
+    with connect() as c:
+        return _custom_categories(c)
+
+
+def custom_category(category_id: int) -> dict | None:
+    return next((g for g in custom_categories() if g["id"] == category_id), None)
+
+
+def create_custom_category(name: str) -> int | None:
+    """The new category's id, or None if there is already one with that name."""
+    with connect() as c:
+        cur = c.execute("INSERT OR IGNORE INTO custom_categories (name, created_at) VALUES (?, ?)", (name, time.time()))
+        return cur.lastrowid if cur.rowcount else None
+
+
+def rename_custom_category(category_id: int, name: str) -> bool:
+    """False if another category already has that name."""
+    try:
+        with connect() as c:
+            c.execute("UPDATE custom_categories SET name=? WHERE id=?", (name, category_id))
+        return True
+    except sqlite3.IntegrityError:
+        return False
+
+
+def delete_custom_category(category_id: int) -> None:
+    """Delete the category only: its videos stay in the library."""
+    with connect() as c:
+        c.execute("DELETE FROM custom_categories WHERE id=?", (category_id,))
+
+
+def add_to_custom_category(category_id: int, ids: list[int]) -> int:
+    """Put videos in a category. Returns how many weren't in it yet."""
+    now = time.time()
+    with connect() as c:
+        before = c.total_changes
+        c.executemany(
+            "INSERT OR IGNORE INTO custom_category_videos (category_id, video_id, added_at) "
+            "SELECT ?, id, ? FROM videos WHERE id=?",
+            [(category_id, now, i) for i in ids],
+        )
+        return c.total_changes - before
+
+
+def remove_from_custom_category(category_id: int, ids: list[int]) -> int:
+    with connect() as c:
+        before = c.total_changes
+        c.executemany("DELETE FROM custom_category_videos WHERE category_id=? AND video_id=?",
+                      [(category_id, i) for i in ids])
+        return c.total_changes - before
 
 
 # ---------- queue ----------

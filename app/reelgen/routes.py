@@ -126,7 +126,8 @@ def status():
 
 @router.get("/catalog")
 def catalog():
-    return {**effects.catalog(), "categories": analyzer.CATEGORIES, "default_settings": default_settings()}
+    return {**effects.catalog(), "categories": analyzer.CATEGORIES, "custom_categories": db.custom_categories(),
+            "default_settings": default_settings()}
 
 
 class SettingsBody(BaseModel):

@@ -60,6 +60,8 @@
     <symbol id="i-share" viewBox="0 0 24 24"><path d="M14 5l6 6-6 6M20 11H10a6 6 0 00-6 6v1"/></symbol>
     <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V6l11-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></symbol>
     <symbol id="i-verified" viewBox="0 0 24 24"><path d="M12 3l2.2 1.6 2.7-.1.8 2.6 2.2 1.6-.9 2.6.9 2.6-2.2 1.6-.8 2.6-2.7-.1L12 21l-2.2-1.6-2.7.1-.8-2.6-2.2-1.6.9-2.6-.9-2.6 2.2-1.6.8-2.6 2.7.1z"/><path d="M8.8 12.2l2.2 2.2 4.2-4.4"/></symbol>
+    <symbol id="i-mark" viewBox="0 0 24 24"><path d="M7 4h10a1 1 0 011 1v15l-6-4-6 4V5a1 1 0 011-1z"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M5 19l1-4L16 5l3 3L9 18z"/><path d="M14 7l3 3"/></symbol>
   </svg>
 
   <div class="app">
@@ -75,6 +77,7 @@
       <nav class="nav" aria-label="Library">
         <p class="nav-label">Library</p>
         <button class="nav-item on" data-status="all"><svg class="ic"><use href="#i-film"/></svg><span>All videos</span><em data-count="total">0</em></button>
+        <button class="nav-item" id="fav-nav" data-cat="favourites" title="Videos you marked with the heart"><svg class="ic"><use href="#i-heart"/></svg><span>Favourites</span><em data-count="favourites">0</em></button>
         <button class="nav-item" data-status="pending"><svg class="ic"><use href="#i-clock"/></svg><span>Not analyzed</span><em data-count="pending">0</em></button>
         <button class="nav-item" data-status="active"><svg class="ic"><use href="#i-spark"/></svg><span>In progress</span><em data-count="active">0</em></button>
         <button class="nav-item" data-status="done"><svg class="ic"><use href="#i-check"/></svg><span>Analyzed</span><em data-count="done">0</em></button>
@@ -82,6 +85,10 @@
         <button class="nav-item" data-status="discarded" title="Copies of another video, and footage with text on screen"><svg class="ic"><use href="#i-ban"/></svg><span>Discarded</span><em data-count="discarded">0</em></button>
         <button class="nav-item" data-page="folders"><svg class="ic"><use href="#i-folder"/></svg><span>Folders</span><em data-count="folders">0</em></button>
         <button class="nav-item" data-page="downloads" title="Videos saved with Download Any Content"><svg class="ic"><use href="#i-download"/></svg><span>Downloads</span><em id="dl-count" hidden></em></button>
+
+        <p class="nav-label mine-label">My categories
+          <button id="mine-new" class="nav-add" title="New category" aria-label="New category"><svg class="ic"><use href="#i-plus"/></svg></button></p>
+        <div id="mine-nav"></div>
 
         <p class="nav-label" id="cat-label" hidden>Categories</p>
         <div id="cat-nav"></div>
@@ -167,6 +174,11 @@
           <p id="view-sub" class="muted"></p>
         </div>
         <div class="view-actions">
+          <span id="mine-actions" class="mine-actions" hidden>
+            <button id="mine-fill" class="btn"><svg class="ic"><use href="#i-plus"/></svg>Add footage</button>
+            <button id="mine-rename" class="btn" title="Rename this category"><svg class="ic"><use href="#i-edit"/></svg>Rename</button>
+            <button id="mine-delete" class="btn" title="Delete this category (its videos stay)"><svg class="ic"><use href="#i-trash"/></svg>Delete category</button>
+          </span>
           <details id="export-menu" class="menu">
             <summary class="btn"><svg class="ic"><use href="#i-download"/></svg>Captions &amp; export</summary>
             <div class="menu-pop">
@@ -184,6 +196,11 @@
           <button id="analyze-pending" class="btn primary" hidden><svg class="ic"><use href="#i-spark"/></svg><span>Analyze</span></button>
         </div>
       </div>
+      <section id="pick-banner" class="pick-banner" hidden aria-live="polite">
+        <svg class="ic"><use href="#i-mark"/></svg>
+        <p><b id="pick-title"></b><span>Click videos to select them. You can search and switch category or folder: your selection stays.</span></p>
+        <button id="pick-cancel" class="btn small">Cancel</button>
+      </section>
       <section id="discard-panel" class="discard-panel" hidden aria-label="Discarded videos"></section>
       <div id="filters" class="filters"></div>
 
@@ -209,6 +226,10 @@
         <b id="bulk-count" aria-live="polite"></b>
         <button id="bulk-page" class="btn small">Select this page</button>
         <button id="bulk-all" class="btn small"></button>
+        <button id="bulk-pick" class="btn small primary" hidden><svg class="ic"><use href="#i-mark"/></svg><span></span></button>
+        <button id="bulk-fav" class="btn small"><svg class="ic"><use href="#i-heart"/></svg><span></span></button>
+        <button id="bulk-cat" class="btn small"><svg class="ic"><use href="#i-mark"/></svg>Add to category…</button>
+        <button id="bulk-uncat" class="btn small" hidden><svg class="ic"><use href="#i-x"/></svg>Remove from category</button>
         <button id="bulk-keep" class="btn small" hidden><svg class="ic"><use href="#i-redo"/></svg>Move back to library</button>
         <button id="bulk-delete" class="btn small danger-solid"><svg class="ic"><use href="#i-trash"/></svg>Delete…</button>
       </div>
@@ -348,6 +369,23 @@
       <div id="ask-text" class="hint"></div>
     </div>
     <div class="dlg-foot" id="ask-buttons"></div>
+  </dialog>
+
+  <!-- ===== My categories: new, rename, add videos to ===== -->
+  <dialog id="mine-dialog" class="dialog ask" aria-labelledby="mine-title">
+    <form id="mine-form">
+      <div class="ask-body">
+        <h2 id="mine-title"></h2>
+        <div id="mine-list" class="mine-list" role="group" aria-label="My categories"></div>
+        <label class="field wide"><span id="mine-name-label">Name</span>
+          <input id="mine-name" type="text" maxlength="40" autocomplete="off" placeholder="For example: Kaaba at night"></label>
+        <p id="mine-msg" class="msg err" aria-live="polite"></p>
+      </div>
+      <div class="dlg-foot">
+        <button id="mine-cancel" type="button" class="btn">Cancel</button>
+        <button id="mine-save" class="btn primary"></button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Whole-window drop target -->

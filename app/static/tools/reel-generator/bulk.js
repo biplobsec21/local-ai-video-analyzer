@@ -378,7 +378,7 @@ function renderTray() {
     ${lookHtml(items)}
     <div class="bk-look bk-focus ${st.original ? 'off' : ''}">
       <div class="bk-look-head"><h4>Footage</h4><small class="muted">${st.original ? 'Not used: each reel keeps its own video' : esc(summary(st.footage))}</small></div>
-      <p class="muted small bk-focus-intro">Footage is matched to what is said. Choose categories or topics to favour them.</p>
+      <p class="muted small bk-focus-intro">Footage is matched to what is said. Choose your favourites, categories or topics to favour them.</p>
       <div id="bk-focus">${focusHtml(st.footage, st.focusCount)}</div>
     </div>
     <div class="bk-opts">

@@ -256,7 +256,7 @@ select {
 .view-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin: 6px 0 12px; }
 .view-head h1 { font-size: 22px; letter-spacing: -.015em; }
 .view-head p { font-size: 13px; margin-top: 2px; }
-.view-actions { display: flex; gap: 8px; }
+.view-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
 .filters:empty { display: none; }
 .filter-chip {
@@ -535,7 +535,7 @@ body.has-bulk .toast { bottom: 88px; }
 /* the bar at the bottom while videos are selected */
 .bulkbar {
   position: fixed; left: calc(50% + (var(--rail-w, 0px) + var(--side-w)) / 2); bottom: 22px; transform: translateX(-50%); z-index: 40;
-  display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 8px; border-radius: 14px;
+  display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; padding: 8px 10px 8px 8px; border-radius: 14px;
   background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow-lg); max-width: calc(100vw - var(--rail-w, 0px) - var(--side-w) - 32px);
 }
 .bulkbar[hidden] { display: none; }
@@ -827,3 +827,48 @@ body.has-bulk .toast { bottom: 88px; }
   .play-body { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
   .play-video video { height: auto; max-height: 50dvh; }
 }
+
+/* ---------- my categories (made by hand) ---------- */
+.mine-label { display: flex; align-items: center; justify-content: space-between; padding-right: 6px; }
+.nav-add { width: 24px; height: 24px; border: 0; border-radius: 7px; background: none; color: var(--muted); display: grid; place-items: center; padding: 0; cursor: pointer; }
+.nav-add:hover { background: var(--hover); color: var(--accent); }
+.nav-add .ic { width: 15px; height: 15px; }
+.mine-none { margin: 0; padding: 0 10px 4px; font-size: 12px; line-height: 1.4; color: var(--muted); }
+.mine-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.mine-actions[hidden] { display: none; }
+.mine-line { display: flex; align-items: center; gap: 4px; min-width: 0; margin-top: 3px; font-size: 12px; color: var(--accent); }
+.mine-line .ic { width: 12px; height: 12px; flex: none; }
+.mine-line span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pick-banner { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); color: var(--ink); }
+.pick-banner[hidden] { display: none; }
+.pick-banner > .ic { color: var(--accent); flex: none; }
+.pick-banner p { flex: 1; min-width: 0; margin: 0; display: grid; gap: 2px; font-size: 13px; }
+.pick-banner p span { color: var(--ink-2); }
+.mine-list { display: grid; gap: 2px; max-height: 260px; overflow-y: auto; margin: 0 0 14px; }
+.mine-list[hidden] { display: none; }
+.mine-list .check { display: flex; padding: 6px 4px; border-radius: 8px; }
+.mine-list .check:hover { background: var(--hover); }
+.mine-list .check span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#mine-dialog .msg { margin: 0 0 8px; min-height: 18px; }
+#mine-dialog .dlg-foot { justify-content: flex-end; }
+#mine-dialog .dlg-foot .btn { margin-left: 0; }
+#mine-dialog .field.wide input { font-family: inherit; font-size: 14px; }
+.chip.mine { display: inline-flex; align-items: center; gap: 4px; background: var(--accent-soft); border-color: transparent; color: var(--accent); }
+.chip.mine button { display: grid; place-items: center; width: 18px; height: 18px; border: 0; border-radius: 50%; background: none; color: inherit; padding: 0; cursor: pointer; }
+.chip.mine button:hover { background: var(--hover); }
+.chip.mine .ic { width: 12px; height: 12px; }
+@media (max-width: 760px) { .mine-label, .mine-none { display: none; } #mine-nav { display: contents; } }
+
+/* ---------- favourites (the heart) ---------- */
+.heart { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--muted); cursor: pointer; }
+.heart .ic { width: 17px; height: 17px; transition: transform .12s; }
+.heart:hover { background: var(--hover); color: var(--love); }
+.heart:active .ic { transform: scale(.85); }
+.heart[aria-pressed="true"] { color: var(--love); }
+.heart[aria-pressed="true"] .ic, #fav-nav.on .ic { fill: currentColor; }
+.heart { --love: #e0245e; }
+.card .body, .row .t { position: relative; }
+.card .body > .heart { position: absolute; right: 6px; top: 5px; }
+.card .body > h3 { padding-right: 26px; }
+.row .t { padding-right: 36px; }
+.row .t > .heart { position: absolute; right: 0; top: 50%; transform: translateY(-50%); }

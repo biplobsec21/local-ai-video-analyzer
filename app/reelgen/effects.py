@@ -194,7 +194,8 @@ DEFAULT_SETTINGS = {
         "box_opacity": 0,
     },
     "overlays": [],
-    # Footage focus: suggestions favour these library categories and topic words ("flower", "mosque"), or with
+    # Footage focus: suggestions favour these library categories ("favourites" and "custom:<id>" too) and topic
+    # words ("flower", "mosque"), or with
     # "only" use nothing else. Like overlays it belongs to one reel (set in the bulk panel or the editor).
     "footage": {"categories": [], "topics": [], "only": False, "original": False},
     # The channel name (or any short text) as a faint watermark at the right middle of every frame. Like the
@@ -203,11 +204,14 @@ DEFAULT_SETTINGS = {
 }
 WATERMARK_MAX = 40  # characters
 TOPICS_MAX = 12
+# The favourites, or a category made by hand in Footage Analyzer (db.FAVOURITES, db.CUSTOM_PREFIX)
+CUSTOM_CATEGORY = re.compile(r"favourites|custom:[0-9]{1,15}")
 
 
 def clean_footage(raw) -> dict:
     raw = raw if isinstance(raw, dict) else {}
-    cats = [c for c in dict.fromkeys(raw.get("categories") or []) if c in analyzer.CATEGORY_GUIDE]
+    cats = [c for c in dict.fromkeys(raw.get("categories") or [])
+            if c in analyzer.CATEGORY_GUIDE or CUSTOM_CATEGORY.fullmatch(str(c))]
     topics = []
     for t in raw.get("topics") or []:
         t = " ".join(str(t).lower().replace("_", " ").split())[:30]

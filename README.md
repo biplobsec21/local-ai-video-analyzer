@@ -143,6 +143,10 @@ brew services start ollama
 # 2. Vision model (3.3 GB)
 ollama pull qwen3-vl:4b-instruct
 
+# Optional: search by meaning in Topic Search (622 MB). The second line is needed with the Homebrew Ollama above
+ollama pull embeddinggemma
+python3 scripts/fix_embeddinggemma.py
+
 # 3. Speech models
 mkdir -p data/models
 curl -L -o data/models/ggml-large-v3-turbo.bin  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin   # 1.6 GB
@@ -204,6 +208,7 @@ notarized: the first time, right-click the app → **Open**. Details: [desktop/R
 |---|---|---|---|
 | **Qwen3-VL 4B Instruct** (`qwen3-vl:4b-instruct`) | 3.3 GB | Understanding the video frames, writing descriptions, tags and captions | `ollama pull` |
 | Qwen3-VL 2B Instruct (optional) | 1.9 GB | Faster, lighter alternative | `ollama pull qwen3-vl:2b-instruct` |
+| EmbeddingGemma (optional) | 622 MB | Search by meaning in Topic Search | `ollama pull embeddinggemma`, then `python3 scripts/fix_embeddinggemma.py` with a Homebrew Ollama |
 | **Whisper large-v3-turbo** | 1.6 GB | Speech-to-text for most languages (fast) | [whisper.cpp models](https://huggingface.co/ggerganov/whisper.cpp) |
 | Whisper large-v3 (optional) | 3.1 GB | Bangla speech + reliable language detection | [whisper.cpp models](https://huggingface.co/ggerganov/whisper.cpp) |
 | **Silero VAD** | 0.9 MB | Detects voice, so music and silence don't become made-up text | [ggml-org/whisper-vad](https://huggingface.co/ggml-org/whisper-vad) |
@@ -287,6 +292,7 @@ Copy [`.env.example`](.env.example) to `.env` and change what you need. The most
 | Setting | Default | What it does |
 |---|---|---|
 | `VISION_MODEL` | `qwen3-vl:4b-instruct` | Ollama vision model |
+| `EMBED_MODEL` | `embeddinggemma` | Ollama model for search by meaning |
 | `FRAME_COUNT` / `FRAME_LAYOUT` | `6` / `sheet` | Frames per video; `sheet` tiles them into one image (3× faster) |
 | `TRANSCRIBE` | `1` | Listen for speech (`0` = off) |
 | `WHISPER_MODEL_DIR` | `data/models` | Where the Whisper models are |
@@ -411,19 +417,33 @@ videos, and the reels and channel videos made already.
 - **Sentences.** When the words say too little (*feeling far from God*), the local AI picks the closest topics from the same
   list. Those are dashed, count as a good match at best, and arrive a few seconds after the first results (later when the AI is
   busy with a talk).
+- **By meaning.** A sentence also finds what says the same in other words or another language: *i keep doing the same sin*
+  finds the quote *I keep falling in the same sin*, and a Bangla sentence finds English talks. It needs the small
+  EmbeddingGemma model; without it, searching by words works as before.
 - **Best match** comes first, with the reason (in the title, said 8 times…) and the sentence where it is said. Click that
   sentence to play the video from there.
 - **By scholar:** choose one next to the search box, or write the name (*dajjal by zakir naik*). Only talks, quotes and hooks
   have a scholar.
 - **Browse** topics by group, with how many talks have each one in the title, summary or key points. **Coming up** shows the
   next Friday and Islamic dates, worked out with the Umm al-Qura calendar; the moon can move them by a day.
+- **Coming up** also shows how ready each date is: 8 good videos that weren't used yet is *Ready*. **Plan the whole year**
+  shows every date.
+- **Make reel** opens a talk, quote or download in the reel maker. **Used** marks what was made into a reel or uploaded
+  already; mark something yourself in its window when the app can't know. **Not used yet** hides all of those.
+- **Filters:** hooks only, length, language; newest or most viewed first.
+- **Collections:** **Save** puts a result in a list, such as *Ramadan 2027*. From there, all its videos can go to the Reel
+  Generator's bucket at once. Deleting a collection never deletes videos.
+- **Listen to the downloads:** downloads are found by their title and description only, until **Start listening** lets this
+  Mac transcribe them. It does 15-second to 3-minute videos first, takes turns with the other AI jobs, pauses when the drive
+  is gone, and then also takes new downloads until you pause it.
 - **File numbers** work too. Names and numbers that aren't a topic are searched as words.
 
-It only reads the other tools' databases, keeps them in memory, and reads one again when it has changed, so new talks and
+The other tools' databases are only read. Marks, collections, what is heard in the downloads, and the numbers for search by
+meaning are in its own `data/topics.db`. It keeps everything in memory, and reads a database again when it has changed, so new talks and
 downloads are found at once. A talk that isn't analyzed yet is found by its title only.
 
 To add a topic or another spelling, add it to a line in `app/topics/dictionary.py`. The rest is in `understand` (words to
-topics), `think` (the AI), `index`, `search` (ranking) and `app/static/tools/topics/`.
+topics), `think` (the AI), `meaning`, `index`, `search` (ranking), `used`, `listen`, `store` and `app/static/tools/topics/`.
 
 ### Scholars
 

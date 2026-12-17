@@ -6,7 +6,7 @@ naming it add a little. With two topics, what is about both comes before what is
 
 import json
 import math
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import closing
 from dataclasses import dataclass
 from functools import lru_cache
@@ -106,7 +106,10 @@ def _score(d: Doc, w: Want) -> tuple[float, dict]:
     return _sure(parts), why
 
 
-def rank(looked: list[Want], kind: str, scholar: int | None = None) -> list[tuple[float, Doc, dict]]:
+def rank(looked: list[Want], kind: str, scholar: int | None = None, keep: Callable[[Doc], bool] | None = None,
+         near: dict | None = None) -> list[tuple[float, Doc, dict]]:
+    """The best first. near: {id: match} of what means about the same (meaning.py); it raises what the words found, and
+    adds what they didn't."""
     sure = [w for w in looked if not w.guess]
     guesses = [w for w in looked if w.guess]
     total = sum(w.weight for w in sure if not w.extra)
@@ -119,7 +122,7 @@ def rank(looked: list[Want], kind: str, scholar: int | None = None) -> list[tupl
         least = 0.3  # one small thing in the picture is not a match
     found, seen = [], set()
     for d in list(index.docs[kind].values()):
-        if scholar and d.extra.get("scholar_id") != scholar:
+        if scholar and d.extra.get("scholar_id") != scholar or keep and not keep(d):
             continue
         score, hit, why = 0.0, 0.0, {}
         for w in sure:
@@ -136,9 +139,14 @@ def rank(looked: list[Want], kind: str, scholar: int | None = None) -> list[tupl
             hit += part
             if not why or part == 1.0:
                 why = {**y, "about": w.label}
-        if not hit:
+        alike = near.get(d.id) if near else None
+        if not hit and not alike:
             continue
         score = min(1.0, score / total * (0.55 + 0.45 * hit / total))
+        if alike and score < alike:
+            why = {**why, "meaning": True}
+        if alike:
+            score = _sure((max(score, alike), 0.4 * min(score, alike)))
         if score >= least:
             found.append((score, d, why))
     found.sort(key=lambda x: (-x[0], -(x[1].extra.get("views") or 0), str(x[1].id)))
@@ -184,28 +192,38 @@ def level(score: float) -> str:
     return "strong" if score >= STRONG else "good" if score >= GOOD else "some"
 
 
-def moments_in(talk_ids: list[int], looked: list[Want]) -> dict[int, dict]:
-    """Where in each talk it is said: the sentence with the most of it, and its time."""
-    c = _open("scholars.db")
-    if not c or not talk_ids:
+def moments_in(kind: str, docs: list[Doc], looked: list[Want]) -> dict:
+    """Where in each talk or download it is said: the sentence with the most of it, and its time."""
+    c = _open({"talks": "scholars.db", "posts": "topics.db"}[kind])
+    if not c or not docs:
         return {}
-    out = {}
+    marks, out = ",".join("?" * len(docs)), {}
     with closing(c):
-        for tid, text in c.execute(f"SELECT id, segments_json FROM talks WHERE id IN ({','.join('?' * len(talk_ids))})", talk_ids):
-            best = None
-            segs = json.loads(text or "[]")
-            plain = [flat(s.get("text")) for s in segs]
-            for i, s in enumerate(segs):
-                both = plain[i] + (plain[i + 1][1:] if i + 1 < len(segs) else " ")
-                points = sum((1 + 0.5 * (n in plain[i])) * w.weight for w in looked for n in w.names if n in both)
-                points += sum(0.4 * w.weight for w in looked for n in w.said if n in both)
-                if points and (not best or points > best[0]):
-                    best = (points, i)
-            if best:
-                i = best[1]
-                said = segs[i]["text"] if len(segs[i]["text"].split()) > 6 or i + 1 >= len(segs) else f"{segs[i]['text']} {segs[i + 1]['text']}"
-                out[tid] = {"start": segs[i]["start"], "text": said}
+        if kind == "talks":
+            rows = c.execute(f"SELECT id, segments_json FROM talks WHERE id IN ({marks})", [d.id for d in docs]).fetchall()
+        else:
+            by = {d.extra["path"]: d.id for d in docs}
+            rows = [(by[p], text) for p, text in c.execute(f"SELECT path, segments_json FROM heard WHERE path IN ({marks})", list(by))]
+    for key, text in rows:
+        if best := _sentence(json.loads(text or "[]"), looked):
+            out[key] = best
     return out
+
+
+def _sentence(segs: list[dict], looked: list[Want]) -> dict | None:
+    best = None
+    plain = [flat(s.get("text")) for s in segs]
+    for i, s in enumerate(segs):
+        both = plain[i] + (plain[i + 1][1:] if i + 1 < len(segs) else " ")
+        points = sum((1 + 0.5 * (n in plain[i])) * w.weight for w in looked for n in w.names if n in both)
+        points += sum(0.4 * w.weight for w in looked for n in w.said if n in both)
+        if points and (not best or points > best[0]):
+            best = (points, i)
+    if not best:
+        return None
+    i = best[1]
+    long = len(segs[i]["text"].split()) > 6 or i + 1 >= len(segs)
+    return {"start": segs[i]["start"], "text": segs[i]["text"] if long else f"{segs[i]['text']} {segs[i + 1]['text']}"}
 
 
 def counts(scholar: int | None = None) -> dict[str, int]:

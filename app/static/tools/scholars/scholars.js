@@ -929,7 +929,13 @@ document.addEventListener('keydown', (e) => {
   if (ask.has('add')) { history.replaceState(null, '', location.pathname); openAdd(); }
   if (Number(ask.get('talk'))) { // a link from Topic Search
     history.replaceState(null, '', location.pathname);
-    openTalk(Number(ask.get('talk')), ask.has('at') ? Number(ask.get('at')) : undefined);
+    const make = ask.get('make'); // a quote's number, or "best": the talk's first hook
+    if (make) {
+      await openTalk(Number(ask.get('talk')));
+      const q = passages().find((x) => x.id === Number(make)) || passages()[0];
+      if (q) makeFrom(q.id, state.open.id);
+      else if (state.open) toast('No hook or quote was found in this talk, so there is nothing to open a reel with.', true);
+    } else openTalk(Number(ask.get('talk')), ask.has('at') ? Number(ask.get('at')) : undefined);
   }
   (function tick() {
     const busy = state.sum && !state.sum.paused && state.sum.counts.queued + state.sum.counts.analyzing + (state.sum.without_hooks || 0);

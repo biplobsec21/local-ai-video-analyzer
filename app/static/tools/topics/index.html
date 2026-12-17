@@ -44,7 +44,17 @@
       <h2 id="w-title"></h2>
       <div id="w-info"></div>
       <div id="w-acts" class="w-acts"></div>
+      <div id="w-make" class="w-make" aria-live="polite"></div>
     </div>
+  </dialog>
+
+  <!-- Keep it in a collection -->
+  <dialog id="keep" class="keep" aria-labelledby="k-head">
+    <div class="w-top"><h2 id="k-head">Save to a collection</h2>
+      <button class="icon-btn" type="button" data-close title="Close (Esc)" aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <p id="k-title" class="muted"></p>
+    <div id="k-list" class="k-list"></div>
+    <form id="k-form" class="k-form"><input id="k-new" type="text" maxlength="80" placeholder="New collection" aria-label="Name of a new collection" autocomplete="off"><button class="btn primary" type="submit">Add</button></form>
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

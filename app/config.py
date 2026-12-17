@@ -32,6 +32,8 @@ OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 VISION_MODEL = os.environ.get("VISION_MODEL", "qwen3-vl:4b-instruct")
 # Model for writing captions from the analysis (text only). The vision model works fine for this.
 TEXT_MODEL = os.environ.get("TEXT_MODEL", VISION_MODEL)
+# Search by meaning in Topic Search. It works without it, by words.
+EMBED_MODEL = os.environ.get("EMBED_MODEL", "embeddinggemma")
 # Where "Export videos" puts the renamed copies with metadata.
 EXPORT_DIR = Path(os.environ.get("EXPORT_DIR", Path.home() / "Movies" / "Footage Analyzer Export")).expanduser()
 OLLAMA_TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT", "300"))

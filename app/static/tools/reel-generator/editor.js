@@ -1235,7 +1235,9 @@ function renderResults() {
   const box = $('#lib-results');
   if (!box) return;
   const items = ed.search.items;
-  box.innerHTML = items.length ? items.map((v) => videoCard(v, cardActions(v.id),
+  const first = items.findIndex((v) => v.similar); // after the exact matches: the same meaning in other words
+  const heading = `<p class="lib-similar muted small">${first ? 'Similar meaning, in other words' : 'No exact match. These mean about the same'}</p>`;
+  box.innerHTML = items.length ? items.map((v, i) => (i === first ? heading : '') + videoCard(v, cardActions(v.id),
     v.tags?.length ? `<span class="matched small">${v.tags.slice(0, 4).map(esc).join(', ')}</span>` : '')).join('')
     : `<p class="muted small">${ed.search.loading ? 'Searching…' : 'No analyzed videos match.'}</p>`;
   $('#lib-more').hidden = ed.search.items.length >= ed.search.total || !items.length;

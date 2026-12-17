@@ -68,7 +68,7 @@ class Meaning:
         self.vectors: dict[str, array] = {}
         self.error: str | None = None
         self._of: dict[tuple, tuple] = {}  # (kind, id) -> (version, name of its vector)
-        self._loaded = False
+        self._loaded, self._loading = False, threading.Lock()
         self._stop, self._wake = threading.Event(), threading.Event()
 
     def start(self) -> None:
@@ -89,10 +89,14 @@ class Meaning:
             self._of[(d.kind, d.id)] = known
         return known[1]
 
+    def _load(self) -> None:
+        with self._loading:
+            if not self._loaded:
+                self.vectors = {k: array("f", v) for k, v in store.vectors().items()}
+                self._loaded = True
+
     def missing(self) -> dict[str, Doc]:
-        if not self._loaded:
-            self.vectors = {k: array("f", v) for k, v in store.vectors().items()}
-            self._loaded = True
+        self._load()
         return {n: d for k in KINDS for d in list(index.docs[k].values()) if (n := self._name(d)) not in self.vectors}
 
     def make(self) -> bool:
@@ -134,24 +138,31 @@ class Meaning:
 
     def near(self, q: str) -> dict[str, dict]:
         """{kind: {id: match from 0 to 1}} of what means about the same. Empty when the model can't be used."""
+        out = {}
+        for kind in KINDS:
+            low, high = ALIKE[kind]
+            found = self.alike(q, kind)
+            if found is None:
+                return {}
+            out[kind] = {i: LEAST + (MOST - LEAST) * min(1.0, (a - low) / (high - low)) for a, i in found[:MANY]}
+        return out
+
+    def alike(self, q: str, kind: str) -> list[tuple[float, int | str]] | None:
+        """(how alike, id) of one kind, the closest first. None when the model can't be used."""
+        self._load()
         if not self.vectors:
-            return {}
+            return None
         try:
             asked = _asked(" ".join(q.split()))
         except AnalysisError as e:
             self.error = str(e)
-            return {}
-        out = {}
-        for kind in KINDS:
-            low, high = ALIKE[kind]
-            found = []
-            for d in list(index.docs[kind].values()):
-                v = self.vectors.get(self._name(d))
-                if v and (alike := math.sumprod(asked, v)) >= low:
-                    found.append((alike, d.id))
-            found.sort(key=lambda x: -x[0])
-            out[kind] = {i: LEAST + (MOST - LEAST) * min(1.0, (a - low) / (high - low)) for a, i in found[:MANY]}
-        return out
+            return None
+        found = []
+        for d in list(index.docs[kind].values()):
+            v = self.vectors.get(self._name(d))
+            if v and (alike := math.sumprod(asked, v)) >= ALIKE[kind][0]:
+                found.append((alike, d.id))
+        return sorted(found, key=lambda x: -x[0])
 
     def status(self) -> dict:
         have = sum(len(index.docs[k]) for k in KINDS)

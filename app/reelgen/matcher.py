@@ -531,10 +531,18 @@ def focus_count(footage: dict) -> int:
 # ---------- manual search ----------
 
 def search(q: str = "", category: str = "", limit: int = 40, offset: int = 0) -> dict:
-    """Analyzed library videos matching free text and/or a category (Footage Analyzer's search)."""
+    """Analyzed library videos matching free text and/or a category (Footage Analyzer's search), and after them those
+    that mean about the same in other words (similar: true)."""
+    from .. import similar  # it reads Topic Search's index, which needs this package first
+
     INDEX.refresh()
     rows, total = db.list_videos(status="done", category=category, q=q, sort="newest", limit=limit, offset=offset)
-    items = [video_card(r) for r in rows if os.path.exists(r["file_path"])]
+    more = similar.find(q, "done", category) if q else []
+    if more and len(rows) < limit:
+        start = max(0, offset - total)
+        rows += [{**r, "similar": True} for r in db.videos_by_id(more[start:start + limit - len(rows)])]
+    total += len(more)
+    items = [{**video_card(r), "similar": bool(r.get("similar"))} for r in rows if os.path.exists(r["file_path"])]
     return {"items": items, "total": total, "offset": offset, "missing": len(rows) - len(items)}
 
 

@@ -33,6 +33,7 @@ from . import (
     reelgen,
     scholars,
     screentext,
+    similar,
     textcheck,
     topics,
     transcribe,
@@ -267,6 +268,15 @@ def _attach_origins(videos: list[dict]) -> None:
 def list_video_ids(status: str = "all", category: str = "", folder: str = "", q: str = ""):
     """Every id that matches the filters, for "Select all"."""
     return {"ids": db.list_ids(status=status, category=category, folder=folder, q=q)}
+
+
+@app.get("/api/videos/similar")
+def similar_videos(q: str = "", status: str = "all", category: str = "", folder: str = ""):
+    """What the search means, in videos that don't have its words. Apart from /api/videos: that list, its count and
+    everything done to "all that match" stay exact."""
+    videos = db.videos_by_id(similar.find(q, status, category, folder))
+    _attach_origins(videos)
+    return {"videos": videos}
 
 
 # ---------- favourites: the heart on a video ----------

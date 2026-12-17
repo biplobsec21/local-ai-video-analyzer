@@ -368,6 +368,14 @@ def list_videos(
         return _attach_tags(c, rows), total
 
 
+def videos_by_id(ids: list[int]) -> list[dict]:
+    """These videos as list_videos() gives them, in this order."""
+    with connect() as c:
+        rows = {r["id"]: dict(r) for r in c.execute(
+            f"SELECT {LIST_COLUMNS} FROM videos WHERE id IN ({','.join('?' * len(ids))})", ids)}
+        return _attach_tags(c, [rows[i] for i in ids if i in rows])
+
+
 def list_ids(status: str = "all", category: str = "", folder: str = "", q: str = "") -> list[int]:
     """Every id that matches the filters (for "select all")."""
     where, args = _filters(status, category, folder, q)

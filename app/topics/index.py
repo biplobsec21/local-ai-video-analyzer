@@ -241,10 +241,10 @@ class Index:
                     out.append(None)
         return tuple(out)
 
-    def refresh(self) -> None:
+    def refresh(self, kinds: tuple[str, ...] = KINDS) -> None:
         """Read what changed. One database that can't be read keeps what was known of it, and the rest still works."""
         with self._lock:
-            for kind in KINDS:
+            for kind in kinds:
                 stamp = self._stamp(kind)
                 if self.seen.get(kind) == stamp:
                     continue

@@ -284,6 +284,7 @@ body.ov-dragging, body.ov-dragging * { user-select: none; -webkit-user-select: n
 .vinfo { display: grid; gap: 2px; min-width: 0; font-size: 13px; }
 .vinfo b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vinfo .muted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lib-similar { grid-column: 1 / -1; margin: 6px 0 0; }
 .matched { color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vact { display: flex; gap: 4px; margin-top: 4px; }
 .vcard.row { grid-template-columns: 96px minmax(0, 1fr); }

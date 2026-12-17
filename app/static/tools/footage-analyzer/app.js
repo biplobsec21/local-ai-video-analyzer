@@ -91,6 +91,7 @@ const state = {
   lastPicked: null, // id of the last video ticked, for shift-click ranges
   folders: [],
   summary: null,
+  similar: { key: '', videos: [], loading: false }, // found by meaning, shown after the last page of a search
   listKey: '',
   seq: 0,
   open: null,
@@ -467,7 +468,7 @@ function renderHeader() {
   } else {
     const filtered = state.q || state.category || state.folder || state.status !== 'all';
     $('#view-sub').textContent = c.total
-      ? `${plural(state.total, 'video')}${filtered ? ` of ${num(c.total)}` : ''}${state.total > state.perPage ? ` · page ${num(state.pageNum)} of ${num(lastPage())}` : ''}`
+      ? `${plural(state.total, 'video')}${filtered ? ` of ${num(c.total)}` : ''}${state.total > state.perPage ? ` · page ${num(state.pageNum)} of ${num(lastPage())}` : ''}${state.similar.videos.length ? ` · ${num(state.similar.videos.length)} with a similar meaning` : ''}`
       : '';
   }
 
@@ -533,8 +534,40 @@ async function loadVideos(mode = 'reset') {
   state.videos = r.videos;
   state.total = r.total;
   if (state.folder && !state.folders.length) await loadFolderStats();
+  loadSimilar();
   renderVideos();
   renderHeader();
+}
+
+/* Below the exact matches: footage that means the same, described in other words. It has its own list, so the count,
+   the pages and everything done to "all that match" stay exact. */
+async function loadSimilar() {
+  const params = new URLSearchParams({ status: statusParam(), category: state.category, folder: state.folder, q: state.q });
+  const key = state.q && state.pageNum === lastPage() ? String(params) : '';
+  if (state.similar.key !== key) state.similar = { key, videos: [], loading: Boolean(key) };
+  if (!key) return;
+  const { videos } = await api(`/api/videos/similar?${params}`).catch(() => ({ videos: [] }));
+  if (state.similar.key !== key) return; // another search by now
+  state.similar = { key, videos, loading: false };
+  if (state.videos.length) { renderSimilar(); renderSelection(); peekAgain(); } else renderVideos();
+  renderHeader();
+}
+
+const shown = () => [...state.videos, ...state.similar.videos];
+
+function renderSimilar() {
+  const { videos } = state.similar;
+  const box = $('#similar');
+  box.hidden = state.page !== 'library' || !videos.length;
+  if (box.hidden) { $('#similar-videos').innerHTML = ''; return; }
+  const alone = !state.videos.length;
+  box.classList.toggle('alone', alone);
+  $('#similar-title').textContent = alone ? `No video has the exact words “${state.q}”` : `Similar meaning (${num(videos.length)})`;
+  $('#similar-note').textContent = alone ? `${videos.length === 1 ? 'This one means' : `These ${num(videos.length)} mean`} about the same. Closest first.`
+    : 'Described in other words, closest first. “Select all” and exporting your search leave these out.';
+  const list = $('#similar-videos');
+  list.className = state.view === 'list' ? 'list' : 'grid';
+  list.innerHTML = videos.map(state.view === 'list' ? rowHTML : cardHTML).join('');
 }
 
 async function goPage(n) {
@@ -592,7 +625,7 @@ function clearSelection() {
 
 function toggleSelect(id, range = false) {
   if (range && state.lastPicked != null) {
-    const ids = state.videos.map((v) => v.id);
+    const ids = shown().map((v) => v.id);
     const a = ids.indexOf(state.lastPicked);
     const b = ids.indexOf(id);
     if (a >= 0 && b >= 0) {
@@ -629,7 +662,7 @@ async function selectAllMatching() {
 function renderSelection() {
   const sel = state.selected;
   const n = sel.size;
-  $$('#videos [data-id]').forEach((el) => {
+  $$('#videos [data-id], #similar [data-id]').forEach((el) => {
     const on = sel.has(Number(el.dataset.id));
     el.classList.toggle('selected', on);
     const t = $('.tick', el);
@@ -637,6 +670,7 @@ function renderSelection() {
   });
   const box = $('#videos');
   box.classList.toggle('selecting', n > 0);
+  $('#similar-videos').classList.toggle('selecting', n > 0);
   const onPage = state.videos.filter((v) => sel.has(v.id)).length;
   const head = $('[data-check-page]', box);
   if (head) head.setAttribute('aria-checked', onPage === 0 ? 'false' : onPage === state.videos.length ? 'true' : 'mixed');
@@ -673,7 +707,7 @@ async function setFavourite(ids, on) {
   try {
     const r = await postJSON('/api/videos/favourite', { ids, on });
     const set = new Set(ids);
-    state.videos.forEach((v) => { if (set.has(v.id)) v.favourite = on ? 1 : 0; });
+    shown().forEach((v) => { if (set.has(v.id)) v.favourite = on ? 1 : 0; });
     if (state.open && set.has(state.open.id)) state.open.favourite = on ? 1 : 0;
     $$('[data-fav]').forEach((b) => {
       if (!set.has(Number(b.dataset.fav))) return;
@@ -1110,12 +1144,14 @@ function renderVideos() {
   $('#sort').hidden = false;
 
   renderPager();
+  renderSimilar();
 
   if (!state.videos.length) {
     box.innerHTML = '';
     box.className = '';
     renderSelection();
-    empty.hidden = false;
+    empty.hidden = !$('#similar').hidden;
+    if (empty.hidden) { peekAgain(); return; }
     const total = state.summary ? state.summary.counts.total : 0;
     const mine = myCategory();
     empty.innerHTML = state.category === FAVOURITES && !state.q && !state.folder && !state.picking
@@ -1123,6 +1159,8 @@ function renderVideos() {
       : mine && !mine.count && !state.q && !state.picking
       ? `${icon('mark', 'ic big')}<h2>No footage in “${esc(mine.name)}” yet</h2><p>Choose videos from your library to put in it.</p>
          <button class="btn primary" data-fill-mine>${icon('plus')}Add footage</button>`
+      : total && state.similar.loading
+      ? `${icon('search', 'ic big')}<h2>No exact match</h2><p>Looking for footage that means the same…</p>`
       : total
       ? `${icon('search', 'ic big')}<h2>No videos match</h2><p>Try a different search, category or folder, or clear the filters.</p>
          <button class="btn" data-clear="all">Clear filters</button>`
@@ -1148,7 +1186,8 @@ function renderVideos() {
 /* ---------- hover preview: the video under the pointer plays, without sound, in place of its picture ---------- */
 const PEEK_DELAY = 180; // ms, so sweeping across the grid doesn't open every file
 const peek = { id: null, video: null, timer: 0 };
-const PEEKABLE = '#videos .card[data-id], #videos .row[data-id]';
+const PEEKABLE = ['#videos', '#similar'].map((b) => `${b} .card[data-id], ${b} .row[data-id]`).join(', ');
+const peekable = (id) => $$(PEEKABLE).find((el) => el.dataset.id === id);
 
 function peekStop() {
   clearTimeout(peek.timer);
@@ -1188,7 +1227,7 @@ function peekStart(item) {
 // The grid is drawn again while videos are being analyzed: keep the preview going where it was
 function peekAgain() {
   if (!peek.id) return;
-  const item = $(`#videos .card[data-id="${peek.id}"], #videos .row[data-id="${peek.id}"]`);
+  const item = peekable(peek.id);
   if (!item) peekStop();
   else if (peek.video && !peek.video.error) {
     peekPlace(item, peek.video);
@@ -1205,7 +1244,7 @@ document.addEventListener('pointerover', (e) => {
   if (!id) return;
   peek.id = id;
   peek.timer = setTimeout(() => {
-    const now = $(`#videos .card[data-id="${id}"], #videos .row[data-id="${id}"]`); // it may have been drawn again
+    const now = peekable(id); // it may have been drawn again
     if (now) peekStart(now);
   }, PEEK_DELAY);
 });
@@ -1225,6 +1264,7 @@ async function loadFolders() {
 function renderFolders() {
   const box = $('#videos');
   $('#empty').hidden = true;
+  $('#similar').hidden = true;
   $('#pager').hidden = true;
   if (state.picking) renderSelection(); else clearSelection();
   $('.seg').hidden = true;
@@ -1372,6 +1412,7 @@ function renderDlHeader() {
 function renderDownloads() {
   const box = $('#videos');
   $('#empty').hidden = true;
+  $('#similar').hidden = true;
   $('#pager').hidden = true;
   if (state.picking) renderSelection(); else clearSelection();
   $('.seg').hidden = true;
@@ -2156,8 +2197,9 @@ function chips(items, cls = '') {
 function detailHTML(v) {
   const a = v.analysis;
   const busy = v.status === 'queued' || v.status === 'analyzing';
-  const idx = state.videos.findIndex((x) => x.id === v.id);
-  const pos = idx >= 0 ? `${num(idx + 1)} / ${num(state.total)}` : '';
+  const all = shown();
+  const idx = all.findIndex((x) => x.id === v.id);
+  const pos = idx >= 0 && idx < state.videos.length ? `${num(idx + 1)} / ${num(state.total)}` : '';
 
   const player = v.file_available
     ? `<video src="/api/videos/${v.id}/stream" controls muted loop playsinline preload="metadata"></video>`
@@ -2261,7 +2303,7 @@ function detailHTML(v) {
       <span class="d-pos">${pos}</span>
       ${heartHTML(v, 'icon-btn')}
       <button class="icon-btn" data-act="prev" aria-label="Previous video" ${idx <= 0 ? 'disabled' : ''}>${icon('left')}</button>
-      <button class="icon-btn" data-act="next" aria-label="Next video" ${idx < 0 || idx >= state.videos.length - 1 ? 'disabled' : ''}>${icon('right')}</button>
+      <button class="icon-btn" data-act="next" aria-label="Next video" ${idx < 0 || idx >= all.length - 1 ? 'disabled' : ''}>${icon('right')}</button>
       <button class="icon-btn" data-act="close" aria-label="Close">${icon('x')}</button>
     </div>
     <div class="d-body">
@@ -2326,8 +2368,9 @@ function closeDetail() {
 
 async function step(delta) {
   if (!state.open) return;
-  const idx = state.videos.findIndex((x) => x.id === state.open.id);
-  let next = state.videos[idx + delta];
+  const all = shown();
+  const idx = all.findIndex((x) => x.id === state.open.id);
+  let next = all[idx + delta];
   if (!next && idx >= 0) {
     // past either end of this page: continue on the next or previous page
     const page = state.pageNum + delta;
@@ -2903,8 +2946,7 @@ function init() {
   });
 
   // Library
-  const videos = $('#videos');
-  videos.addEventListener('click', (e) => {
+  const onVideosClick = (e) => {
     if (state.page === 'downloads') { onDownloadsClick(e); return; }
     const all = e.target.closest('[data-check-page]');
     if (all) {
@@ -2927,7 +2969,7 @@ function init() {
     const del = e.target.closest('[data-del]');
     if (del) {
       e.stopPropagation();
-      const v = state.videos.find((x) => x.id === Number(del.dataset.del));
+      const v = shown().find((x) => x.id === Number(del.dataset.del));
       if (v) deleteVideo(v);
       return;
     }
@@ -2936,8 +2978,8 @@ function init() {
     // While some videos are selected, a click (or Cmd/Shift-click) picks videos instead of opening them
     if (state.picking || state.selected.size || e.metaKey || e.shiftKey) toggleSelect(Number(el.dataset.id), e.shiftKey);
     else openDetail(Number(el.dataset.id));
-  });
-  videos.addEventListener('keydown', (e) => {
+  };
+  const onVideosKey = (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
     if (state.page === 'downloads') {
       if (e.target.closest('button, a')) return;
@@ -2951,7 +2993,11 @@ function init() {
     e.preventDefault();
     if (state.picking || state.selected.size) toggleSelect(Number(el.dataset.id));
     else openDetail(Number(el.dataset.id));
-  });
+  };
+  for (const box of [$('#videos'), $('#similar')]) {
+    box.addEventListener('click', onVideosClick);
+    box.addEventListener('keydown', onVideosKey);
+  }
 
   // Drawer
   // Player (Downloads → a list → ▶)

@@ -143,7 +143,7 @@ brew services start ollama
 # 2. Vision model (3.3 GB)
 ollama pull qwen3-vl:4b-instruct
 
-# Optional: search by meaning in Topic Search (622 MB). The second line is needed with the Homebrew Ollama above
+# Optional: search by meaning in Topic Search and the footage library (622 MB). The second line is needed with the Homebrew Ollama above
 ollama pull embeddinggemma
 python3 scripts/fix_embeddinggemma.py
 
@@ -208,7 +208,7 @@ notarized: the first time, right-click the app → **Open**. Details: [desktop/R
 |---|---|---|---|
 | **Qwen3-VL 4B Instruct** (`qwen3-vl:4b-instruct`) | 3.3 GB | Understanding the video frames, writing descriptions, tags and captions | `ollama pull` |
 | Qwen3-VL 2B Instruct (optional) | 1.9 GB | Faster, lighter alternative | `ollama pull qwen3-vl:2b-instruct` |
-| EmbeddingGemma (optional) | 622 MB | Search by meaning in Topic Search | `ollama pull embeddinggemma`, then `python3 scripts/fix_embeddinggemma.py` with a Homebrew Ollama |
+| EmbeddingGemma (optional) | 622 MB | Search by meaning in Topic Search and the footage library | `ollama pull embeddinggemma`, then `python3 scripts/fix_embeddinggemma.py` with a Homebrew Ollama |
 | **Whisper large-v3-turbo** | 1.6 GB | Speech-to-text for most languages (fast) | [whisper.cpp models](https://huggingface.co/ggerganov/whisper.cpp) |
 | Whisper large-v3 (optional) | 3.1 GB | Bangla speech + reliable language detection | [whisper.cpp models](https://huggingface.co/ggerganov/whisper.cpp) |
 | **Silero VAD** | 0.9 MB | Detects voice, so music and silence don't become made-up text | [ggml-org/whisper-vad](https://huggingface.co/ggml-org/whisper-vad) |
@@ -232,6 +232,9 @@ Use the [benchmark tool](bench/README.md) to compare them on your own videos.
 3. **Browse & search**: filter by status or category in the sidebar, search tags, descriptions *and transcripts*
    (press <kbd>/</kbd>), sort, switch between grid and list, and page through (30, 60, 120 or 240 per page).
    **Folders** shows progress per folder.
+   Below what has your exact words comes footage with a **similar meaning**: *calm sea at evening* finds *ocean at sunset*,
+   also when you search in Bangla or Arabic. The count, **Select all** and exporting a search stay with the exact words; tick similar
+   ones to include them. It needs the small EmbeddingGemma model; without it, searching by words works as before.
 4. **Open a video** for everything about it: player, description, mood, *What's said* (transcript), captions,
    search tags, details, and the frames the model looked at. Use <kbd>←</kbd> <kbd>→</kbd> to move between videos.
 5. **Speech**: **Edit** the transcript line by line (start/end time, text, ▶ play from that line, add/delete lines),
@@ -681,7 +684,7 @@ put one on the timeline yourself. Reels made before keep their clips; **Suggest 
   **Zoom** slider widens the timeline.
 - **Footage** tab: the selected clip (where it plays from, **Split**, **◀ Move** and **Move ▶**, **Remove**), the
   suggestions for its sentence (**Use** puts one in that clip, **Add** inserts it at the playhead), **Refresh**
-  (this sentence) and **Refresh all**, and a search of the whole library with a category filter. Hover a thumbnail
+  (this sentence) and **Refresh all**, and a search of the whole library with a category filter (exact words first, then a similar meaning). Hover a thumbnail
   to preview it.
   Clips you chose yourself have a dot and are kept when you refresh. A clip shorter than its time on screen is
   slowed down to 60% at most, and looped after that; the timeline says which.

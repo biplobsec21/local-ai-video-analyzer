@@ -134,7 +134,7 @@ dialog::backdrop { background: rgb(10 14 12 / 38%); }
 
 /* ---------- dialogs ---------- */
 .box { width: min(440px, calc(100vw - 32px)); }
-.box.wide { width: min(680px, calc(100vw - 32px)); }
+.box.wide { width: min(760px, calc(100vw - 32px)); }
 .box-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px 6px; }
 .box-head h2 { font-size: 17px; }
 .box-body { display: grid; gap: 14px; padding: 8px 20px 16px; }
@@ -142,18 +142,53 @@ dialog::backdrop { background: rgb(10 14 12 / 38%); }
 .box-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; padding: 12px 20px; border-top: 1px solid var(--line); }
 .box-foot .msg { flex: 1; }
 .msg { font-size: 13px; color: var(--bad); }
+.msg.good { color: var(--accent); }
 .field { display: grid; gap: 6px; font-weight: 600; font-size: 13px; }
 .field input, .field select { font-weight: 400; width: 100%; }
 .check { display: inline-flex; align-items: center; gap: 7px; font-size: 13.5px; }
 .pick-list { height: 300px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; padding: 6px; align-content: start; }
 #add .pick-list { gap: 2px; }
-.pick { display: grid; grid-template-columns: auto minmax(0, 1fr) 210px; gap: 10px; align-items: center; padding: 8px; border-radius: 8px; }
+.pick { display: grid; grid-template-columns: auto minmax(0, 1fr) 190px auto; gap: 10px; align-items: center; padding: 8px; border-radius: 8px; }
 .pick:hover { background: var(--hover); }
 .pick label { display: contents; cursor: pointer; }
-.pick b { font-weight: 600; }
+.pick b { font-weight: 600; overflow-wrap: anywhere; }
 .pick small { display: block; color: var(--muted); font-size: 12.5px; }
 .pick input[type="text"] { height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); min-width: 0; }
 .pick.off { opacity: .55; }
+/* the videos of one list */
+#add .names { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+#add input[type="checkbox"] { accent-color: var(--accent); }
+#add [hidden] { display: none; }
+.box.wide.choosing { width: min(940px, calc(100vw - 32px)); }
+.pv-tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.pv-tools input, .pv-tools select { height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--ink); }
+.pv-tools input { flex: 1 1 180px; min-width: 0; }
+.pv-tools select { max-width: 260px; }
+.pv-sum { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 13.5px; }
+#add .pv-list { height: min(46dvh, 460px); display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 12px; padding: 12px; }
+.pv-list > p { grid-column: 1 / -1; margin: 0; }
+.pv { position: relative; }
+.pv label { display: grid; gap: 7px; cursor: pointer; }
+.pv.off { opacity: .5; }
+.pv.off label { cursor: default; }
+.pv-pic { position: relative; display: block; aspect-ratio: 4 / 5; border-radius: 10px; overflow: hidden; background: var(--soft); }
+.pv-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pv-pic em {
+  position: absolute; right: 6px; bottom: 6px; padding: 1px 6px; border-radius: 6px; background: rgb(0 0 0 / 68%); color: #fff;
+  font-style: normal; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.pv:has(input:checked) .pv-pic { outline: 3px solid var(--accent); outline-offset: 1px; }
+.pv:has(input:focus-visible) .pv-pic { outline: 3px solid var(--ink); outline-offset: 1px; }
+.pv input { position: absolute; top: 8px; left: 8px; width: 20px; height: 20px; margin: 0; }
+.pv-text b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.pv-text small { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pv-play {
+  position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%;
+  background: rgb(0 0 0 / 60%); color: #fff;
+}
+.pv-play:hover { background: rgb(0 0 0 / 85%); }
+.pv-play svg { width: 18px; height: 18px; fill: currentColor; }
+.pv video { position: absolute; top: 0; left: 0; width: 100%; aspect-ratio: 4 / 5; border-radius: 10px; background: #000; }
 .dir { padding: 7px 10px; border: 0; border-radius: 7px; background: none; text-align: start; }
 .dir:hover { background: var(--hover); }
 .path-row { display: flex; gap: 8px; }
@@ -177,7 +212,9 @@ dialog::backdrop { background: rgb(10 14 12 / 38%); }
   .pic { width: 76px; }
   .filters select { flex: 1 1 140px; max-width: none; }
   .pick { grid-template-columns: auto minmax(0, 1fr); }
-  .pick input[type="text"] { grid-column: 2; }
+  .pick input[type="text"], .pick .btn { grid-column: 2; justify-self: start; }
+  .pick input[type="text"] { width: 100%; }
+  #add .pv-list { height: 36dvh; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 10px; padding: 10px; }
   .now { flex-wrap: wrap; }
   .toast { left: 50%; }
 }

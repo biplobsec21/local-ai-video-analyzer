@@ -592,31 +592,174 @@ function editScholar() {
 }
 
 /* ---------- adding ---------- */
-const adding = { from: 'lists', lists: [], folder: null };
+const adding = {
+  from: 'lists', // lists | folder
+  lists: [],
+  folder: null,
+  chosen: new Map(), // list id -> Set of file ids, when only some of its videos are wanted
+  one: null, // the list whose videos are shown: {id, name, videos}
+  named: false, // the scholar's name was typed, so choosing an account leaves it alone
+};
+const listOf = (id) => adding.lists.find((b) => b.id === id);
+const nameBox = (id) => $(`[data-name="${id}"]`);
 
 const openAdd = tryIt(async () => {
-  $('#add-msg').textContent = '';
+  Object.assign(adding, { one: null, chosen: new Map(), lists: [] });
+  say('');
+  $('#add-cancel').textContent = 'Cancel';
   $('#add-language').innerHTML = languageOptions('');
   $('#add-lists').innerHTML = '<p class="muted">Reading your downloads…</p>';
   setFrom(adding.from);
   $('#add').showModal();
+  await loadLists();
+});
+
+async function loadLists() {
+  const names = new Map(adding.lists.map((b) => [b.id, nameBox(b.id)?.value])); // names typed so far stay
   adding.lists = (await api('/sources')).lists;
+  for (const b of adding.lists) b.scholar = names.get(b.id) || b.scholar;
+  renderLists();
+}
+
+function renderLists() {
   $('#add-lists').innerHTML = adding.lists.length ? adding.lists.map((b) => {
     const left = [b.already && `${num(b.already)} already here`, b.in_footage && `${num(b.in_footage)} in your footage`].filter(Boolean).join(', ');
     return `<div class="pick${b.new ? '' : ' off'}"><label><input type="checkbox" data-list="${b.id}" ${b.new ? '' : 'disabled'}>
-      <span><b>${esc(b.name)}</b><small>${esc(words(b.platform))} · ${b.new ? `${plural(b.new, 'video')}, ${clock(b.seconds)} in all` : 'nothing new'}${left ? ` · ${left}` : ''}</small></span></label>
-      <input type="text" maxlength="120" list="names" aria-label="Scholar in ${esc(b.name)}" data-name="${b.id}" value="${esc(b.scholar)}" ${b.new ? '' : 'disabled'}></div>`;
+      <span><b>${esc(b.name)}</b><small>${esc(words(b.platform))} · <span data-some="${b.id}"></span>${left ? ` · ${left}` : ''}</small></span></label>
+      <input type="text" maxlength="120" list="names" aria-label="Scholar in ${esc(b.name)}" data-name="${b.id}" value="${esc(b.scholar)}" ${b.new ? '' : 'disabled'}>
+      <button class="btn small" type="button" data-choose="${b.id}" aria-label="Choose videos from ${esc(b.name)}" ${b.new ? '' : 'disabled'}>Choose videos</button></div>`;
   }).join('') : '<p class="muted">Nothing downloaded yet. Choose a folder instead.</p>';
+  for (const b of adding.lists) markList(b, adding.chosen.has(b.id));
   updateAdd();
-});
+}
+
+/* a list's tick and line: all of its videos, or the ones chosen */
+function markList(b, on) {
+  const some = adding.chosen.get(b.id);
+  const box = $(`[data-list="${b.id}"]`);
+  box.checked = on;
+  box.indeterminate = Boolean(some);
+  $(`[data-some="${b.id}"]`).textContent = some ? `${num(some.size)} of ${plural(b.new, 'video')} chosen`
+    : b.new ? `${plural(b.new, 'video')}, ${clock(b.seconds)} in all` : 'nothing new';
+}
 
 function setFrom(from) {
   adding.from = from;
   $$('[data-from]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.from === from)));
-  $('#add-lists').hidden = from !== 'lists';
-  $('#add-folder').hidden = from !== 'folder';
+  showPart();
   if (from === 'folder' && !adding.folder) browseFolder('');
+}
+
+/* the lists, one list's videos, or a folder */
+function showPart() {
+  const one = adding.from === 'lists' ? adding.one : null;
+  $('#add').classList.toggle('choosing', Boolean(one));
+  $('#add-title').textContent = one ? one.name : 'Add talks';
+  $('#add-from').hidden = $('#add-intro').hidden = Boolean(one);
+  $('#add-lists').hidden = adding.from !== 'lists' || Boolean(one);
+  $('#add-videos').hidden = $('#pv-who').hidden = !one;
+  $('#add-folder').hidden = adding.from !== 'folder';
   updateAdd();
+}
+
+/* ---------- choosing single videos of a list ---------- */
+async function openVideos(id) {
+  const b = listOf(id);
+  say('');
+  adding.one = { id, name: b.name, videos: null };
+  adding.named = false;
+  $('#pv-q').value = '';
+  $('#pv-account').innerHTML = '';
+  $('#pv-scholar').value = nameBox(id).value;
+  renderVideos();
+  showPart();
+  $('#pv-back').focus();
+  await loadVideos();
+}
+
+async function loadVideos() {
+  const { id } = adding.one;
+  try {
+    const d = await api(`/sources/${id}`);
+    if (adding.one?.id !== id) return; // another list was opened meanwhile
+    d.videos.sort((x, y) => (y.state === 'new') - (x.state === 'new')); // what can be added comes first
+    adding.one = d;
+  } catch (e) {
+    if (adding.one?.id !== id) return;
+    adding.one.videos = [];
+    say(e.message === 'Not Found' ? 'Restart the app to choose single videos: the one that is running is older than this page.' : e.message, true);
+  }
+  const keep = $('#pv-account').value;
+  const per = new Map();
+  for (const v of adding.one.videos) if (v.state === 'new' && v.account) per.set(v.account, (per.get(v.account) || 0) + 1);
+  const sel = $('#pv-account');
+  sel.innerHTML = `<option value="">All accounts</option>${[...per].sort((a, b) => b[1] - a[1]).map(([a, n]) => `<option value="${esc(a)}">${esc(a)} (${num(n)})</option>`).join('')}`;
+  sel.value = per.has(keep) ? keep : '';
+  sel.hidden = per.size < 2;
+  renderVideos();
+  updateAdd();
+}
+
+const WHY = { here: 'Already here', footage: 'In your footage', missing: 'File not found' };
+function shownVideos() {
+  const q = $('#pv-q').value.trim().toLowerCase();
+  const account = $('#pv-account').value;
+  return (adding.one.videos || []).filter((v) => (!account || v.account === account) && (!q || `${v.title} ${v.account || ''}`.toLowerCase().includes(q)));
+}
+
+function renderVideos() {
+  const some = adding.chosen.get(adding.one.id) || new Set();
+  const list = shownVideos();
+  $('#pv-list').innerHTML = !adding.one.videos ? '<p class="muted">Reading the videos…</p>'
+    : list.length ? list.map((v) => `<div class="pv${v.state === 'new' ? '' : ' off'}">
+        <label><span class="pv-pic">${v.cover ? `<img src="/api/download/files/${v.cover}" alt="" loading="lazy">` : ''}${v.seconds ? `<em>${clock(v.seconds)}</em>` : ''}</span>
+          <span class="pv-text"><b title="${esc(v.title)}">${esc(v.title)}</b><small>${v.state === 'new' ? esc(v.account || '') : WHY[v.state]}</small></span>
+          <input type="checkbox" data-video="${v.file_id}" ${some.has(v.file_id) ? 'checked' : ''} ${v.state === 'new' ? '' : 'disabled'}></label>
+        ${v.state === 'missing' ? '' : `<button class="pv-play" type="button" data-play="${v.file_id}" title="Play" aria-label="Play ${esc(v.title)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></button>`}</div>`).join('')
+      : `<p class="muted">${adding.one.videos.length ? 'No video matches.' : ''}</p>`;
+  syncVideos();
+}
+
+/* the counts and "select all", without drawing the pictures again */
+function syncVideos() {
+  const some = adding.chosen.get(adding.one.id) || new Set();
+  const can = shownVideos().filter((v) => v.state === 'new');
+  const on = can.filter((v) => some.has(v.file_id)).length;
+  const all = $('#pv-all');
+  all.disabled = !can.length;
+  all.checked = can.length > 0 && on === can.length;
+  all.indeterminate = on > 0 && on < can.length;
+  $('#pv-all-text').textContent = `Select all ${plural(can.length, 'video')}${$('#pv-q').value.trim() || $('#pv-account').value ? ' shown' : ''}`;
+  const time = (adding.one.videos || []).filter((v) => some.has(v.file_id)).reduce((sum, v) => sum + (v.seconds || 0), 0);
+  $('#pv-count').textContent = some.size ? `${num(some.size)} chosen, ${clock(time)} in all` : '';
+}
+
+function choose(ids, on) {
+  const some = new Set(adding.chosen.get(adding.one.id));
+  for (const id of ids) if (on) some.add(id); else some.delete(id);
+  if (some.size) adding.chosen.set(adding.one.id, some); else adding.chosen.delete(adding.one.id);
+  syncVideos();
+}
+
+function playVideo(btn) { // one at a time, in place of its picture
+  $('#pv-list video')?.closest('.pv').querySelector('.pv-play').removeAttribute('hidden');
+  $('#pv-list video')?.remove();
+  const v = document.createElement('video');
+  Object.assign(v, { src: `/api/from-downloads/play/${btn.dataset.play}`, controls: true, autoplay: true, playsInline: true });
+  v.addEventListener('error', () => { if (v.isConnected) { v.remove(); btn.hidden = false; say('That video can’t be played here. Is its drive connected?', true); } });
+  btn.hidden = true;
+  btn.closest('.pv').append(v);
+}
+
+function backToLists() {
+  const b = listOf(adding.one.id);
+  nameBox(b.id).value = $('#pv-scholar').value;
+  adding.one = null;
+  $('#pv-list').innerHTML = ''; // stops a video that plays
+  say('');
+  markList(b, adding.chosen.has(b.id));
+  showPart();
+  $(`[data-choose="${b.id}"]`).focus();
 }
 
 async function browseFolder(path) {
@@ -627,12 +770,24 @@ async function browseFolder(path) {
     $('#fo-up').disabled = !d.path;
     $('#fo-list').innerHTML = `${d.path ? `<p class="muted">${plural(d.video_count, 'video')} in this folder${d.in_library ? `, ${num(d.in_library)} in your footage` : ''}</p>` : ''}
       ${d.dirs.map((x) => `<button class="dir" type="button" data-dir="${esc(x.path)}">${esc(x.name)}</button>`).join('')}`;
-    $('#add-msg').textContent = '';
-  } catch (e) { $('#add-msg').textContent = e.message; }
+    say('');
+  } catch (e) { say(e.message, true); }
   updateAdd();
 }
 
-const picked = () => $$('[data-list]:checked').map((x) => adding.lists.find((b) => b.id === Number(x.dataset.list)));
+/* what the button adds: the list on screen, or every ticked list */
+function picked() {
+  if (adding.one) return adding.chosen.has(adding.one.id) ? [listOf(adding.one.id)] : [];
+  // not :checked, which leaves out a half-ticked box (a list with only some videos chosen)
+  return $$('[data-list]').filter((x) => x.checked).map((x) => listOf(Number(x.dataset.list)));
+}
+const countOf = (b) => adding.chosen.get(b.id)?.size ?? b.new;
+// a list's time is known for all of it; its chosen videos get their share
+const takesOf = (b) => (b.new ? (b.takes * countOf(b)) / b.new : 0);
+function say(text, bad = false) {
+  $('#add-msg').textContent = text;
+  $('#add-msg').classList.toggle('good', !bad);
+}
 function updateAdd() {
   const btn = $('#add-go');
   if (adding.from === 'folder') {
@@ -640,20 +795,25 @@ function updateAdd() {
     btn.textContent = 'Add this folder';
     return;
   }
-  const n = picked().reduce((sum, b) => sum + b.new, 0);
-  btn.disabled = !n;
+  const n = picked().reduce((sum, b) => sum + countOf(b), 0);
+  btn.disabled = !n || Boolean(adding.one && !$('#pv-scholar').value.trim());
   btn.textContent = n ? `Add ${plural(n, 'talk')}` : 'Add talks';
 }
 
 async function submitAdd(e) {
   e.preventDefault();
+  if ($('#add-go').disabled) return;
   const analyze = $('#add-analyze').checked;
   const body = { language: $('#add-language').value || null, analyze };
+  const one = adding.from === 'lists' ? adding.one : null;
   if (adding.from === 'folder') Object.assign(body, { folder: adding.folder.path, recursive: $('#fo-deep').checked, scholar: $('#fo-scholar').value });
   else {
     const lists = picked();
-    body.lists = lists.map((b) => ({ batch_id: b.id, scholar: $(`[data-name="${b.id}"]`).value }));
-    const time = lists.reduce((sum, b) => sum + b.takes, 0);
+    body.lists = lists.map((b) => ({
+      batch_id: b.id, scholar: one ? $('#pv-scholar').value : nameBox(b.id).value,
+      ...(adding.chosen.has(b.id) ? { file_ids: [...adding.chosen.get(b.id)] } : {}),
+    }));
+    const time = lists.reduce((sum, b) => sum + takesOf(b), 0);
     if (analyze && time > 3600 && !(await confirmBox('Analyze all of them now?',
       `This takes ${takes(time)} on this Mac. You can pause at any time, and it takes turns with your footage.`, 'Add and analyze'))) return;
   }
@@ -661,12 +821,21 @@ async function submitAdd(e) {
   btn.disabled = true;
   try {
     const r = await api('/add', 'POST', body);
-    $('#add').close();
-    adding.folder = null;
     const rest = [r.already && `${num(r.already)} already here`, r.in_footage && `${num(r.in_footage)} left in your footage`, r.missing && `${num(r.missing)} not found`].filter(Boolean);
-    toast(`${plural(r.added, 'talk')} added${rest.length ? ` (${rest.join(', ')})` : ''}`);
+    const done = `${plural(r.added, 'talk')} added${rest.length ? ` (${rest.join(', ')})` : ''}`;
+    if (one) { // stay here, for the next speaker in the same list
+      adding.chosen.delete(one.id);
+      adding.named = false;
+      $('#add-cancel').textContent = 'Done';
+      await Promise.all([loadLists(), loadVideos()]);
+      say(`${done}. You can choose more.`);
+    } else {
+      $('#add').close();
+      adding.folder = null;
+      toast(done);
+    }
     await refresh();
-  } catch (err) { $('#add-msg').textContent = err.message; }
+  } catch (err) { say(err.message, true); }
   updateAdd();
 }
 
@@ -684,6 +853,8 @@ document.addEventListener('click', (e) => {
   else if ((b = on('[data-view]'))) { state.view = b.dataset.view; syncControls(); load(); }
   else if ((b = on('[data-from]'))) setFrom(b.dataset.from);
   else if ((b = on('[data-dir]'))) browseFolder(b.dataset.dir);
+  else if ((b = on('[data-choose]'))) openVideos(Number(b.dataset.choose));
+  else if ((b = on('[data-play]'))) playVideo(b);
   else if ((b = on('[data-close]'))) b.closest('dialog').close();
   else if (e.target.matches('dialog')) e.target.close(); // the backdrop
 });
@@ -708,7 +879,25 @@ $('#talk-close').addEventListener('click', () => $('#talk').close());
 $('#add-btn').addEventListener('click', openAdd);
 $('#empty-add').addEventListener('click', openAdd);
 $('#add-form').addEventListener('submit', submitAdd);
-$('#add').addEventListener('input', updateAdd);
+$('#add').addEventListener('input', (e) => {
+  const t = e.target;
+  if (t.dataset.list) { // the whole list, or none of it
+    adding.chosen.delete(Number(t.dataset.list));
+    markList(listOf(Number(t.dataset.list)), t.checked);
+  } else if (t.dataset.video) choose([Number(t.dataset.video)], t.checked);
+  else if (t.id === 'pv-all') {
+    choose(shownVideos().filter((v) => v.state === 'new').map((v) => v.file_id), t.checked);
+    renderVideos();
+  } else if (t.id === 'pv-q') renderVideos();
+  else if (t.id === 'pv-account') {
+    if (t.value && !adding.named) $('#pv-scholar').value = t.value;
+    renderVideos();
+  } else if (t.id === 'pv-scholar') adding.named = true;
+  updateAdd();
+});
+$('#add').addEventListener('close', () => { $('#pv-list').innerHTML = ''; }); // stops a video that plays
+$('#pv-back').addEventListener('click', backToLists);
+$('#pv-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });
 $('#fo-up').addEventListener('click', () => browseFolder((adding.folder && adding.folder.parent) || ''));
 $('#fo-places').addEventListener('click', () => browseFolder(''));
 $('#fo-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); browseFolder(e.target.value.trim()); } });

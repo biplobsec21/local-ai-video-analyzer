@@ -409,6 +409,9 @@ narration.
 - **Add talks** from your download lists or from a folder. Nothing is copied. The scholar's name comes from the account
   that posted the list and is yours to correct; it is never guessed from a face. Videos already in the footage library are
   left there: select them in Footage Analyzer and choose **Move to Scholars…** (they lose their tags, hearts and captions).
+- **Choose videos** on a download list shows its videos with their covers, to add only some of them: search the titles,
+  pick an account, play one to check who speaks, and tick the ones you want. After adding, the list stays open so the
+  next speaker's videos can be chosen under another name. A tick on the list itself still adds all of it.
 - **Listening:** the whole talk is transcribed, however long. Whisper often takes accented English for Urdu or Arabic, so a
   sample is tried as English first, and a transcript that repeats itself is made again in the next likely language.
 - **Reading:** the local text model files the talk under one of 20 topics and writes a title, a short summary and key points,

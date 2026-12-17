@@ -99,14 +99,23 @@
     <form id="add-form">
       <div class="box-head">
         <h2 id="add-title">Add talks</h2>
-        <div class="seg" role="group" aria-label="From">
+        <div id="add-from" class="seg" role="group" aria-label="From">
           <button type="button" data-from="lists">Downloads</button>
           <button type="button" data-from="folder">A folder</button>
         </div>
       </div>
       <div class="box-body">
-        <p class="muted">Videos stay where they are. Check the scholar's name: it is never guessed from a face.</p>
+        <p id="add-intro" class="muted">Videos stay where they are. Check the scholar's name: it is never guessed from a face.</p>
         <div id="add-lists" class="pick-list"></div>
+        <div id="add-videos" hidden>
+          <div class="pv-tools">
+            <button id="pv-back" class="btn small" type="button">← All lists</button>
+            <input id="pv-q" type="search" placeholder="Search titles" aria-label="Search titles" autocomplete="off">
+            <select id="pv-account" aria-label="Account that posted it"></select>
+          </div>
+          <div class="pv-sum"><label class="check"><input id="pv-all" type="checkbox"> <span id="pv-all-text"></span></label><span id="pv-count" class="muted" aria-live="polite"></span></div>
+          <div id="pv-list" class="pick-list pv-list"></div>
+        </div>
         <div id="add-folder" hidden>
           <div class="path-row">
             <button id="fo-up" class="btn small" type="button">Up</button>
@@ -118,13 +127,17 @@
           <label class="field">Scholar's name
             <input id="fo-scholar" type="text" maxlength="120" list="names" autocomplete="off" placeholder="For example: Abu Bakr Zoud"></label>
         </div>
-        <label class="field">Language they usually speak
-          <select id="add-language"></select></label>
+        <div class="names">
+          <label id="pv-who" class="field" hidden>Scholar in the videos you choose
+            <input id="pv-scholar" type="text" maxlength="120" list="names" autocomplete="off"></label>
+          <label class="field">Language they usually speak
+            <select id="add-language"></select></label>
+        </div>
       </div>
       <div class="box-foot">
         <label class="check"><input id="add-analyze" type="checkbox" checked> Analyze right away</label>
         <span id="add-msg" class="msg" role="alert"></span>
-        <button class="btn" type="button" data-close>Cancel</button>
+        <button id="add-cancel" class="btn" type="button" data-close>Cancel</button>
         <button id="add-go" class="btn primary">Add talks</button>
       </div>
     </form>

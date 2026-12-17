@@ -248,9 +248,28 @@ def sources():
     return {"lists": out}
 
 
+@router.get("/sources/{batch_id}")
+def source_videos(batch_id: int):
+    """One download list's videos, to choose some of them: new | here | footage | missing."""
+    d = from_downloads.posts(batch_id)
+    if not d:
+        raise HTTPException(404, "That download list isn't there any more.")
+    posts = {p["path"]: p for p in d["posts"]}
+    mine, footage = store.known_paths(list(posts)), set(from_downloads.library_paths(list(posts)))
+    out = []
+    for path, p in posts.items():
+        seconds = (p["duration_ms"] or 0) / 1000
+        out.append({
+            "file_id": p["file_id"], "title": p["title"] or p["file_name"], "account": p["author_name"] or p["username"],
+            "cover": p["cover"], "seconds": seconds or None,
+            "state": "here" if path in mine else "footage" if path in footage else "new" if p["found"] else "missing"})
+    return {"id": batch_id, "name": d["name"], "scholar": _authors([batch_id]).get(batch_id, d["name"]), "videos": out}
+
+
 class ListPick(BaseModel):
     batch_id: int
     scholar: str = Field(max_length=120)
+    file_ids: list[int] | None = Field(default=None, max_length=MAX_FOLDER)  # only these videos; None: the whole list
 
 
 class AddRequest(BaseModel):
@@ -268,7 +287,9 @@ def add(req: AddRequest):
     language = _language(req.language)
     groups: list[tuple[str, list[dict]]] = []
     for pick in req.lists:
-        rows = list({r["path"]: r for r in from_downloads._video_rows(pick.batch_id)}.values())
+        only = None if pick.file_ids is None else set(pick.file_ids)
+        rows = list({r["path"]: r for r in from_downloads._video_rows(pick.batch_id)
+                     if only is None or r["file_id"] in only}.values())
         posts = _posts([r["path"] for r in rows])
         groups.append((_name(pick.scholar), [{
             "path": r["path"], "size_bytes": r["size_bytes"], "fingerprint": r["fingerprint"],

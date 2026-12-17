@@ -396,6 +396,40 @@ class Library(unittest.TestCase):
         for body in ({"hook_end": 8.1}, {"hook_start": 0, "hook_end": 19, "start": 5, "end": 5.5}, {"hook_start": 50, "hook_end": 60}):
             self.assertEqual(self.make(t, **body)[0].status_code, 400, body)
 
+    def download(self):
+        """The three videos as one download list, by two accounts."""
+        with downloads.connect() as c:
+            for table in ("items", "files", "batches", "sources"):  # every test here shares the downloads database
+                c.execute(f"DELETE FROM {table}")
+            c.execute("INSERT INTO sources (id, platform, slug, name, created_at, updated_at) VALUES (1, 'facebook', 'mix', 'Mixture', 1, 1)")
+            c.execute("INSERT INTO batches (id, source_id, created_at) VALUES (1, 1, 1)")
+            for n, path in enumerate(self.files, 1):
+                c.execute("INSERT INTO items (batch_id, platform, media_id, status, file_path) VALUES (1, 'facebook', ?, 'done', ?)", (str(n), path))
+                c.execute("INSERT INTO files (id, kind, path, file_name, folder, size_bytes, duration_ms, created_at, updated_at) "
+                          "VALUES (?, 'video', ?, ?, '', 105, 20000, 1, 1)", (n, path, Path(path).name))
+
+    def test_only_the_chosen_videos_of_a_list_are_added(self):
+        self.download()
+        db.add_videos_bulk([(self.files[2], 1)], queue_them=False)
+        seen = lambda: {v["file_id"]: v["state"] for v in self.api.get("/api/scholars/sources/1").json()["videos"]}
+        self.assertEqual(seen(), {1: "new", 2: "new", 3: "footage"})
+
+        def add(**pick):
+            return self.api.post("/api/scholars/add", json={"lists": [{"batch_id": 1, **pick}], "analyze": False})
+        r = add(scholar="First Speaker", file_ids=[1, 3, 999])  # 3 is footage, 999 isn't in the list
+        self.assertEqual(r.json(), {"added": 1, "already": 0, "in_footage": 1, "missing": 0})
+        self.assertEqual(seen(), {1: "here", 2: "new", 3: "footage"})
+        self.assertEqual(add(scholar="Nobody", file_ids=[]).json()["added"], 0)
+        self.assertEqual(add(scholar="Second Speaker").json()["added"], 1)  # no choice: the rest of the list
+        self.assertEqual({s["name"]: s["talks"] for s in store.scholars()}, {"First Speaker": 1, "Second Speaker": 1})
+        self.assertEqual(self.api.get("/api/scholars/sources/2").status_code, 404)
+
+    def test_a_chosen_video_whose_file_is_gone_says_so(self):
+        self.download()
+        Path(self.files[0]).unlink()
+        videos = self.api.get("/api/scholars/sources/1").json()["videos"]
+        self.assertEqual([v["state"] for v in videos], ["missing", "new", "new"])
+
     def test_downloads_show_talks_as_scholar_not_new(self):
         self.assertEqual(from_downloads._state(None, talk=True), "scholar")
         self.assertEqual(from_downloads._state(None), "new")

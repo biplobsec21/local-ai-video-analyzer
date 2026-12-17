@@ -3,7 +3,7 @@
 Stage 1: every clip becomes a short silent H.264 file at the output size and 30 fps, with its in-point,
          slow-down or loop, fit, zoom and colour look applied.
 Stage 2: the clips are joined (cut: concat; crossfade: an xfade chain), the subtitles are burned in and the
-         narration is the only sound.
+         narration is the sound, with the reel's background audio mixed under it (audio.py). The footage is silent.
 
 Doing clips one by one keeps each ffmpeg run small, gives real progress, and names the clip that failed.
 """
@@ -17,7 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .. import config, db, media
-from . import effects, overlays, store, subtitles, timeline
+from . import audio, effects, framing, overlays, store, subtitles, timeline
 
 FPS = 30
 CLIP_SHARE = 0.7  # of the progress bar: stage 1; the rest is stage 2
@@ -69,6 +69,9 @@ def preflight(project: dict) -> tuple[str, list[dict], dict[int, dict]]:
         shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
         raise RenderError(f"Some clips are missing (is the drive connected?): {shown}. "
                           "Reconnect the drive or swap those clips.")
+    lost = audio.missing(project)
+    if lost:
+        raise RenderError(f"Some background audio is missing: {', '.join(lost)}. Remove it from the Audio lane or add it again.")
     return ffmpeg, clips, rows
 
 
@@ -83,18 +86,23 @@ def free_name(folder: Path, name: str) -> Path:
     return path
 
 
-def _clip_filter(settings: dict, speed: float, length: float) -> str:
+def _clip_filter(settings: dict, speed: float, length: float, frame: dict | None = None,
+                 source_size: tuple[int, int] | None = None) -> str:
+    """Stage 1's filter for one clip: speed, frame rate, where it sits in the frame (framing.py: crop, zoom,
+    position, on black or on its own blurred picture), the gentle zoom, the look, and holding the last frame."""
     w, h = effects.size_of(settings)
     steps = []
     if speed < 1:
         steps.append(f"setpts=PTS/{speed:.4f}")
     steps.append(f"fps={FPS}")
-    if settings["fit"] == "blur":
-        fit = (f"split[a][b];[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=24:4[bg];"
-               f"[b]scale={w}:{h}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2")
+    frame = framing.clean(frame or {})
+    if source_size and source_size[0] > 0 and source_size[1] > 0:
+        steps.append(framing.steps(frame, source_size[0], source_size[1], w, h, settings["fit"]))
+    elif settings["fit"] == "blur":  # the source's size is unknown: the plain fit
+        steps.append(f"split[a][b];[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=24:4[bg];"
+                     f"[b]scale={w}:{h}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2")
     else:
-        fit = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
-    steps.append(fit)
+        steps.append(f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}")
     if settings["motion"] == "zoom":
         frames = max(1, math.ceil(length * FPS))
         amount = effects.MOTIONS["zoom"]["amount"]
@@ -310,11 +318,12 @@ def export(project: dict, out_path: Path, report: Callable[[float, str], None], 
             extra = fade if crossfade and i < len(clips) - 1 else 0.0
             length = clip["end"] - clip["start"] + extra
             source_len = src.get("duration_sec")
-            if not source_len:
-                try:
-                    source_len = media.probe(Path(src["file_path"]))["duration_sec"]
-                except media.MediaError:
-                    source_len = None
+            try:  # the picture's size as ffmpeg decodes it (turned upright), for the crop, zoom and position
+                info = media.probe(Path(src["file_path"]))
+                size = (int(info.get("width") or 0), int(info.get("height") or 0))
+                source_len = source_len or info.get("duration_sec")
+            except (media.MediaError, OSError, ValueError):
+                size = None
             plan = timeline.playback(clip, source_len, extra)
             in_point = clip["in_point"] if source_len is None or clip["in_point"] < source_len - 0.1 else 0.0
             out = work / f"clip_{i:04d}.mp4"
@@ -324,7 +333,7 @@ def export(project: dict, out_path: Path, report: Callable[[float, str], None], 
             if in_point > 0:
                 args += ["-ss", f"{in_point:.3f}"]
             args += ["-i", src["file_path"], "-an", "-sn", "-dn",
-                     "-filter_complex", _clip_filter(settings, plan["speed"], length), "-map", "[v]",
+                     "-filter_complex", _clip_filter(settings, plan["speed"], length, clip, size), "-map", "[v]",
                      "-t", f"{length:.3f}", "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "17",
                      "-pix_fmt", "yuv420p", str(out)]
             step = f"Preparing clip {i + 1} of {len(clips)}"
@@ -377,8 +386,13 @@ def export(project: dict, out_path: Path, report: Callable[[float, str], None], 
                                                 ffmpeg, first)
         for name in pictures:  # the image layers' pictures come after the effect images
             args += ["-loop", "1", "-t", f"{duration + 1:.3f}", "-i", name]
+        sounds = audio.playing(settings["audio"], duration)
+        for a in sounds:  # and the background audio after those
+            args += audio.input_args(project["id"], a)
         graph += blurs + steps + layers + source + ("ass=subs.ass" if subs else "null") + "[v]"
-        args += ["-filter_complex", graph, "-map", "[v]", "-map", f"{audio_index}:a:0",
+        if sounds:
+            graph += ";" + audio.mix_graph(audio_index, sounds, first + len(pictures), duration) + "[a]"
+        args += ["-filter_complex", graph, "-map", "[v]", "-map", "[a]" if sounds else f"{audio_index}:a:0",
                  "-t", f"{duration:.3f}", "-r", str(FPS), "-s", f"{w}x{h}",
                  "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
                  "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(part.resolve())]

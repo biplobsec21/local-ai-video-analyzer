@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from .. import analyzer, config, db, folders, media, transcribe
+from . import audio as reel_audio
 from . import effects, fonts, matcher, store, subtitles, timeline
 from . import seo as reel_seo
 from . import transcript as tx
@@ -116,7 +117,7 @@ def status():
         "current": {"id": cur["id"], "kind": cur["kind"], "project_id": cur["project_id"]} if cur else None,
         "db_error": store.MIGRATION_ERROR,
         "restart_needed": code_changed(),  # the app was updated while it ran
-        "features": ["original", "groups"],  # what this server knows, for the page to check
+        "features": ["original", "groups", "audio"],  # what this server knows, for the page to check
         **({} if store.MIGRATION_ERROR else {
             "export_folder": store.get_setting("export_folder") or str(config.REEL_EXPORT_DIR),
             **store.queue_counts(),
@@ -152,7 +153,7 @@ def footage_focus_count(body: FocusBody):
 
 @router.put("/defaults")
 def save_defaults(body: SettingsBody):
-    clean = {**effects.clean_settings(body.settings), "overlays": []}  # text and shapes belong to one reel
+    clean = {**effects.clean_settings(body.settings), "overlays": [], "audio": []}  # these belong to one reel
     store.set_setting("default_settings", clean)
     return clean
 
@@ -582,11 +583,14 @@ def peaks(project_id: int):
         row = c.execute("SELECT audio_path FROM projects WHERE id=?", (project_id,)).fetchone()
     if not row:
         raise HTTPException(404, "That project isn't there any more.")
-    cache = store.project_dir(project_id) / "peaks.json"
+    return _peaks(Path(row["audio_path"]), store.project_dir(project_id) / "peaks.json")
+
+
+def _peaks(source: Path, cache: Path) -> Response:
     if cache.exists():
         return Response(cache.read_text(), media_type="application/json")
     rate = 8000
-    res = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", row["audio_path"], "-vn", "-ac", "1",
+    res = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(source), "-vn", "-ac", "1",
                           "-ar", str(rate), "-f", "s16le", "-"], capture_output=True, timeout=300, check=False)
     samples = array.array("h")
     samples.frombytes(res.stdout[: len(res.stdout) // 2 * 2])
@@ -853,6 +857,7 @@ THUMB_MAX = 2 * 1024 * 1024  # YouTube's API has long allowed 2 MB; the page mak
 THUMB_SOURCE_MAX = 25 * 1024 * 1024
 IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 LAYER_IMAGE_MAX = 20 * 1024 * 1024
+SOUND_MAX = 200 * 1024 * 1024
 
 
 def image_kind(data: bytes) -> str | None:
@@ -902,6 +907,48 @@ def layer_image(project_id: int, src: str):
     if not path or not path.is_file():
         raise HTTPException(404, "That picture isn't there any more.")
     return FileResponse(path, headers={"Cache-Control": "max-age=86400"})
+
+
+@router.post("/projects/{project_id}/sounds")
+def sound_add(project_id: int, sound: UploadFile = File(...)):  # noqa: B008
+    """Keep a file for the reel's background audio (Audio lane): any audio file, or a video for its sound, up to
+    200 MB. -> {src, length, name}; where it plays is saved with the reel's settings."""
+    _project_or_404(project_id)
+    name = Path(sound.filename or "")
+    if name.suffix.lower() not in MEDIA_EXTENSIONS:
+        raise HTTPException(400, "Use an audio file (MP3, M4A, WAV, AAC, FLAC, OGG, Opus) or a video with sound.")
+    if sound.size is not None and sound.size > SOUND_MAX:
+        raise HTTPException(400, "Use a file under 200 MB.")
+    folder = reel_audio.folder(project_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    raw = folder / f"{os.urandom(8).hex()}.upload"
+    try:
+        with raw.open("wb") as f:
+            shutil.copyfileobj(sound.file, f)
+        src, length = reel_audio.convert(raw, folder)
+    except reel_audio.AudioError as e:
+        raise HTTPException(400, str(e)) from e
+    finally:
+        raw.unlink(missing_ok=True)
+    return {"src": src, "length": length, "name": name.stem[:80]}
+
+
+def _sound_or_404(project_id: int, src: str) -> Path:
+    path = reel_audio.path_of(project_id, src)
+    if not path or not path.is_file():
+        raise HTTPException(404, "That audio isn't there any more.")
+    return path
+
+
+@router.get("/projects/{project_id}/sounds/{src}")
+def sound_file(project_id: int, src: str):
+    return FileResponse(_sound_or_404(project_id, src), media_type="audio/mp4", headers={"Cache-Control": "max-age=86400"})
+
+
+@router.get("/projects/{project_id}/sounds/{src}/peaks")
+def sound_peaks(project_id: int, src: str):
+    path = _sound_or_404(project_id, src)
+    return _peaks(path, path.with_suffix(".peaks.json"))
 
 
 def jpeg_size(data: bytes) -> tuple[int, int] | None:

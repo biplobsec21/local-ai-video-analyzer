@@ -157,6 +157,45 @@ def clean_overlays(raw) -> list[dict]:
         out.append(c)
     return out
 
+
+# Background audio: files laid under the narration on the timeline's Audio lane (audio.py mixes them in on export,
+# preview.js plays them). Each plays from `in_point` of its file during start..end of the reel; with `loop` the file
+# starts over from its beginning when it runs out. Like overlays they belong to one reel.
+AUDIO_LIMIT = 8
+AUDIO_NAME = re.compile(r"^[a-f0-9]{16}\.m4a$")  # a file in the reel's folder (audio/), converted when it was added
+AUDIO_MIN = 0.2  # seconds
+
+
+def clean_audio(raw) -> list[dict]:
+    out: list[dict] = []
+    seen: set[str] = set()
+    for a in raw if isinstance(raw, list) else []:
+        if len(out) >= AUDIO_LIMIT:
+            break
+        if not isinstance(a, dict) or not isinstance(a.get("src"), str) or not AUDIO_NAME.match(a["src"]):
+            continue
+        length = round(_num(a.get("length"), 0, 36000, 0), 3)  # of the file, seconds
+        if length < AUDIO_MIN:
+            continue
+        aid = a.get("id")
+        if not (isinstance(aid, str) and _OVERLAY_ID.match(aid)) or aid in seen:
+            aid = next(f"a{n}" for n in range(1, AUDIO_LIMIT * 2 + 2) if f"a{n}" not in seen)
+        seen.add(aid)
+        loop = bool(a.get("loop", True))
+        in_point = round(_num(a.get("in_point"), 0, length - AUDIO_MIN, 0), 2)
+        start = round(_num(a.get("start"), 0, 36000, 0), 2)
+        end = max(round(_num(a.get("end"), 0, 36000, start + length), 2), round(start + AUDIO_MIN, 2))
+        if not loop:  # it stops where its file does
+            end = min(end, round(start + length - in_point, 2))
+        out.append({
+            "id": aid, "src": a["src"], "name": str(a.get("name") or "")[:80], "length": length,
+            "start": start, "end": end, "in_point": in_point, "loop": loop,
+            "volume": round(_num(a.get("volume"), 0, 100, 20)),  # % of the file's own loudness
+            "fade_in": round(_num(a.get("fade_in"), 0, 10, 0), 1), "fade_out": round(_num(a.get("fade_out"), 0, 10, 1.5), 1),
+        })
+    return out
+
+
 POSITIONS = ("bottom", "middle", "top")
 DIM_MAX = 90  # a fully black frame would hide the footage
 
@@ -194,6 +233,7 @@ DEFAULT_SETTINGS = {
         "box_opacity": 0,
     },
     "overlays": [],
+    "audio": [],
     # Footage focus: suggestions favour these library categories ("favourites" and "custom:<id>" too) and topic
     # words ("flower", "mosque"), or with
     # "only" use nothing else. Like overlays it belongs to one reel (set in the bulk panel or the editor).
@@ -277,6 +317,7 @@ def clean_settings(raw: dict | None, base: dict | None = None) -> dict:
         "size": round(_num(wm_raw.get("size"), 1.5, 6, wm_base.get("size", 3)), 1),           # % of the short side
     }
     out["overlays"] = clean_overlays(raw.get("overlays"))  # belong to one reel: never taken from the defaults
+    out["audio"] = clean_audio(raw.get("audio"))  # the same
     out["footage"] = clean_footage(raw.get("footage"))  # the same
     return out
 

@@ -1,12 +1,15 @@
 """The footage track: clips that cover the reel from start to end, with no black gaps.
 
-A clip is {"video_id", "start", "end", "in_point", "segment", "manual"}: library video `video_id` plays from
+A clip is {"video_id", "start", "end", "in_point", "segment", "manual"} plus where it sits in the frame (crop, scale,
+position: framing.KEYS, defaults framing.DEFAULT): library video `video_id` plays from
 `in_point` (seconds into the source) during start..end of the reel. video_id ORIGINAL (0) is the reel's own video:
 the narration file's picture, for a reel that keeps it instead of library footage. By default each clip covers one transcript
 segment, from its start to the next segment's start, so pauses are covered by the clip before them.
 """
 
 import itertools
+
+from . import framing
 
 MIN_CLIP = 0.1
 ORIGINAL = 0  # the reel's own video (library ids start at 1)
@@ -52,7 +55,7 @@ def normalize(clips: list[dict] | None, duration: float) -> list[dict]:
             continue
         good.append({"video_id": vid, "start": max(0.0, start), "end": min(end, duration) if duration else end,
                      "in_point": max(0.0, float(c.get("in_point") or 0)),
-                     "segment": c.get("segment"), "manual": bool(c.get("manual"))})
+                     "segment": c.get("segment"), "manual": bool(c.get("manual")), **framing.clean(c)})
     good.sort(key=lambda c: c["start"])
     out: list[dict] = []
     for c in good:
@@ -73,6 +76,28 @@ def normalize(clips: list[dict] | None, duration: float) -> list[dict]:
     for c in out:
         c["start"], c["end"], c["in_point"] = round(c["start"], 3), round(c["end"], 3), round(c["in_point"], 3)
     return [c for c in out if c["end"] - c["start"] >= MIN_CLIP / 2]
+
+
+def cut_range(clips: list[dict], a: float, b: float, duration: float) -> list[dict]:
+    """Cut the footage between a and b out of the track: the footage after b moves back to start at a (the clip that
+    plays at b goes on from the same point of its source), so what plays after the range is unchanged in content but
+    starts sooner. The clips after that clip keep their times, so the narration's later sentences keep their footage.
+    The same as the editor's cutRange()."""
+    a, b = max(0.0, a), min(b, duration)
+    if b - a < MIN_CLIP or not clips:
+        return [dict(c) for c in clips]
+    tail = next((c for c in clips if c["start"] <= b < c["end"]), None)
+    out = []
+    for c in clips:
+        if c["end"] <= a or c["start"] >= b:
+            if c is not tail:
+                out.append(dict(c))
+            continue
+        if c["start"] < a:
+            out.append({**c, "end": a})
+        if c is tail:
+            out.append({**c, "start": a, "in_point": round(c["in_point"] + (b - c["start"]), 3), "manual": True})
+    return normalize(out, duration)
 
 
 def playback(clip: dict, source_duration: float | None, extra: float = 0.0) -> dict:

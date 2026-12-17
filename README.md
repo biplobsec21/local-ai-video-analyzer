@@ -617,9 +617,9 @@ put one on the timeline yourself. Reels made before keep their clips; **Suggest 
 
 **4. Edit.** Press **Open** on a reel.
 
-- **Preview**: the narration plays; footage is always silent. <kbd>Space</kbd> plays and pauses, <kbd>←</kbd>
+- **Preview**: the narration and your background audio play; footage is always silent. <kbd>Space</kbd> plays and pauses, <kbd>←</kbd>
   <kbd>→</kbd> step a second (with <kbd>⇧</kbd>, five seconds).
-- **Timeline**: the narration's waveform, the footage clips and the subtitle sentences. Click to jump there; drag
+- **Timeline**: the narration's waveform, the background audio, the text and shapes, the footage clips and the subtitle sentences. Click to jump there; drag
   the white line between two clips to move the cut; drag a clip sideways to choose which part of its video plays.
   <kbd>S</kbd> splits the clip at the playhead, <kbd>Delete</kbd> removes it (the clip before fills the gap). The
   **Zoom** slider widens the timeline.
@@ -646,6 +646,12 @@ put one on the timeline yourself. Reels made before keep their clips; **Suggest 
   shows**. The preview blurs live; the export blurs that area of the video before the subtitles, text and watermark
   go on top, so they stay sharp. A clip whose picture ends a moment before its time is up now holds its last
   frame, so the picture always runs to the end of the sound.
+- **Audio** tab: **Add background audio** (or **+** on the timeline's **Audio** lane) puts music, nature sounds or any
+  other file under the narration: MP3, M4A, WAV, AAC, FLAC, OGG, Opus, or a video for its sound, up to 200 MB and 8 per
+  reel. It starts at 20% volume under the whole reel and starts over when the file is shorter. Drag its bar to move it
+  and the bar's ends to trim it; set **Volume**, **Fade in**, **Fade out**, whether it starts over, and how far into
+  the file it begins. <kbd>Delete</kbd> removes the selected one. The preview plays it in step, and the export mixes it
+  under the narration, which keeps its loudness. Files are kept as M4A in the reel's folder (`audio/`).
 - **Look** tab: size (vertical 9:16, square 1:1, landscape 16:9), **Fill (crop)** or **Fit + blur** (the whole
   clip over a blurred copy of itself), colour look (None, Warm, Cool, Vivid, Black and white), **Gentle zoom**,
   **Cut** or **Crossfade** between clips, and the subtitles (**Show the transcript on the video** turns them off in the preview and the export): font (*Automatic* uses Kohinoor Bangla for Bangla and
@@ -664,7 +670,7 @@ put one on the timeline yourself. Reels made before keep their clips; **Suggest 
 download's number at the end, as in `Trust Allah [1066227280538925593]`, so the file can always be traced back to its
 reel) and pick a folder (the first time
 `~/Movies/Reel Generator`; after that the last folder you used). You get an MP4 (H.264 video, AAC audio, 30 fps,
-1080×1920, 1080×1080 or 1920×1080) whose only sound is the narration, with the subtitles burned in exactly as the
+1080×1920, 1080×1080 or 1920×1080) whose sound is the narration and your background audio, with the subtitles burned in exactly as the
 preview shows them. A name that exists already gets ` (2)`. The list and the editor show the progress and the time
 left, **Cancel** stops it and deletes the unfinished file, and several exports wait in line. When it's done,
 **Show in Finder** opens the folder. Before starting, the app checks that every clip's file is still there and names

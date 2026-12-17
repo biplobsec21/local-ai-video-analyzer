@@ -1,33 +1,43 @@
-/* The reel editor: preview, timeline (narration, footage, subtitles) and the Footage / Transcript / Look panels.
+/* The reel editor: preview, timeline (narration, background audio, text & shapes, footage, subtitles) and its panels.
    Every change is saved by itself (debounced) and can be undone. While the app is finding footage for this reel,
    editing waits so the two don't overwrite each other. */
 import {
   $, $$, API, ApiError, api, askExport, clock, exportName, confirmBox, esc, send, setOwnReel, stream, thumb, timeLeft, toast,
 } from './common.js';
-import { Preview, playback } from './preview.js';
+import { FRAME_DEFAULT, FRAME_KEYS, Preview, frameOf, isPlainFrame, playback } from './preview.js';
+import { ClipStage, MAX_SCALE, MIN_SCALE, fitCropAspect, resetFrame } from './clipframe.js';
 import { openSeo } from './seo-panel.js';
 import { EMPTY as NO_FOCUS, FAVOURITES, bumpFavourites, countLater, focusEvent, focusHtml, loadOptions, summary } from './focus.js';
 import { FONT_FACTOR, MAX_OVERLAYS, OverlayStage, label, newOverlay, uid, visibleAt } from './overlays.js';
+import {
+  ACCEPT, MAX_SOUNDS, MIN_SOUND, barHtml, drawBar, fmtSound, maxEnd, newSound, normSound, panelHtml, trimStart,
+} from './sounds.js';
 
 const MIN_CLIP = 0.1;
 const LABEL_W = 96;
 const MAX_CANVAS = 30000;
 const OV_ROW = 24; // px per row of the timeline's text & shapes lane
+const AU_ROW = 32; // the same for the audio lane
 
 let catalog = null;
 let preview = null;
 let stage = null; // the text and shapes over the preview
+let clipStage = null; // the selected clip's frame (move, zoom) and crop box over the preview
 
 const ed = {
   id: null, open: false, project: null, version: 0, duration: 0,
   transcript: { segments: [] }, clips: [], settings: null, layout: null,
   videos: {}, suggestions: {}, keywords: [],
   sel: -1, seg: -1, tab: 'footage', ov: null, ovBefore: null,
+  au: null, auBefore: null, auBusy: false, soundPeaks: {}, // background audio: the selected one, waveforms by file
   undo: [], redo: [], seq: 0, savedSeq: 0, saveTimer: 0, layoutTimer: 0, saving: false, conflict: false,
   peaks: null, pps: 10, zoom: 0, locked: false, jobs: [], pollTimer: 0, exportJob: null,
   search: { q: '', category: '', items: [], total: 0, loading: false, done: false },
   focus: { open: false, count: null, applied: null }, // footage focus box: open, its video count, the focus last suggested with
   typing: false,
+  frameSel: false, // the selected clip shows its frame in the player (move, zoom)
+  cropping: -1, cropAspect: 'free', // the clip whose crop box is open, and the shape it is locked to
+  range: null, // a stretch of the timeline chosen with shift-drag: {a, b} seconds
 };
 
 /* ---------- local copies of the server's rules (timeline.normalize, transcript spread) ---------- */
@@ -74,6 +84,9 @@ function wordsFor(seg) {
 const segments = () => ed.transcript?.segments || [];
 const ovs = () => ed.settings?.overlays || [];
 const curOv = () => ovs().find((o) => o.id === ed.ov) || null;
+const sounds = () => ed.settings?.audio || [];
+const curSound = () => sounds().find((a) => a.id === ed.au) || null;
+const soundUrl = (src) => `${API}/projects/${ed.id}/sounds/${src}`;
 const outSize = () => catalog.aspects[ed.settings.aspect];
 const segAt = (t) => segments().findIndex((s, i, all) => t >= (i ? s.start : 0) && t < (all[i + 1]?.start ?? Infinity));
 const clipAt = (t) => ed.clips.findIndex((c) => t >= c.start && t < c.end);
@@ -83,7 +96,8 @@ export async function openEditor(id) {
   if (ed.open && ed.id === id) return;
   closeEditor();
   Object.assign(ed, {
-    id, open: true, undo: [], redo: [], seq: 0, savedSeq: 0, sel: -1, seg: -1, ov: null, conflict: false, locked: false,
+    id, open: true, undo: [], redo: [], seq: 0, savedSeq: 0, sel: -1, seg: -1, ov: null, au: null, auBefore: null, soundPeaks: {}, conflict: false, locked: false,
+    frameSel: false, cropping: -1, range: null,
     peaks: null, layout: null, exportJob: null, jobs: [], zoom: 0,
     search: { q: '', category: '', items: [], total: 0, loading: false, done: false },
     focus: { open: false, count: null, applied: null },
@@ -91,6 +105,8 @@ export async function openEditor(id) {
   $('#zoom').value = 0;
   $('#ed-saved').textContent = ''; // not the state of the reel open before
   if (!preview) setupPreview();
+  preview.cropping = -1;
+  $('#screen').classList.remove('cropping');
   if (!catalog) catalog = await api('/catalog');
   setOwnReel(id); // clip video 0 is this reel's own video
   try {
@@ -126,6 +142,7 @@ async function loadProject() {
   ed.clips = normClips(p.timeline || [], p.duration);
   ed.settings = p.settings;
   ed.settings.overlays ||= [];
+  ed.settings.audio ||= [];
   ed.keywords = p.keywords || [];
   ed.videos = p.videos || {};
   ed.suggestions = p.suggestions || {};
@@ -144,6 +161,7 @@ function setupPreview() {
     fxBlur: $('#fx-blur'), fxShade: $('#fx-shade'), fxVignette: $('#fx-vignette'),
   }, () => ({
     clips: ed.clips, settings: ed.settings, layout: ed.layout, catalog, duration: ed.duration,
+    sounds: sounds().map((a) => ({ ...a, url: soundUrl(a.src) })),
     videos: Object.fromEntries(Object.entries(ed.videos).map(([k, v]) => [k, v])),
   }));
   stage = new OverlayStage($('#ovl'), {
@@ -156,11 +174,32 @@ function setupPreview() {
     commit: (before) => { if (before) commitDrag(before); },
     edit: (id) => { selectOverlay(id); setTimeout(() => { const ta = $('#ov-text'); ta?.focus(); ta?.select(); }, 0); },
   });
-  preview.afterDraw = (t, force) => { stage.draw(t, force); paintWatermark(); };
+  clipStage = new ClipStage($('#cfl'), {
+    state: () => {
+      const i = ed.cropping >= 0 ? ed.cropping : preview.clipIndexAt(preview.time);
+      return {
+        index: i, clip: ed.clips[i] || null, selected: ed.frameSel && ed.sel === i && i >= 0, cropping: ed.cropping >= 0 && ed.cropping === i,
+        aspect: ed.cropAspect, out: outSize(),
+      };
+    },
+    rect: (i) => (ed.clips[i] ? preview.screenRect(ed.clips[i], null, i) : null),
+    select: (i) => selectClipFrame(i),
+    begin: () => { if (ed.locked) { toast('Wait until the footage suggestions are done', { bad: true }); return null; } return snapshot(); },
+    live: () => { preview.draw(); clipStage.draw(); syncFrameFields(); },
+    commit: (before) => { const c = ed.clips[ed.cropping >= 0 ? ed.cropping : ed.sel]; if (c) c.manual = true; commitDrag(before); },
+    dblclick: () => startCrop(preview.clipIndexAt(preview.time)),
+    cropDone: () => endCrop(),
+    cropAspect: (k) => setCropAspect(k),
+  });
+  preview.afterDraw = (t, force) => { clipStage.draw(force); stage.draw(t, force); paintWatermark(); };
   // a click on the video outside the text and shapes lets go of the selected one
   $('#screen').addEventListener('pointerdown', (e) => { if (ed.ov && !e.target.closest('[data-ov], .ov-h')) selectOverlay(null); });
-  preview.onTime = (t) => { movePlayhead(t); };
+  preview.onTime = (t) => {
+    movePlayhead(t);
+    if (ed.cropping >= 0 && preview.clipIndexAt(t) !== ed.cropping) endCrop(); // the playhead left the clip
+  };
   preview.onPlayState = (on) => {
+    if (on && ed.cropping >= 0) endCrop();
     $('#play-glyph').setAttribute('d', on ? 'M7 5h3.5v14H7zM13.5 5H17v14h-3.5z' : 'M8 5.5v13l10-6.5z');
     $('#play').setAttribute('aria-label', on ? 'Pause' : 'Play');
   };
@@ -187,6 +226,8 @@ function afterChange({ transcript = true, settings = true } = {}) {
   ed.clips = normClips(ed.clips, ed.duration);
   if (ed.sel >= ed.clips.length) ed.sel = ed.clips.length - 1;
   if (ed.ov && !curOv()) ed.ov = null; // undone or deleted
+  if (ed.au && !curSound()) ed.au = null;
+  if (ed.cropping >= ed.clips.length) endCrop(false);
   ed.seq++;
   if (transcript || settings) requestLayout();
   scheduleSave();
@@ -375,7 +416,7 @@ function renderAll() {
 function setTab(tab) {
   ed.tab = tab;
   $$('.tabs [role="tab"]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === tab)));
-  for (const t of ['footage', 'text', 'overlays', 'look']) $(`#tab-${t}`).hidden = t !== tab;
+  for (const t of ['footage', 'text', 'overlays', 'audio', 'look']) $(`#tab-${t}`).hidden = t !== tab;
   renderTab();
 }
 $('.tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) setTab(b.dataset.tab); });
@@ -383,6 +424,7 @@ $('.tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-
 function renderTab() {
   if (ed.tab === 'footage') renderFootage();
   else if (ed.tab === 'text') { if (!ed.typing) renderText(); } else if (ed.tab === 'overlays') renderOverlays();
+  else if (ed.tab === 'audio') renderAudio();
   else renderLook();
 }
 
@@ -414,15 +456,83 @@ function renderTimeline() {
       style="left:${c.start * ed.pps}px;width:${(c.end - c.start) * ed.pps}px" title="${esc(v.file_name || `video #${c.video_id}`)}${missing ? ' (file missing)' : ''}">
       <span class="clip-img" style="background-image:url('${thumb(c.video_id)}')"></span>
       <span class="clip-name">${esc(v.file_name || '')}</span>${flag ? `<span class="clip-flag">${flag}</span>` : ''}
-      ${i < ed.clips.length - 1 ? `<span class="handle" data-h="${i}" title="Drag to move the cut"></span>` : ''}
+      <span class="trim l" data-trim="l" data-i="${i}" title="${i ? 'Drag to trim the start of this clip (the clip before plays on)' : 'Drag to start later in the footage'}"></span>
+      ${i < ed.clips.length - 1 ? `<span class="trim r" data-trim="r" data-i="${i}" title="Drag to trim the end of this clip (the next clip starts sooner or later)"></span>` : ''}
+      ${isPlainFrame(c) ? '' : '<span class="clip-fr" title="Zoomed, moved or cropped">⤢</span>'}
     </div>`;
   }).join('') : '<div class="track-empty">No footage yet: pick clips in the Footage panel</div>';
   renderSegs();
+  renderAudioLane();
   renderOvLane();
   drawWave();
   movePlayhead(preview.time);
+  renderRange();
   const c = ed.clips[ed.sel];
-  $('#tl-sel').textContent = c ? `Clip ${ed.sel + 1} of ${ed.clips.length} · ${clock(c.start)}–${clock(c.end)} · drag the clip sideways to choose which part plays` : '';
+  $('#tl-sel').textContent = ed.range ? `Selected ${clock(ed.range.a)}–${clock(ed.range.b)} (${(ed.range.b - ed.range.a).toFixed(1)} s)`
+    : c ? `Clip ${ed.sel + 1} of ${ed.clips.length} · ${clock(c.start)}–${clock(c.end)} · ${playsText(c)} · drag its edges to trim, the clip to slide · shift-drag to select a stretch` : '';
+}
+
+/* which part of its footage a clip plays: in point to out point, in seconds of the source */
+function playsText(c) {
+  const v = ed.videos[c.video_id] || {};
+  const pb = playback(c, v.duration);
+  const out = pb.loop ? v.duration : c.in_point + (c.end - c.start) * pb.speed;
+  return `plays ${c.in_point.toFixed(1)}–${out.toFixed(1)} s of its footage${pb.loop ? ' (loops)' : ''}`;
+}
+
+/* ---------- a stretch of the timeline (shift-drag): split it out, or cut its footage out ---------- */
+function renderRange() {
+  const box = $('#tl-range');
+  const r = ed.range;
+  box.hidden = !r;
+  $('#range-tools').hidden = !r;
+  if (!r) return;
+  box.style.left = `${LABEL_W + r.a * ed.pps}px`;
+  box.style.width = `${Math.max(1, (r.b - r.a) * ed.pps)}px`;
+}
+
+function clearRange() {
+  if (!ed.range) return;
+  ed.range = null;
+  renderTimeline();
+}
+
+/* split the clips at both ends of the stretch, and select the piece that starts it */
+function splitRange() {
+  const r = ed.range;
+  if (!r) return;
+  change(() => {
+    for (const t of [r.a, r.b]) {
+      const i = clipAt(t);
+      const c = ed.clips[i];
+      if (!c || t - c.start < MIN_CLIP || c.end - t < MIN_CLIP) continue;
+      ed.clips.splice(i + 1, 0, { ...c, start: t, in_point: c.in_point + (t - c.start), manual: true });
+      c.end = t;
+    }
+    ed.sel = clipAt(r.a + 1e-3);
+    ed.range = null;
+  });
+}
+
+/* Cut the footage of the stretch out: the clip that plays at its end goes on from the same point of its footage but
+   starts at the stretch's beginning; later clips keep their times (timeline.cut_range on the server). */
+function cutRange() {
+  const r = ed.range;
+  if (!r) return;
+  if (r.b >= ed.duration - MIN_CLIP) { toast('The footage has to run to the end of the narration: split the stretch and use other footage for it', { bad: true }); return; }
+  change(() => {
+    const tail = ed.clips.find((c) => c.start <= r.b && r.b < c.end);
+    const out = [];
+    for (const c of ed.clips) {
+      if (c.end <= r.a || c.start >= r.b) { if (c !== tail) out.push(c); continue; }
+      if (c.start < r.a) out.push({ ...c, end: r.a });
+      if (c === tail) out.push({ ...c, start: r.a, in_point: Math.round((c.in_point + (r.b - c.start)) * 1000) / 1000, manual: true });
+    }
+    ed.clips = out;
+    ed.sel = clipAt(r.a + 1e-3) >= 0 ? clipAt(r.a + 1e-3) : ed.sel;
+    ed.range = null;
+  });
+  preview.seek(r.a);
 }
 
 function renderSegs() {
@@ -432,9 +542,8 @@ function renderSegs() {
     : '<div class="track-empty">No transcript</div>';
 }
 
-/* text & shapes lane: a bar per overlay, packed into as few rows as their times allow */
-function renderOvLane() {
-  const list = ovs();
+/* bars packed into as few rows as their times allow: each one's row, and how many rows there are */
+function packRows(list) {
   const row = [];
   const ends = [];
   for (const i of list.map((_, k) => k).sort((a, b) => list[a].start - list[b].start)) {
@@ -443,7 +552,34 @@ function renderOvLane() {
     ends[r] = list[i].end;
     row[i] = r;
   }
-  $('.ov-lane').style.height = `${Math.max(34, ends.length * OV_ROW + 10)}px`;
+  return { row, rows: ends.length };
+}
+
+/* audio lane: a bar with its waveform per background audio */
+function renderAudioLane() {
+  const list = sounds();
+  const { row, rows } = packRows(list);
+  $('.au-lane').style.height = `${Math.max(34, rows * AU_ROW + 8)}px`;
+  $('#au-add').disabled = ed.auBusy;
+  $('#aus').innerHTML = list.length
+    ? list.map((a, i) => barHtml(a, { pps: ed.pps, duration: ed.duration, top: 4 + row[i] * AU_ROW, selected: a.id === ed.au })).join('')
+    : `<div class="track-empty ov-empty">${ed.auBusy ? 'Adding audio…' : 'Add background audio with +'}</div>`;
+  for (const a of list) {
+    const have = ed.soundPeaks[a.src];
+    if (have) drawBar($(`[data-ab="${a.id}"] .ab-wave`), a, have, ed.duration);
+    else if (have === undefined) {
+      ed.soundPeaks[a.src] = null; // on its way
+      const id = ed.id;
+      api(`/projects/${id}/sounds/${a.src}/peaks`).then((p) => { if (id === ed.id) { ed.soundPeaks[a.src] = p; renderAudioLane(); } }).catch(() => {});
+    }
+  }
+}
+
+/* text & shapes lane: a bar per overlay */
+function renderOvLane() {
+  const list = ovs();
+  const { row, rows } = packRows(list);
+  $('.ov-lane').style.height = `${Math.max(34, rows * OV_ROW + 10)}px`;
   $('#ovs').innerHTML = list.length ? list.map((o, i) => {
     const end = Math.min(o.end, ed.duration);
     return `<div class="ob ${o.kind} ${o.id === ed.ov ? 'sel' : ''}" data-ob="${o.id}" title="${esc(label(o))} · ${clock(o.start)}–${clock(end)}"
@@ -583,9 +719,20 @@ function timeAtX(clientX) {
   return Math.min(Math.max(0, (clientX - r.left - LABEL_W) / ed.pps), ed.duration);
 }
 
+/* a time near the playhead or a sentence start snaps to it (within 6 px), so cuts line up with the narration */
+function snapTime(t, ignore = []) {
+  const near = 6 / ed.pps;
+  let best = null;
+  for (const p of [preview.time, ...segments().map((x) => x.start)]) {
+    if (ignore.some((v) => Math.abs(v - p) < 1e-6)) continue;
+    if (Math.abs(p - t) <= near && (best === null || Math.abs(p - t) < Math.abs(best - t))) best = p;
+  }
+  return best ?? t;
+}
+
 $('#tl-inner').addEventListener('pointerdown', (e) => {
-  if (e.button !== 0) return;
-  const handle = e.target.closest('.handle');
+  if (e.button !== 0 || e.target.closest('button')) return;
+  const trim = e.target.closest('[data-trim]');
   const clipEl = e.target.closest('.clip');
   const segEl = e.target.closest('.seg');
   const startX = e.clientX;
@@ -593,6 +740,49 @@ $('#tl-inner').addEventListener('pointerdown', (e) => {
   el.setPointerCapture(e.pointerId);
   let moved = false;
   let before = null;
+
+  // shift-drag: choose a stretch of the timeline (split it out or cut its footage out)
+  if (e.shiftKey && !e.target.closest('.ob, .ab')) {
+    const t0 = snapTime(timeAtX(e.clientX));
+    ed.range = null;
+    const onMove = (ev) => {
+      const t1 = snapTime(timeAtX(ev.clientX));
+      ed.range = Math.abs(t1 - t0) * ed.pps >= 3 ? { a: Math.min(t0, t1), b: Math.max(t0, t1) } : null;
+      renderRange();
+      if (ed.range) $('#tl-sel').textContent = `Selected ${clock(ed.range.a)}–${clock(ed.range.b)} (${(ed.range.b - ed.range.a).toFixed(1)} s)`;
+    };
+    drag(el, onMove, () => { if (!ed.range) preview.seek(t0); renderTimeline(); });
+    return;
+  }
+  if (ed.range) { ed.range = null; renderRange(); }
+
+  const soundBar = e.target.closest('.ab');
+  if (soundBar) {
+    // background audio: drag it along, or drag an end to trim it
+    const a = sounds().find((x) => x.id === soundBar.dataset.ab);
+    const edge = e.target.closest('.ob-h')?.dataset.edge;
+    const was = { ...a, end: Math.min(a.end, ed.duration) };
+    const onMove = (ev) => {
+      if ((!moved && Math.abs(ev.clientX - startX) < 4) || ed.locked) return;
+      if (!moved) { before = snapshot(); moved = true; ed.au = a.id; }
+      const dt = (ev.clientX - startX) / ed.pps;
+      if (edge === 'start') trimStart(a, was, snapTime(was.start + dt));
+      else if (edge === 'end') a.end = Math.max(a.start + MIN_SOUND, Math.min(snapTime(was.end + dt), maxEnd(a, ed.duration)));
+      else {
+        const span = was.end - was.start;
+        a.start = Math.min(Math.max(0, snapTime(was.start + dt)), Math.max(0, ed.duration - span));
+        a.end = a.start + span;
+      }
+      renderAudioLane();
+      $('#tl-sel').textContent = `${a.name} · ${clock(a.start)}–${clock(a.end)}`;
+    };
+    drag(el, onMove, () => {
+      if (moved) { normSound(a, ed.duration); commitDrag(before); }
+      selectSound(a.id);
+    });
+    return;
+  }
+  if (ed.au) { ed.au = null; renderAudioLane(); if (ed.tab === 'audio') renderAudio(true); }
 
   const bar = e.target.closest('.ob');
   if (bar) {
@@ -626,18 +816,44 @@ $('#tl-inner').addEventListener('pointerdown', (e) => {
     return;
   }
 
-  if (handle && !ed.locked) {
-    const i = Number(handle.dataset.h);
+  if (trim && !ed.locked) {
+    // trim a clip's edge. Its start: the footage under the rest of the clip stays where it is (the in point moves
+    // with the edge) and the clip before plays on or stops sooner; the first clip's start: it starts later or sooner
+    // in its footage. Its end: the clip stops sooner or later, and the next one starts from the same point of its
+    // footage.
+    const i = Number(trim.dataset.i);
+    const side = trim.dataset.trim;
+    const c = ed.clips[i];
+    const prev = ed.clips[i - 1];
+    const next = ed.clips[i + 1];
+    const v = ed.videos[c.video_id] || {};
+    const { start: s0, end: e0, in_point: in0 } = c;
     before = snapshot();
+    ed.sel = i;
     const onMove = (ev) => {
+      if (!moved && Math.abs(ev.clientX - startX) < 2) return;
       moved = true;
-      const t = timeAtX(ev.clientX);
-      const a = ed.clips[i];
-      const b = ed.clips[i + 1];
-      const cut = Math.min(Math.max(t, a.start + MIN_CLIP), b.end - MIN_CLIP);
-      a.end = cut; b.start = cut;
+      if (side === 'l' && !prev) {
+        const max = Math.max(0, (v.duration || in0 + 60) - MIN_CLIP);
+        c.in_point = Math.round(Math.min(Math.max(0, in0 + (ev.clientX - startX) / ed.pps), max) * 100) / 100;
+        preview.seek(c.start);
+      } else if (side === 'l') {
+        const lo = Math.max(prev.start + MIN_CLIP, s0 - in0); // the in point can't go before the footage starts
+        const t = Math.min(Math.max(snapTime(timeAtX(ev.clientX), [s0]), lo), c.end - MIN_CLIP);
+        c.in_point = Math.round((in0 + (t - s0)) * 1000) / 1000;
+        c.start = t; prev.end = t;
+        preview.seek(t);
+      } else {
+        let hi = next.end - MIN_CLIP;
+        const room = v.duration ? s0 + (v.duration - in0) : Infinity; // where its footage runs out
+        if (room >= e0) hi = Math.min(hi, room);
+        const t = Math.min(Math.max(snapTime(timeAtX(ev.clientX), [e0]), c.start + MIN_CLIP), hi);
+        c.end = t; next.start = t;
+        preview.seek(Math.max(c.start, t - 0.05));
+      }
+      c.manual = true;
       renderTimeline();
-      preview.seek(cut);
+      $('#tl-sel').textContent = `Clip ${i + 1} · ${clock(c.start)}–${clock(c.end)} (${(c.end - c.start).toFixed(1)} s) · ${playsText(c)}`;
     };
     drag(el, onMove, () => { if (moved) commitDrag(before); });
     return;
@@ -660,6 +876,7 @@ $('#tl-inner').addEventListener('pointerdown', (e) => {
     drag(el, onMove, () => {
       if (moved) { commitDrag(before); return; }
       ed.sel = i;
+      ed.frameSel = true;
       const seg = c.segment ?? segAt(c.start);
       if (seg >= 0) ed.seg = seg;
       const t = timeAtX(startX);
@@ -704,6 +921,74 @@ function commitDrag(before) {
   afterChange({ transcript: false, settings: false });
 }
 
+/* ---------- the clip in the player: select, crop ---------- */
+function selectClipFrame(i) {
+  ed.sel = i;
+  ed.frameSel = true;
+  ed.au = null;
+  if (ed.ov) { ed.ov = null; renderOvLane(); stage.draw(preview.time, true); }
+  const c = ed.clips[i];
+  const seg = c?.segment ?? segAt(c?.start ?? 0);
+  if (seg >= 0) ed.seg = seg;
+  renderTimeline();
+  if (ed.tab !== 'footage') setTab('footage'); else renderFootage();
+  clipStage.draw(true);
+}
+
+function startCrop(i = currentClipIndex()) {
+  const c = ed.clips[i];
+  if (!c || ed.locked) return;
+  preview.pause();
+  ed.sel = i;
+  ed.frameSel = true;
+  ed.cropping = i;
+  preview.cropping = i;
+  if (!(preview.time >= c.start && preview.time < c.end)) preview.seek(c.start + Math.min(0.5, (c.end - c.start) / 2));
+  $('#screen').classList.add('cropping');
+  preview.draw(true);
+  renderTimeline();
+  if (ed.tab !== 'footage') setTab('footage'); else renderFootage();
+}
+
+function endCrop(render = true) {
+  if (ed.cropping < 0) return;
+  ed.cropping = -1;
+  preview.cropping = -1;
+  $('#screen').classList.remove('cropping');
+  if (!render) return;
+  preview.draw(true);
+  if (ed.tab === 'footage') renderFootage();
+}
+
+function setCropAspect(k) {
+  ed.cropAspect = k;
+  const i = ed.cropping;
+  const c = ed.clips[i];
+  const r = c && preview.screenRect(c, null, i);
+  const ratio = clipStage.aspectRatio({ aspect: k, out: outSize() });
+  if (ratio && r) change(() => { fitCropAspect(ed.clips[i], ratio, r.size); ed.clips[i].manual = true; });
+  else clipStage.draw(true);
+}
+
+function frameText(c) {
+  const f = frameOf(c);
+  const parts = [];
+  if (f.crop_w < 0.999 || f.crop_h < 0.999) parts.push(`cropped to ${Math.round(f.crop_w * 100)}% × ${Math.round(f.crop_h * 100)}%`);
+  if (Math.abs(f.pos_x) > 1e-4 || Math.abs(f.pos_y) > 1e-4) parts.push('moved');
+  return parts.join(' · ');
+}
+
+/* the panel's zoom slider and labels follow a drag in the player without redrawing the panel */
+function syncFrameFields() {
+  const c = ed.clips[ed.cropping >= 0 ? ed.cropping : ed.sel];
+  const z = $('#fzoom');
+  if (!c || !z) return;
+  const pct = Math.round(frameOf(c).scale * 100);
+  if (document.activeElement !== z) z.value = pct;
+  $('#fz-val').textContent = `${pct}%`;
+  $('#fr-note').textContent = frameText(c);
+}
+
 /* ---------- clip actions ---------- */
 function currentClipIndex() {
   return ed.sel >= 0 ? ed.sel : clipAt(preview.time);
@@ -719,7 +1004,7 @@ function useVideo(videoId, card) {
       return;
     }
     const c = ed.clips[i >= 0 ? i : 0];
-    Object.assign(c, { video_id: videoId, in_point: 0, manual: true });
+    Object.assign(c, { video_id: videoId, in_point: 0, manual: true, ...FRAME_DEFAULT }); // a crop made for other footage
   });
 }
 
@@ -734,7 +1019,7 @@ function addAtPlayhead(videoId, card) {
     }
     const i = clipAt(t);
     const c = ed.clips[i];
-    if (t - c.start < MIN_CLIP * 2) { Object.assign(c, { video_id: videoId, in_point: 0, manual: true }); ed.sel = i; return; }
+    if (t - c.start < MIN_CLIP * 2) { Object.assign(c, { video_id: videoId, in_point: 0, manual: true, ...FRAME_DEFAULT }); ed.sel = i; return; }
     const added = { video_id: videoId, start: t, end: c.end, in_point: 0, segment: segAt(t) >= 0 ? segAt(t) : null, manual: true };
     c.end = t;
     ed.clips.splice(i + 1, 0, added);
@@ -770,7 +1055,7 @@ function moveClip(dir) {
   change(() => {
     const a = ed.clips[i];
     const b = ed.clips[j];
-    for (const k of ['video_id', 'in_point']) [a[k], b[k]] = [b[k], a[k]];
+    for (const k of ['video_id', 'in_point', ...FRAME_KEYS]) [a[k], b[k]] = [b[k], a[k]];
     a.manual = true; b.manual = true;
     ed.sel = j;
   });
@@ -836,8 +1121,21 @@ function renderFootage() {
         <div class="insp-ctl">
           <label class="inpoint">Plays from <b>${c.in_point.toFixed(1)} s</b> into the clip
             <input type="range" id="inpoint" min="0" max="${max.toFixed(1)}" step="0.1" value="${c.in_point}"></label>
+          <p class="muted small">${playsText(c).replace(/^p/, 'P')}.</p>
           ${pb.loop ? '<p class="muted small">The clip is shorter than its time on screen, so it loops.</p>'
     : pb.speed < 0.999 ? `<p class="muted small">Slowed to ${Math.round(pb.speed * 100)}% to fill its time.</p>` : ''}
+          <div class="frame-ctl">
+            <label class="inpoint">Zoom <b id="fz-val">${Math.round(frameOf(c).scale * 100)}%</b>
+              <input type="range" id="fzoom" min="${MIN_SCALE * 100}" max="400" step="1" value="${Math.round(frameOf(c).scale * 100)}"
+                title="Or select the clip in the player and scroll, pinch or drag a corner"></label>
+            <div class="btnrow">
+              <button class="btn small ${ed.cropping === i ? 'primary' : ''}" data-a="crop" title="Crop: pick the part of the picture to use (double-click the clip in the player)">${ed.cropping === i ? 'Done cropping' : 'Crop'}</button>
+              <button class="btn small" data-a="fit" title="Back to filling the frame, in the middle (keeps the crop)">Fit</button>
+              <button class="btn small ghost" data-a="frame-reset" ${isPlainFrame(c) ? 'disabled' : ''} title="No zoom, move or crop">Reset</button>
+            </div>
+            <p id="fr-note" class="muted small">${frameText(c)}</p>
+            <p class="muted small hint">Click the clip in the player to move it, drag a corner or scroll to zoom.</p>
+          </div>
           <div class="btnrow">
             <button class="btn small" data-a="split" title="Split at the playhead (S)">Split</button>
             <button class="btn small" data-a="left" ${i <= 0 ? 'disabled' : ''} title="Swap with the clip before">◀ Move</button>
@@ -963,6 +1261,16 @@ $('#tab-footage').addEventListener('input', (e) => {
     ed.search.q = e.target.value;
     clearTimeout(runSearch.timer);
     runSearch.timer = setTimeout(() => runSearch(), 300);
+  } else if (e.target.id === 'fzoom') {
+    const c = ed.clips[currentClipIndex()];
+    if (!c || ed.locked) return;
+    if (!ed.zoomBefore) ed.zoomBefore = snapshot();
+    c.scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, Number(e.target.value) / 100));
+    ed.frameSel = true;
+    if (!(preview.time >= c.start && preview.time < c.end)) preview.seek(c.start);
+    preview.draw();
+    clipStage.draw();
+    syncFrameFields();
   } else if (e.target.id === 'inpoint') {
     const c = ed.clips[currentClipIndex()];
     if (!c) return;
@@ -986,6 +1294,13 @@ $('#tab-footage').addEventListener('keydown', (e) => { onFocusEvent(e); });
 $('#tab-footage').addEventListener('change', (e) => {
   if (onFocusEvent(e)) return;
   if (e.target.id === 'lib-cat') { ed.search.category = e.target.value; runSearch(); }
+  if (e.target.id === 'fzoom' && ed.zoomBefore) {
+    const before = ed.zoomBefore;
+    ed.zoomBefore = null;
+    const c = ed.clips[currentClipIndex()];
+    if (c) c.manual = true;
+    commitDrag(before);
+  }
   if (e.target.id === 'inpoint' && ed.inpointBefore) {
     const before = ed.inpointBefore;
     ed.inpointBefore = null;
@@ -1007,7 +1322,15 @@ $('#tab-footage').addEventListener('click', async (e) => {
   if (!a) return;
   const act = a.dataset.a;
   if (act === 'split') splitClip();
-  else if (act === 'left') moveClip(-1);
+  else if (act === 'crop') { if (ed.cropping >= 0) endCrop(); else startCrop(); } else if (act === 'fit' || act === 'frame-reset') {
+    const i = currentClipIndex();
+    if (!ed.clips[i]) return;
+    change(() => {
+      const c = ed.clips[i];
+      if (act === 'fit') Object.assign(c, { scale: 1, pos_x: 0, pos_y: 0 }); else resetFrame(c);
+      c.manual = true;
+    });
+  } else if (act === 'left') moveClip(-1);
   else if (act === 'right') moveClip(1);
   else if (act === 'remove') removeClip();
   else if (act === 'own') {
@@ -1211,6 +1534,8 @@ function shiftKeyed(from, by) {
 /* ---------- Text & shapes panel ---------- */
 function selectOverlay(id) {
   ed.ov = id;
+  if (id) ed.au = null;
+  if (id) { ed.frameSel = false; if (ed.cropping >= 0) endCrop(false); clipStage.draw(true); }
   if (id && ed.tab !== 'overlays') setTab('overlays'); else if (ed.tab === 'overlays') renderOverlays(true);
   renderOvLane();
   stage.draw(preview.time, true);
@@ -1512,6 +1837,103 @@ $('#tab-overlays').addEventListener('focusout', (e) => {
   }
 });
 
+/* ---------- Audio panel: background audio ---------- */
+function selectSound(id) {
+  ed.au = id;
+  if (id) {
+    ed.frameSel = false;
+    if (ed.cropping >= 0) endCrop(false);
+    if (ed.ov) { ed.ov = null; renderOvLane(); }
+    preview.draw(true);
+  }
+  if (id && ed.tab !== 'audio') setTab('audio'); else if (ed.tab === 'audio') renderAudio(true);
+  renderAudioLane();
+}
+
+function renderAudio(force = false) {
+  const box = $('#tab-audio');
+  // don't redraw under the cursor while typing a number
+  if (!force && box.contains(document.activeElement) && document.activeElement.matches('input[type="number"]')) return;
+  box.innerHTML = panelHtml(sounds(), curSound(), { duration: ed.duration, busy: ed.auBusy });
+}
+
+function pickSound() {
+  if (ed.locked) { toast('Wait until the footage suggestions are done', { bad: true }); return; }
+  if (sounds().length >= MAX_SOUNDS) { toast(`A reel can have ${MAX_SOUNDS} background audio files`, { bad: true }); return; }
+  $('#au-file').click();
+}
+
+async function addSound(file) {
+  if (!file || ed.auBusy) return;
+  if (file.size > 200 * 1024 * 1024) { toast('Use a file under 200 MB', { bad: true }); return; }
+  const id = ed.id;
+  const form = new FormData();
+  form.append('sound', file, file.name);
+  const busy = (on) => { ed.auBusy = on; if (ed.open) { renderAudioLane(); if (ed.tab === 'audio') renderAudio(true); } };
+  busy(true);
+  try {
+    const r = await fetch(`${API}/projects/${id}/sounds`, { method: 'POST', body: form });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      // a server started before this was added doesn't know the address
+      throw new Error(data.detail === 'Not Found' ? 'Restart the app to finish updating it, then add the audio again' : data.detail || `Error ${r.status}`);
+    }
+    if (!ed.open || id !== ed.id) return; // another reel was opened meanwhile
+    const a = newSound(data, uid(), ed.duration);
+    change(() => { ed.settings.audio = [...sounds(), a]; });
+    if (curSound() !== a && sounds().includes(a)) selectSound(a.id);
+  } catch (err) { toast(err.message, { bad: true }); } finally { busy(false); }
+}
+
+function soundAction(act, id) {
+  const a = sounds().find((x) => x.id === id);
+  if (act === 'add') { pickSound(); return; }
+  if (!a) return;
+  const t = preview.time;
+  if (act === 'del') change(() => { ed.settings.audio = sounds().filter((x) => x !== a); });
+  else if (act === 'start-here') change(() => { a.start = Math.min(t, a.end - MIN_SOUND); normSound(a, ed.duration); });
+  else if (act === 'end-here') change(() => { a.end = t; normSound(a, ed.duration); });
+  else if (act === 'whole') change(() => { a.start = 0; a.end = ed.duration; normSound(a, ed.duration); });
+}
+
+$('#au-file').accept = ACCEPT;
+$('#au-file').addEventListener('change', (e) => { const f = e.target.files?.[0]; addSound(f).finally(() => { e.target.value = ''; }); });
+$('#au-add').addEventListener('click', pickSound);
+$('#tab-audio').addEventListener('click', (e) => {
+  const id = e.target.closest('[data-a-id]')?.dataset.aId;
+  const act = e.target.closest('[data-a-act]');
+  if (act) soundAction(act.dataset.aAct, id || ed.au);
+  else if (id) selectSound(id);
+});
+$('#tab-audio').addEventListener('input', (e) => {
+  const el = e.target;
+  const a = curSound();
+  if (!el.dataset.a || el.type === 'checkbox' || !a || ed.locked) return;
+  const v = Number(el.value);
+  if (el.value === '' || !Number.isFinite(v)) return;
+  if (!ed.auBefore) ed.auBefore = snapshot();
+  if (el.type === 'range') { // heard at once; the numbers wait until you leave the box
+    a[el.dataset.a] = v;
+    el.previousElementSibling.textContent = fmtSound(el.dataset.a, v);
+    renderAudioLane();
+    preview.syncSounds();
+  }
+});
+$('#tab-audio').addEventListener('change', (e) => {
+  const el = e.target;
+  const a = curSound();
+  if (!el.dataset.a || !a) return;
+  if (el.type === 'checkbox') { change(() => { a.loop = el.checked; normSound(a, ed.duration); }); return; }
+  const before = ed.auBefore;
+  ed.auBefore = null;
+  if (before) {
+    if (el.value !== '') a[el.dataset.a] = Number(el.value);
+    normSound(a, ed.duration);
+    commitDrag(before);
+  }
+  if (el.type === 'number') for (const x of $$('#tab-audio input[type="number"]')) x.value = +a[x.dataset.a].toFixed(2);
+});
+
 /* ---------- watermark: the channel name, faint, at the right middle (overlays.watermark_event on export) ---------- */
 let wmKey = '';
 function paintWatermark() {
@@ -1675,6 +2097,9 @@ $('#tab-look').addEventListener('change', (e) => {
 
 /* ---------- top bar ---------- */
 $('#play').addEventListener('click', () => preview.toggle());
+$('#range-split').addEventListener('click', splitRange);
+$('#range-cut').addEventListener('click', cutRange);
+$('#range-clear').addEventListener('click', clearRange);
 $('#undo').addEventListener('click', undo);
 $('#redo').addEventListener('click', redo);
 $('#ed-name').addEventListener('change', async (e) => {
@@ -1740,6 +2165,17 @@ document.addEventListener('keydown', (e) => {
     }
   }
   if (mod) return;
+  if (curSound()) {
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); soundAction('del', ed.au); return; }
+    if (e.key === 'Escape') { selectSound(null); return; }
+  }
+  // a stretch of the timeline, the crop box, the clip's frame in the player
+  if (ed.range && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); cutRange(); return; }
+  if (ed.cropping >= 0 && (e.key === 'Enter' || e.key === 'Escape')) { e.preventDefault(); endCrop(); return; }
+  if (e.key === 'Escape') {
+    if (ed.range) { clearRange(); return; }
+    if (ed.frameSel) { ed.frameSel = false; clipStage.draw(true); return; }
+  }
   if (e.key === ' ') { e.preventDefault(); preview.toggle(); } else if (e.key === 'Delete' || e.key === 'Backspace') { if (ed.sel >= 0) { e.preventDefault(); removeClip(); } } else if (e.key.toLowerCase() === 's') splitClip();
   else if (e.key === 'ArrowLeft') preview.seek(preview.time - (e.shiftKey ? 5 : 1));
   else if (e.key === 'ArrowRight') preview.seek(preview.time + (e.shiftKey ? 5 : 1));

@@ -162,8 +162,10 @@ def find(q: str = Query("", max_length=300), topic: str = Query("", max_length=3
             found[k] = _sorted(found[k], sort)
     show = {k: found[k][at:at + size] if kind in KINDS else found[k][:FIRST[k]] for k in kinds}
     said = {k: search.moments_in(k, [d for _, d, _ in show[k]], looked) for k in ("talks", "posts") if k in show}
+    # a topic that nothing here is really about: the page says so, or what only mentions it looks like an answer
+    thin = bool(u.topics) and not number and not any(v and max(x[0] for x in v) >= search.GOOD for k, v in found.items() if k != "footage")
     best = None
-    if kind not in KINDS and not number and looked and not sort:
+    if kind not in KINDS and not number and looked and not sort and not thin:
         tops = [found[k][0] for k in ("talks", "posts", "footage") if found[k]]
         top = next((t for t in tops if t[0] >= search.GOOD), None)
         if top:
@@ -178,6 +180,7 @@ def find(q: str = Query("", max_length=300), topic: str = Query("", max_length=3
         "unsure": bool(u.words) and not number and not more and not off and (not u.topics or len(u.words) >= 2),
         "totals": {k: len(v) for k, v in found.items()},
         "strong": {k: sum(x[0] >= search.STRONG for x in v) for k, v in found.items()},
+        "thin": thin,
         "best": best,
         "items": {k: [_item(s, d, y, said.get(k, {}).get(d.id)) for s, d, y in v] for k, v in show.items()},
     }

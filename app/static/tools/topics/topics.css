@@ -233,3 +233,4 @@ a.btn.primary { color: var(--accent-ink); }
 .hear:hover { color: var(--accent); }
 @media (max-width: 720px) { .ear, .plan { flex-wrap: wrap; } .ear-text { flex-basis: 100%; } .plan-what { flex-basis: 55%; } }
 [data-ear-box] + .note { margin: 12px 0 0; }
+.thin { margin: 0 0 18px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink-2); font-size: 14px; }

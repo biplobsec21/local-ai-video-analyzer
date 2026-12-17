@@ -119,6 +119,7 @@ class SearchTest(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         meaning_mod._asked.cache_clear()
+        search._counts.cache_clear()
         p = mock.patch.object(routes.scholars, "scholars", lambda: PEOPLE)
         p.start()
         self.addCleanup(p.stop)
@@ -338,6 +339,21 @@ class SearchTest(unittest.TestCase):
             self.assertIn(name, new)
         self.assertNotIn(b"gemma3", new)
         self.assertFalse(fix.repair(dst, again))  # only once
+
+    def test_quoting_a_chapter_is_not_about_the_topic(self):
+        self.talk(81, 1, "Be Good to Your Parents", "Allah says so in Surah Al-Isra.", "In Surah Isra, chapter 17. In Surat At-Tawbah too. Listen to your mother", 40)
+        self.talk(82, 1, "Up Through the Heavens", "The Prophet's night journey.", "This was Isra and Mi'raj. He rode the Buraq", 40)
+        self.talk(83, 1, "Open the Book", "Why we recite Surah Al-Kahf.", "Read Surah Al-Kahf. Every week", 40)
+        ids = lambda q: [x["id"] for x in self.find(q)["items"]["talks"]]
+        self.assertEqual(ids("Shab-e-Meraj (Isra and Miraj)"), [82])
+        self.assertFalse(self.find("shab e meraj")["thin"])
+        self.assertTrue(self.find("divorce")["thin"])
+        self.assertEqual(ids("isra"), [82])  # still understood when it is searched
+        self.assertNotIn(81, ids("tawbah"))
+        self.talk(84, 1, "A Word From Omar Suleiman", "Good advice.", "It is in Abu Dawud. Remember it", 40)
+        self.assertNotIn(84, ids("umar") + ids("prophet sulaiman"))
+        self.assertIn(83, ids("surah kahf"))  # there the chapter is the topic
+        self.assertEqual(search.counts()["shab-e-meraj"], 1)
 
     def test_collections(self):
         self.post(1, "Ramadan night")

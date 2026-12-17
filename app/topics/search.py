@@ -6,6 +6,7 @@ naming it add a little. With two topics, what is about both comes before what is
 
 import json
 import math
+import re
 from collections.abc import Callable, Iterable
 from contextlib import closing
 from dataclasses import dataclass
@@ -37,14 +38,35 @@ class Want:
     written: tuple[tuple[str, str], ...] = ()  # (as compared, as written) of said and seen
     guess: bool = False  # suggested by the AI: any one of these will do
     extra: bool = False  # nice to have: raises what has it, and isn't missed where it is absent
+    other: re.Pattern | None = None  # what has the name in it but is something else, such as a chapter of the Quran: quoting
+    # Surah Al-Isra isn't talking about Shab-e-Meraj
+
+
+SURAH = r" (?:surah|surat|sura|suratul|surahtul|سوره|সূরা|সুরা) (?:(?:al|a|an|ar|at|az|ad|adh|ash|ul) )?"
+
+
+def _other(names: tuple[str, ...], others: tuple[str, ...], chapters: bool) -> re.Pattern | None:
+    parts = [re.escape(o[:-1]) for o in others]
+    if chapters:
+        parts.append(f"{SURAH}(?:{'|'.join(re.escape(n.strip()) for n in names)})")
+    return re.compile(f"(?:{'|'.join(parts)})(?= )") if parts else None
+
+
+def without_others(text: str, w: Want) -> str:
+    return w.other.sub(" ", text) if w.other else text
+
+
+def named(text: str, w: Want) -> bool:
+    return any(n in text for n in w.names) and (not w.other or any(n in without_others(text, w) for n in w.names))
 
 
 @lru_cache(maxsize=512)
 def topic_want(tid: str, weight: float = 1.0, guess: bool = False) -> Want:
     t = TOPICS[tid]
     once = lambda xs: tuple(dict.fromkeys(f for x in xs if len(f := flat(x)) > 2))
-    return Want(t.name, once(t.names), once(t.said), once(t.seen), t.filed, weight,
-                tuple((flat(x), x) for x in (*t.said, *t.seen)), guess)
+    names = once(t.names)
+    return Want(t.name, names, once(t.said), once(t.seen), t.filed, weight,
+                tuple((flat(x), x) for x in (*t.said, *t.seen)), guess, other=_other(names, once(t.others), t.group != "quran"))
 
 
 def wants(u: Understood, also: Iterable[str] = ()) -> list[Want]:
@@ -70,21 +92,25 @@ def _sure(parts: Iterable[float]) -> float:
 def _score(d: Doc, w: Want) -> tuple[float, dict]:
     """(how much it is about this, what that is based on)"""
     everything = d.all
+    title, tags, summary, body = d.title, d.tags, d.summary, d.body
     here = [n for n in w.names if n in everything]
+    if here and w.other and w.other.search(everything):
+        title, tags, summary, body = (without_others(x, w) for x in (title, tags, summary, body))
+        here = [n for n in here if any(n in x for x in (title, tags, summary, body))]
     why: dict = {}
     written = dict(w.written)
     parts = []
     if here:
-        if any(n in d.title for n in here):
+        if any(n in title for n in here):
             parts.append(TITLE)
             why["title"] = True
-        if any(n in d.summary for n in here):
+        if any(n in summary for n in here):
             parts.append(SUMMARY if d.kind != "posts" else 0.5)
             why["summary"] = True
-        if any(n in d.tags for n in here):
+        if any(n in tags for n in here):
             parts.append(TAGS)
             why["tags"] = True
-        times = sum(d.body.count(n) for n in here if not any(n != o and n in o for o in here))
+        times = sum(body.count(n) for n in here if not any(n != o and n in o for o in here))
         if times and d.kind != "moments":
             per = times / max(1.0, d.size / 150)  # about a minute of talking
             parts.append(min(SAID_MOST, SAID_FIRST + 0.1 * math.log2(1 + times) + 0.14 * min(per, 2)))
@@ -215,7 +241,7 @@ def _sentence(segs: list[dict], looked: list[Want]) -> dict | None:
     plain = [flat(s.get("text")) for s in segs]
     for i, s in enumerate(segs):
         both = plain[i] + (plain[i + 1][1:] if i + 1 < len(segs) else " ")
-        points = sum((1 + 0.5 * (n in plain[i])) * w.weight for w in looked for n in w.names if n in both)
+        points = sum((1 + 0.5 * (n in plain[i])) * w.weight for w in looked for n in w.names if n in both and named(both, w))
         points += sum(0.4 * w.weight for w in looked for n in w.said if n in both)
         if points and (not best or points > best[0]):
             best = (points, i)
@@ -234,7 +260,7 @@ def counts(scholar: int | None = None) -> dict[str, int]:
 @lru_cache(maxsize=32)
 def _counts(_version: int, scholar: int) -> dict[str, int]:
     heads = [d.title + d.summary for d in list(index.docs["talks"].values()) if not scholar or d.extra["scholar_id"] == scholar]
-    return {tid: sum(any(n in h for n in topic_want(tid).names) for h in heads) for tid in TOPICS}
+    return {tid: sum(named(h, topic_want(tid)) for h in heads) for tid in TOPICS}
 
 
 def file_number(q: str) -> str | None:

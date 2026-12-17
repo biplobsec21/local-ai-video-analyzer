@@ -242,7 +242,9 @@ function render() {
   }
   const tab = (k, name, n) => `<button type="button" data-kind="${k}" aria-pressed="${state.kind === k}">${name} <em>${num(n)}</em></button>`;
   const strip = `<div class="tabs" role="group" aria-label="Show">${tab('', 'Best of all', all)}${KINDS.filter(([k]) => r.totals[k]).map(([k, n]) => tab(k, n, r.totals[k])).join('')}</div>`;
-  const tabs = `${strip}${filtersHTML()}`;
+  const asked = r.understood.topics.filter((t) => !t.suggested).map((t) => t.name).join(' and ');
+  const thin = r.thin && asked ? `<p class="thin"><b>Nothing ${filtered() || state.scholar ? 'found here' : 'in your library'} is really about ${esc(asked)} yet.</b> What you see below only mentions it or suits it as background.</p>` : '';
+  const tabs = `${strip}${filtersHTML()}${thin}`;
   if (state.kind) {
     const items = r.items[state.kind];
     $('#view').innerHTML = `${tabs}${NOTE[state.kind] ? `<p class="muted note">${NOTE[state.kind]}</p>` : ''}${state.kind === 'posts' ? `<div data-ear-box>${earHTML()}</div>` : ''}

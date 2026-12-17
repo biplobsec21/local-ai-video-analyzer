@@ -4,7 +4,9 @@ One line per topic:  id | Name | group | names | said | seen | scholar topics | 
 
 names   what it is called: English, and Arabic, Bangla and Urdu as they are written in Latin letters and in their own
         script. A search for any of them, or for something that sounds like it, is about this topic, and a talk that
-        says one is too. "?" in front: only understood in a search, because in a talk it often means something else.
+        says one is too, unless it only names the chapter of the Quran ("Surah At-Tawbah says..." is not about
+        repentance); that counts for the topics of the group quran alone. "?" in front: only understood in a search, because in a talk it often means something else.
+        "!" in front: something else that has the name in it ("!abu dawud", a book of hadith).
 said    what is said when somebody talks about it without naming it; counts less than a name
 seen    what footage that suits it shows
 scholar topics   the topics Scholars files such a talk under (scholars/insight.py), a small push
@@ -40,7 +42,7 @@ dhul-hijjah | First ten days of Dhul Hijjah | days | dhul hijjah, dhul hijja, zu
 arafah | Day of Arafah | days | arafah, arafat, day of arafah, day of arafat, আরাফাত, আরাফা, عرفة | standing at arafah, expiates the sins of two years, dhul hijjah | mountain, pilgrims, desert, crowd | hajj_and_umrah | 12-9
 shab-e-barat | Shab-e-Barat (15 Shaban) | days | shab e barat, shab e baraat, shabe barat, shobe borat, middle of shaban, mid shaban, 15th of shaban, fifteenth of shaban, nisf shaban, শবে বরাত, ليلة النصف من شعبان, شب برات, ?laylatul barat | shaban, night of forgiveness | night sky, moon, mosque at night, person praying | ramadan_and_fasting | 8-15
 shaban | Month of Shaban | days | shaban, shabaan, sha ban, month of shaban, শাবান, شعبان | preparing for ramadan, fasted most of shaban | crescent moon, mosque | ramadan_and_fasting | 8-1
-shab-e-meraj | Shab-e-Meraj (Isra and Miraj) | days | isra and miraj, isra wal miraj, isra, al isra, miraj, meraj, shab e meraj, shab e miraj, shobe meraj, night journey, শবে মেরাজ, মেরাজ, الإسراء والمعراج, معراج | al aqsa, buraq, seven heavens, sidratul muntaha | night sky, stars, dome of the rock, galaxy, mosque at night | prophet_and_sunnah | 7-27
+shab-e-meraj | Shab-e-Meraj (Isra and Miraj) | days | isra and miraj, isra wal miraj, isra wa al miraj, isra miraj, ?isra, ?al isra, miraj, meraj, shab e meraj, shab e miraj, shobe meraj, during the night journey, on the night journey, prophets night journey, ?night journey, শবে মেরাজ, মেরাজ, الإسراء والمعراج, معراج | al aqsa, buraq, seven heavens, sidratul muntaha | night sky, stars, dome of the rock, galaxy, mosque at night | prophet_and_sunnah | 7-27
 muharram | Muharram and the Islamic new year | days | muharram, moharram, islamic new year, hijri new year, new hijri year, মহররম, محرم | month of allah, hijrah, sacred month | crescent moon, desert, sunrise | ramadan_and_fasting | 1-1
 ashura | Ashura | days | ashura, ashoora, aashura, day of ashura, 10th of muharram, tenth of muharram, আশুরা, عاشوراء | muharram, musa and pharaoh, husayn, karbala | sea, desert, sunrise | ramadan_and_fasting | 1-10
 rabi-al-awwal | Birth of the Prophet (Rabi al-Awwal) | days | rabi al awwal, rabiul awwal, mawlid, milad, milad un nabi, eid e miladunnabi, birth of the prophet, prophets birthday, মিলাদুন্নবী, রবিউল আউয়াল, المولد النبوي, ربيع الأول | born in makkah, year of the elephant | madinah, green dome, mosque | prophet_and_sunnah | 3-12
@@ -170,9 +172,9 @@ isa | Prophet Isa (Jesus) | people | jesus, isa, prophet isa, jesus christ, jesu
 maryam | Maryam (Mary) | people | maryam, mariam, virgin mary, maryam alayhas salam, মরিয়ম, مريم, ?mary | mother of isa, palm tree, chosen above women | palm tree, dates, desert | prophets_and_history, women |
 yunus | Prophet Yunus (Jonah) | people | yunus, prophet yunus, jonah, younus, belly of the whale, ইউনুস, يونس, ?whale | la ilaha illa anta subhanaka, three darknesses | whale, ocean, storm, underwater | prophets_and_history, dua_and_dhikr |
 ayyub | Prophet Ayyub (Job) | people | ayyub, ayub, prophet ayyub, ayoub, আইয়ুব, أيوب | lost his health wealth and children, adversity has touched me | water, nature | prophets_and_history, patience_and_hardship |
-sulaiman-dawud | Prophets Dawud and Sulaiman | people | sulaiman, sulayman, suleiman, solomon, dawud, dawood, prophet david, bilqis, সুলাইমান, দাউদ, سليمان, داود | understood the birds, ant, hoopoe, kingdom | birds, ant, palace, wind | prophets_and_history |
-abu-bakr | Abu Bakr | people | abu bakr as siddiq, abu bakr siddiq, abu bakr, abubakar, আবু বকর, أبو بكر | cave of thawr, first caliph, siddiq | desert, cave | prophets_and_history |
-umar | Umar ibn al-Khattab | people | umar, umar ibn al khattab, umar bin khattab, omar ibn al khattab, omar, ওমর, উমর, عمر بن الخطاب | second caliph, shaytan takes another path | desert, night, city | prophets_and_history |
+sulaiman-dawud | Prophets Dawud and Sulaiman | people | sulaiman, sulayman, suleiman, solomon, dawud, dawood, prophet david, bilqis, !omar suleiman, !abu dawud, !abu dawood, সুলাইমান, দাউদ, سليمان, داود | understood the birds, ant, hoopoe, kingdom | birds, ant, palace, wind | prophets_and_history |
+abu-bakr | Abu Bakr | people | abu bakr as siddiq, abu bakr siddiq, abu bakr, abubakar, !abu bakr zoud, আবু বকর, أبو بكر | cave of thawr, first caliph, siddiq | desert, cave | prophets_and_history |
+umar | Umar ibn al-Khattab | people | umar, umar ibn al khattab, umar bin khattab, omar ibn al khattab, omar, !omar suleiman, ওমর, উমর, عمر بن الخطاب | second caliph, shaytan takes another path | desert, night, city | prophets_and_history |
 uthman-ali | Uthman and Ali | people | uthman, uthman ibn affan, usman, ali ibn abi talib, ali radiallahu anhu, hazrat ali, উসমান, আলী, عثمان, علي بن أبي طالب | angels are shy, lion of allah | desert, quran | prophets_and_history |
 companions | The companions | people | companions, ?companion, sahaba, sahabah, sahabi, sahabas, bilal, khalid ibn al walid, abu hurairah, সাহাবা, صحابة | battle of badr, battle of uhud, ansar, muhajirun | desert, camel, horse, sword | prophets_and_history |
 women-companions | Khadijah, Aisha and Fatimah | people | khadijah, khadija, aisha, aishah, ayesha, fatimah, fatima, mothers of the believers, খাদিজা, আয়েশা, ফাতিমা, خديجة, عائشة, فاطمة | first to believe, daughter of the prophet | madinah, desert | prophets_and_history, women |
@@ -182,7 +184,7 @@ dawah | Giving dawah | dawah | dawah, dawat, daee, daees, dai, call people to is
 converts | Accepting Islam | dawah | convert, converts, converted to islam, revert, reverts, accept islam, accepted islam, embrace islam, embraced islam, take shahada, take your shahada, নওমুসলিম, ইসলাম গ্রহণ, اعتنق الإسلام, ?shahada, ?becoming muslim, ?new muslim, ?converting | bear witness, why i became muslim | mosque, crowd, light | other_religions |
 christianity | Christianity and the Bible | dawah | christianity, christian, christians, bible, trinity, gospel, church, old testament, new testament, খ্রিস্টান, বাইবেল, إنجيل, نصارى | jesus never said i am god, father is greater than i, verse of the bible | church, book, cross | other_religions |
 hinduism | Hinduism and idol worship | dawah | hindu, hindus, hinduism, vedas, veda, upanishad, bhagavad gita, vedic, হিন্দু, هندوس | na tasya pratima asti, one god without images | temple, statue | other_religions |
-atheism | Atheism and proof of God | dawah | atheist, atheists, atheism, does god exist, existence of god, proof of god, existence of allah, evolution, darwin, নাস্তিক, ملحد, إلحاد, ?nastik, ?who created god, ?is god real | who created the universe, big bang, something from nothing | galaxy, stars, earth, dna | other_religions, belief |
+atheism | Atheism and proof of God | dawah | atheist, atheists, atheism, does god exist, existence of god, proof of god, existence of allah, evolution, darwin, !media evolution, নাস্তিক, ملحد, إلحاد, ?nastik, ?who created god, ?is god real | who created the universe, big bang, something from nothing | galaxy, stars, earth, dna | other_religions, belief |
 science | Science and the Quran | dawah | quran and science, quran and modern science, science and the quran, scientific miracles, scientific miracle, modern science, embryology, বিজ্ঞান, الإعجاز العلمي, ?science, ?scientific, ?miracle of the quran, ?space | big bang, mountains as pegs, seas do not mix, expanding universe | galaxy, earth, ocean, dna, laboratory | other_religions, quran |
 misconceptions | Misconceptions about Islam | dawah | misconceptions, misconception, terrorism, terrorist, terrorists, jihad, polygamy, islam and peace, why do muslims, جهاد, جہاد, ?peace, ?is islam violent, ?four wives | spread by the sword, media, most common questions | news, crowd, city | other_religions |
 question-answer | Questions answered | dawah | question and answer, questions and answers, prashna, প্রশ্ন উত্তর, فتوى, ?questions, ?question, ?q and a, ?fatwa, ?ask the sheikh | my question is, the brother asked, the sister asked, good question | crowd, microphone | halal_and_haram, other_religions |
@@ -196,6 +198,7 @@ class Topic:
     group: str
     names: tuple[str, ...]  # called this in talks and in searches
     asks: tuple[str, ...]   # called this in searches only
+    others: tuple[str, ...]  # not this, though the name is in it
     said: tuple[str, ...]
     seen: tuple[str, ...]
     filed: tuple[str, ...]  # scholars/insight.py TOPICS
@@ -211,8 +214,9 @@ def _read(line: str) -> Topic:
     cells += [""] * (8 - len(cells))
     tid, name, group, names, said, seen, filed, when = cells
     called = _list(names)
-    return Topic(tid, name, group, tuple(n for n in called if not n.startswith("?")),
-                 tuple(n[1:] for n in called if n.startswith("?")),
+    return Topic(tid, name, group, tuple(n for n in called if n[0] not in "?!"),
+                 tuple(n[1:] for n in called if n[0] == "?"),
+                 tuple(n[1:] for n in called if n[0] == "!"),
                  tuple(_list(said)), tuple(_list(seen)), tuple(_list(filed)), when)
 
 

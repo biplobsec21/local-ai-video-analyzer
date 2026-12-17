@@ -11,6 +11,7 @@ function rgba(hex, alpha) {
   return `rgb(${n >> 16} ${(n >> 8) & 255} ${n & 255} / ${alpha})`;
 }
 const ZOOM = 0.08;
+const CROP_INSET = 0.86; // the picture's size while its crop is edited
 const DRIFT = 0.3;
 
 /* How a clip fills its time: same rule as timeline.playback() on the server. */
@@ -20,6 +21,39 @@ export function playback(clip, sourceDuration, extra = 0) {
   if (!sourceDuration || available >= span) return { speed: 1, loop: false };
   if (available >= span * MIN_SPEED) return { speed: available / span, loop: false };
   return { speed: 1, loop: true };
+}
+
+/* Background audio: where in its file it is at time t of the reel, and how loud (audio.mix_graph on the server). */
+export function soundPosition(a, t) {
+  const at = a.in_point + t - a.start;
+  return a.loop ? at % a.length : at;
+}
+export function soundGain(a, t, duration) {
+  const end = Math.min(a.end, duration);
+  const span = end - a.start;
+  const into = Math.min(a.fade_in, span);
+  const out = Math.min(a.fade_out, span);
+  let g = a.volume / 100;
+  if (into > 0) g *= Math.min(1, Math.max(0, (t - a.start) / into));
+  if (out > 0) g *= Math.min(1, Math.max(0, (end - t) / out));
+  return g;
+}
+
+/* Where a clip sits in the frame: the same keys and sums as framing.py on the server (clean() and rect()). */
+export const FRAME_DEFAULT = { scale: 1, pos_x: 0, pos_y: 0, crop_x: 0, crop_y: 0, crop_w: 1, crop_h: 1 };
+export const FRAME_KEYS = Object.keys(FRAME_DEFAULT);
+export const frameOf = (clip) => Object.fromEntries(FRAME_KEYS.map((k) => [k, Number.isFinite(clip?.[k]) ? clip[k] : FRAME_DEFAULT[k]]));
+export const isPlainFrame = (clip) => FRAME_KEYS.every((k) => Math.abs(frameOf(clip)[k] - FRAME_DEFAULT[k]) < 1e-6);
+
+/* The cropped picture on the frame, in output px (it may reach past the frame); s: source px -> output px. */
+export function frameRect(f, srcW, srcH, outW, outH, fit) {
+  const cw = f.crop_w * srcW;
+  const ch = f.crop_h * srcH;
+  const base = fit === 'fill' ? Math.max(outW / cw, outH / ch) : Math.min(outW / cw, outH / ch);
+  const s = base * f.scale;
+  const width = cw * s;
+  const height = ch * s;
+  return { left: outW / 2 + f.pos_x * outW - width / 2, top: outH / 2 + f.pos_y * outH - height / 2, width, height, s };
 }
 
 export function sourceTime(clip, t, sourceDuration) {
@@ -40,14 +74,17 @@ export class Preview {
     this.active = 0;
     this.t = 0;
     this.playing = false;
+    this.sounds = new Map(); // the background audio's players, by id
     this.groupKey = null;
     this.onTime = () => {};
     this.onPlayState = () => {};
     this.ctx = els.backdrop.getContext('2d');
+    this.cropping = -1; // the clip whose crop is being edited: shown whole, uncropped
     for (const s of this.slots) {
       s.el.muted = true;
       s.el.addEventListener('seeked', () => this.draw());
       s.el.addEventListener('loadeddata', () => this.draw());
+      s.el.addEventListener('loadedmetadata', () => this.draw(true));
     }
     els.audio.addEventListener('ended', () => this.pause());
     this.loop = this.loop.bind(this);
@@ -62,6 +99,7 @@ export class Preview {
     this.t = 0;
     for (const s of this.slots) { s.el.removeAttribute('src'); s.el.load(); s.vid = null; s.idx = -1; }
     this.groupKey = null;
+    this.dropSounds();
   }
 
   play() {
@@ -70,12 +108,14 @@ export class Preview {
     this.els.audio.currentTime = this.t;
     this.els.audio.play().catch(() => {});
     this.playing = true;
+    this.syncSounds(true);
     this.onPlayState(true);
   }
 
   pause() {
     this.els.audio.pause();
     this.playing = false;
+    this.syncSounds();
     for (const s of this.slots) s.el.pause();
     this.onPlayState(false);
   }
@@ -97,6 +137,45 @@ export class Preview {
       this.onTime(this.t);
     }
     requestAnimationFrame(this.loop);
+  }
+
+  dropSounds(keep = []) {
+    for (const [id, s] of this.sounds) {
+      if (keep.some((a) => a.id === id && a.url === s.url)) continue;
+      s.el.pause();
+      s.el.removeAttribute('src');
+      s.el.load();
+      this.sounds.delete(id);
+    }
+  }
+
+  /* Keep the background audio in step with the narration. `pressed`: play was just pressed, when the browser lets
+     every player start; the ones whose time hasn't come stop again at once and may then start by themselves later. */
+  syncSounds(pressed = false) {
+    const { sounds = [], duration } = this.get();
+    const t = this.t;
+    this.dropSounds(sounds);
+    for (const a of sounds) {
+      let s = this.sounds.get(a.id);
+      if (!s) {
+        s = { url: a.url, el: new Audio(a.url) };
+        s.el.preload = 'auto';
+        this.sounds.set(a.id, s);
+      }
+      const { el } = s;
+      el.loop = a.loop;
+      el.volume = Math.min(1, Math.max(0, soundGain(a, t, duration)));
+      if (pressed && el.paused) el.play().catch(() => {});
+      const want = soundPosition(a, t);
+      if (!this.playing || t < a.start || t >= Math.min(a.end, duration) || (!a.loop && want > a.length - 0.05)) {
+        if (!el.paused) el.pause();
+        continue;
+      }
+      let off = Math.abs(el.currentTime - want);
+      if (a.loop) off = Math.min(off, Math.abs(a.length - off));
+      if (el.readyState >= 1 && !el.seeking && off > (el.paused ? 0.04 : DRIFT)) el.currentTime = want;
+      if (el.paused) el.play().catch(() => {});
+    }
   }
 
   clipIndexAt(t) {
@@ -129,6 +208,7 @@ export class Preview {
     const i = this.clipIndexAt(t);
     const look = catalog?.looks?.[settings.look]?.css || 'none';
     const blur = settings.fit === 'blur';
+    this.syncSounds();
     this.els.screen.classList.toggle('fit-blur', blur);
     this.els.nofootage.hidden = i >= 0;
     if (i < 0) {
@@ -166,11 +246,11 @@ export class Preview {
     this.sync(cur, clip, t, this.playing);
     for (const s of this.slots) {
       s.el.style.filter = look;
-      s.el.style.objectFit = blur ? 'contain' : 'cover';
       if (s.idx >= 0 && clips[s.idx]) {
         const c = clips[s.idx];
-        const p = settings.motion === 'zoom' ? Math.min(1, Math.max(0, (t - c.start) / Math.max(0.1, c.end - c.start))) : 0;
-        s.el.style.transform = `scale(${1 + ZOOM * p})`;
+        const p = settings.motion === 'zoom' && this.cropping !== s.idx
+          ? Math.min(1, Math.max(0, (t - c.start) / Math.max(0.1, c.end - c.start))) : 0;
+        this.place(s, c, 1 + ZOOM * p);
       }
     }
     // Load the next clip behind this one shortly before it is needed.
@@ -181,23 +261,90 @@ export class Preview {
       this.sync(other, next, next.start, false);
       other.el.style.opacity = 0;
     }
-    if (blur) this.drawBackdrop(cur.el, look);
+    if (blur) this.drawBackdrop(cur.el, look, clip);
     this.drawSubs(t);
     this.afterDraw?.(t, force); // the text and shapes over the video (overlays.js)
     if (duration && t >= duration) this.pause();
   }
 
-  drawBackdrop(el, look) {
+  /* The size of a clip's source picture: the loaded video's, else the library's. */
+  sourceSize(slot, clip) {
+    const el = slot?.el;
+    if (el && slot.vid === clip.video_id && el.readyState >= 1 && el.videoWidth) return [el.videoWidth, el.videoHeight];
+    const v = this.get().videos[clip.video_id] || {};
+    return v.width && v.height ? [v.width, v.height] : null;
+  }
+
+  /* The clip's rect on screen, in screen px (null until the source's size is known). While its crop is edited it
+     shows whole, fitted inside the frame. */
+  screenRect(clip, slot = null, index = -1) {
+    const { settings } = this.get();
+    const size = this.sourceSize(slot || this.slots.find((s) => s.idx === index && s.vid === clip.video_id)
+      || this.slots.find((s) => s.vid === clip.video_id), clip);
+    if (!size) return null;
+    const out = this.outSize();
+    const k = this.els.screen.clientWidth / out.width;
+    const cropping = index >= 0 && index === this.cropping;
+    const f = cropping ? { ...FRAME_DEFAULT } : frameOf(clip);
+    const r = frameRect(f, size[0], size[1], out.width, out.height, cropping ? 'blur' : settings.fit);
+    if (cropping) { // a margin round the picture, so the crop box's edges and handles are clear of the frame's corners
+      const m = CROP_INSET;
+      Object.assign(r, { left: out.width / 2 + (r.left - out.width / 2) * m, top: out.height / 2 + (r.top - out.height / 2) * m,
+        width: r.width * m, height: r.height * m });
+    }
+    return { left: r.left * k, top: r.top * k, width: r.width * k, height: r.height * k, k, size, frame: f };
+  }
+
+  outSize() {
+    const { settings, catalog } = this.get();
+    return catalog?.aspects?.[settings.aspect] || { width: 1080, height: 1920 };
+  }
+
+  /* Lay a slot's video where its clip sits: sized to the whole source, cut to the crop with clip-path, so moving
+     and zooming never reloads anything. `zoom` is the gentle zoom (Ken Burns), around the frame's centre. */
+  place(slot, clip, zoom) {
+    const el = slot.el;
+    const r = this.screenRect(clip, slot, slot.idx);
+    if (!r) { // not known yet: the plain fit
+      el.style.cssText = `filter:${el.style.filter};opacity:${el.style.opacity};z-index:${el.style.zIndex};transition:${el.style.transition}`;
+      el.style.objectFit = this.get().settings.fit === 'blur' ? 'contain' : 'cover';
+      el.style.transform = `scale(${zoom})`;
+      return;
+    }
+    const f = r.frame;
+    // the whole source picture, placed so that its crop lands on r
+    const sw = r.width / f.crop_w;
+    const sh = r.height / f.crop_h;
+    const left = r.left - f.crop_x * sw;
+    const top = r.top - f.crop_y * sh;
+    const st = el.style;
+    st.objectFit = 'fill';
+    st.inset = 'auto';
+    st.left = `${left}px`;
+    st.top = `${top}px`;
+    st.width = `${sw}px`;
+    st.height = `${sh}px`;
+    const pct = (v) => `${(v * 100).toFixed(4)}%`;
+    st.clipPath = isPlainFrame(f) ? '' : `inset(${pct(f.crop_y)} ${pct(1 - f.crop_x - f.crop_w)} ${pct(1 - f.crop_y - f.crop_h)} ${pct(f.crop_x)})`;
+    st.transformOrigin = `${this.els.screen.clientWidth / 2 - left}px ${this.els.screen.clientHeight / 2 - top}px`;
+    st.transform = zoom !== 1 ? `scale(${zoom})` : '';
+  }
+
+  drawBackdrop(el, look, clip) {
     const c = this.els.backdrop;
     if (c.width !== 180) { c.width = 180; c.height = Math.round(180 * (this.els.screen.clientHeight / Math.max(1, this.els.screen.clientWidth))); }
     if (el.readyState < 2) return;
     this.ctx.filter = `blur(10px) ${look === 'none' ? '' : look}`;
-    const vw = el.videoWidth || 1;
-    const vh = el.videoHeight || 1;
+    // the clip's cropped picture, filling the frame (as the export's blurred background)
+    const f = frameOf(clip);
+    const sx = f.crop_x * (el.videoWidth || 1);
+    const sy = f.crop_y * (el.videoHeight || 1);
+    const vw = f.crop_w * (el.videoWidth || 1);
+    const vh = f.crop_h * (el.videoHeight || 1);
     const scale = Math.max(c.width / vw, c.height / vh) * 1.1;
     const w = vw * scale;
     const h = vh * scale;
-    this.ctx.drawImage(el, (c.width - w) / 2, (c.height - h) / 2, w, h);
+    this.ctx.drawImage(el, sx, sy, vw, vh, (c.width - w) / 2, (c.height - h) / 2, w, h);
   }
 
   /* ---------- making the text stand out: the curves of subtitles.fx() on the server ---------- */

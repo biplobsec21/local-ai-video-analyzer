@@ -243,6 +243,7 @@ Use the [benchmark tool](bench/README.md) to compare them on your own videos.
    **My categories** (sidebar) are your own groups: press **+**, name one and click the videos to put in it, or tick
    videos anywhere and use **Add to category…**. A video can be in several, its AI category stays as it is, and
    analyzing it again changes nothing here. Deleting one of these categories keeps its videos.
+   **Preview**: rest the pointer on a video, in the grid or the list, and it plays there without sound.
    **Favourites**: press the heart on any video you like (or <kbd>F</kbd> while it is open, or **Favourite** for the
    ticked ones). In Reel Generator, choose **Favourites** under Footage: they are used first where they fit what is
    said, also next to other categories and topics; with **Only use this footage** and nothing else chosen, a reel is
@@ -408,6 +409,9 @@ narration.
 - **Add talks** from your download lists or from a folder. Nothing is copied. The scholar's name comes from the account
   that posted the list and is yours to correct; it is never guessed from a face. Videos already in the footage library are
   left there: select them in Footage Analyzer and choose **Move to Scholars…** (they lose their tags, hearts and captions).
+- **Choose videos** on a download list shows its videos with their covers, to add only some of them: search the titles,
+  pick an account, play one to check who speaks, and tick the ones you want. After adding, the list stays open so the
+  next speaker's videos can be chosen under another name. A tick on the list itself still adds all of it.
 - **Listening:** the whole talk is transcribed, however long. Whisper often takes accented English for Urdu or Arabic, so a
   sample is tried as English first, and a transcript that repeats itself is made again in the next likely language.
 - **Reading:** the local text model files the talk under one of 20 topics and writes a title, a short summary and key points,
@@ -415,12 +419,19 @@ narration.
   and the words and times are copied from the transcript.
 - **Finding:** filter by scholar, topic, language or length, or search what was said. Clicking a quote plays the video from
   that moment. **Save** keeps a quote under Saved, also when the talk is analyzed again.
+- **Hooks:** up to four moments of each talk that could open a reel (a question, a warning, a surprising claim…), under
+  **Hooks** and in the talk. Like quotes they are copied from the transcript, then timed word by word so a cut doesn't clip
+  one. Talks analyzed before this existed get theirs first, without being analyzed again.
+- **Make reel** (on a hook or a quote) puts a new video together that **opens with the hook**, followed by the whole talk, or
+  by a part of it when the talk is over 3 minutes. Adjust the times, **Preview** it, and choose whether the hook is heard
+  again in its own place. The result is a draft in the Reel Generator that keeps its own video: add to it and export it
+  there. The talk's file is never changed. Check that a hook means the same on its own as it does in the talk.
 - The queue takes turns with the footage queue and the Reel Generator, follows the same **Heat & pace** settings, and pauses
   itself when the drive or Ollama is gone.
 
 Transcripts can get names, Arabic, verses and hadith wrong. Listen to a quote before posting it.
 
-The code is in `app/scholars/` (`store`, `worker`, `insight`, `routes`) and `app/static/tools/scholars/`.
+The code is in `app/scholars/` (`store`, `worker`, `insight`, `hooks`, `reel`, `routes`) and `app/static/tools/scholars/`.
 
 ### Download Any Content
 
@@ -435,7 +446,11 @@ The page tells which site a file or link is from by itself.
    Links come from one site at a time: Facebook reel, video, watch, share and fb.watch links; Instagram reel, post and share links;
    TikTok video links and short links (vt.tiktok.com, vm.tiktok.com); YouTube video, Shorts and youtu.be links
    (playlist links are left out); Pinterest pin links (pinterest.com and its country sites, pin.it). A Pinterest file
-   from the extension has no board in it, so its list and default folder are named after the file. Pasted links get their own remembered folder name per site.
+   from the extension has no board in it, so its list and default folder are named after the file. Pinterest may show pins only to people who are logged
+   in, which this app isn't: select them with the **PinURL Grabber** extension 1.2 or later, whose file holds each
+   pin's video or image address (no login or cookies), so the pin's page isn't opened. For an older
+   file with links only, **Load old list…** in the extension (1.3) opens its pins one by one in your Chrome and makes
+   a new file. Pasted links get their own remembered folder name per site.
 2. **Choose where**: a saved location or **Choose folder…** (type or paste a path, or click through folders and
    drives), an optional **location name** shown instead of the path, and the **folder name** made inside it. The
    folder name defaults to the page or account id and is remembered for it, so the next file from the same page
@@ -612,9 +627,9 @@ put one on the timeline yourself. Reels made before keep their clips; **Suggest 
 
 **4. Edit.** Press **Open** on a reel.
 
-- **Preview**: the narration plays; footage is always silent. <kbd>Space</kbd> plays and pauses, <kbd>←</kbd>
+- **Preview**: the narration and your background audio play; footage is always silent. <kbd>Space</kbd> plays and pauses, <kbd>←</kbd>
   <kbd>→</kbd> step a second (with <kbd>⇧</kbd>, five seconds).
-- **Timeline**: the narration's waveform, the footage clips and the subtitle sentences. Click to jump there; drag
+- **Timeline**: the narration's waveform, the background audio, the text and shapes, the footage clips and the subtitle sentences. Click to jump there; drag
   the white line between two clips to move the cut; drag a clip sideways to choose which part of its video plays.
   <kbd>S</kbd> splits the clip at the playhead, <kbd>Delete</kbd> removes it (the clip before fills the gap). The
   **Zoom** slider widens the timeline.
@@ -641,6 +656,12 @@ put one on the timeline yourself. Reels made before keep their clips; **Suggest 
   shows**. The preview blurs live; the export blurs that area of the video before the subtitles, text and watermark
   go on top, so they stay sharp. A clip whose picture ends a moment before its time is up now holds its last
   frame, so the picture always runs to the end of the sound.
+- **Audio** tab: **Add background audio** (or **+** on the timeline's **Audio** lane) puts music, nature sounds or any
+  other file under the narration: MP3, M4A, WAV, AAC, FLAC, OGG, Opus, or a video for its sound, up to 200 MB and 8 per
+  reel. It starts at 20% volume under the whole reel and starts over when the file is shorter. Drag its bar to move it
+  and the bar's ends to trim it; set **Volume**, **Fade in**, **Fade out**, whether it starts over, and how far into
+  the file it begins. <kbd>Delete</kbd> removes the selected one. The preview plays it in step, and the export mixes it
+  under the narration, which keeps its loudness. Files are kept as M4A in the reel's folder (`audio/`).
 - **Look** tab: size (vertical 9:16, square 1:1, landscape 16:9), **Fill (crop)** or **Fit + blur** (the whole
   clip over a blurred copy of itself), colour look (None, Warm, Cool, Vivid, Black and white), **Gentle zoom**,
   **Cut** or **Crossfade** between clips, and the subtitles (**Show the transcript on the video** turns them off in the preview and the export): font (*Automatic* uses Kohinoor Bangla for Bangla and
@@ -659,7 +680,7 @@ put one on the timeline yourself. Reels made before keep their clips; **Suggest 
 download's number at the end, as in `Trust Allah [1066227280538925593]`, so the file can always be traced back to its
 reel) and pick a folder (the first time
 `~/Movies/Reel Generator`; after that the last folder you used). You get an MP4 (H.264 video, AAC audio, 30 fps,
-1080×1920, 1080×1080 or 1920×1080) whose only sound is the narration, with the subtitles burned in exactly as the
+1080×1920, 1080×1080 or 1920×1080) whose sound is the narration and your background audio, with the subtitles burned in exactly as the
 preview shows them. A name that exists already gets ` (2)`. The list and the editor show the progress and the time
 left, **Cancel** stops it and deletes the unfinished file, and several exports wait in line. When it's done,
 **Show in Finder** opens the folder. Before starting, the app checks that every clip's file is still there and names

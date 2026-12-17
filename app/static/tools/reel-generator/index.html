@@ -122,6 +122,7 @@
           <div id="fx-blur" class="fx" aria-hidden="true"></div>
           <div id="fx-shade" class="fx" aria-hidden="true"></div>
           <div id="fx-vignette" class="fx" aria-hidden="true"></div>
+          <div id="cfl" class="cfl" aria-label="The selected clip: drag to move, drag a corner or scroll to zoom"></div>
           <div id="ovl" class="ovl" aria-label="Text and shapes"></div>
           <div id="wm" class="wm" aria-hidden="true" hidden></div>
           <div id="subs" class="subs" aria-hidden="true"></div>
@@ -133,7 +134,7 @@
           </button>
           <span id="clock" class="clock">0:00.0 / 0:00.0</span>
           <span class="spacer"></span>
-          <span class="muted small hint">Footage is always silent: you hear only the narration.</span>
+          <span class="muted small hint">Footage is always silent: you hear the narration and your background audio.</span>
         </div>
         <audio id="narration" preload="auto"></audio>
       </section>
@@ -146,11 +147,13 @@
           <button role="tab" data-tab="footage" aria-selected="true">Footage</button>
           <button role="tab" data-tab="text" aria-selected="false">Transcript</button>
           <button role="tab" data-tab="overlays" aria-selected="false">Text &amp; shapes</button>
+          <button role="tab" data-tab="audio" aria-selected="false">Audio</button>
           <button role="tab" data-tab="look" aria-selected="false">Look</button>
         </div>
         <div id="tab-footage" class="tab" role="tabpanel"></div>
         <div id="tab-text" class="tab" role="tabpanel" hidden></div>
         <div id="tab-overlays" class="tab" role="tabpanel" hidden></div>
+        <div id="tab-audio" class="tab" role="tabpanel" hidden></div>
         <div id="tab-look" class="tab" role="tabpanel" hidden></div>
       </aside>
     </div>
@@ -162,6 +165,11 @@
       <div class="tl-head">
         <span class="tl-title">Timeline</span>
         <span id="tl-sel" class="muted small"></span>
+        <span id="range-tools" class="range-tools" hidden>
+          <button id="range-split" class="btn small" type="button" title="Split the clips at both ends of the selection">Split</button>
+          <button id="range-cut" class="btn small danger" type="button" title="Cut this footage out: what plays after it starts sooner (Delete)">Cut out</button>
+          <button id="range-clear" class="btn small ghost" type="button" title="Let go of the selection (Esc)" aria-label="Clear the selection">✕</button>
+        </span>
         <span class="spacer"></span>
         <label class="zoom muted small">Zoom <input id="zoom" type="range" min="0" max="100" value="0" aria-label="Timeline zoom"></label>
       </div>
@@ -169,20 +177,25 @@
         <div id="tl-inner" class="tl-inner">
           <div id="ruler" class="ruler"></div>
           <div class="lane wave-lane"><span class="lane-label">Narration</span><canvas id="wave" class="wave"></canvas></div>
+          <div class="lane au-lane"><span class="lane-label">Audio
+            <button id="au-add" class="au-add" type="button" title="Add background audio" aria-label="Add background audio">+</button></span>
+            <div id="aus" class="track"></div></div>
           <div class="lane ov-lane"><span class="lane-label">Text &amp; shapes</span><div id="ovs" class="track"></div></div>
           <div class="lane footage-lane"><span class="lane-label">Footage</span><div id="clips" class="track"></div></div>
           <div class="lane"><span class="lane-label">Subtitles</span><div id="segs" class="track segs"></div></div>
+          <div id="tl-range" class="tl-range" aria-hidden="true" hidden></div>
           <div id="playhead" class="playhead" aria-hidden="true"></div>
         </div>
       </div>
     </section>
+    <input type="file" id="au-file" aria-label="Background audio file" hidden>
   </main>
 
   <!-- Export -->
   <dialog id="exp" class="ask exp" aria-labelledby="exp-title">
     <form method="dialog" id="exp-form">
       <h2 id="exp-title">Export reel</h2>
-      <p class="muted">An MP4 (H.264 + AAC) with the footage, the narration and burned-in subtitles.</p>
+      <p class="muted">An MP4 (H.264 + AAC) with the footage, the narration, your background audio and burned-in subtitles.</p>
       <label class="field">Name <input id="exp-name" required maxlength="150"></label>
       <label class="field">Folder
         <span class="row"><input id="exp-folder" spellcheck="false"><button id="exp-browse" class="btn" type="button">Choose…</button></span>

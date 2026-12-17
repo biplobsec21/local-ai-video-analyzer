@@ -3,7 +3,8 @@
 scholars  a speaker: name, and the language they usually speak (a hint for when Whisper is not sure)
 talks     one video: its file, the post it was downloaded from, what is said (segments_json) and what it is about
           (title, topic, summary, points_json, parts_json)
-quotes    passages of a talk worth sharing, copied from its transcript with their times; saved_at = marked by the user
+quotes    passages of a talk worth sharing, copied from its transcript with their times; saved_at = marked by the user.
+          With `hook` set (question, warning…) it is a hook instead: words to open a reel with
 settings  the queue's pause
 
 The footage library (library.db) is another file on purpose: everything there counts as footage.
@@ -101,10 +102,22 @@ def connect():
         conn.close()
 
 
+# Columns added later: (table, column, type)
+ADDED = (
+    ("talks", "hooks_at", "REAL"),       # when its hooks were looked for; NULL = not yet
+    ("quotes", "hook", "TEXT"),          # the kind of hook (hooks.KINDS); NULL = a quote
+    ("quotes", "part_start", "REAL"),    # a long talk: the part around the hook, to play after it
+    ("quotes", "part_end", "REAL"),
+)
+
+
 def init() -> None:
     with connect() as c:
         c.execute("PRAGMA journal_mode = WAL")
         c.executescript(SCHEMA)
+        for table, column, kind in ADDED:
+            if column not in {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
         c.execute("UPDATE talks SET status='queued', stage=NULL WHERE status='analyzing'")  # cut off by quitting
 
 
@@ -281,7 +294,7 @@ def talks(sort: str = "newest", limit: int = 30, offset: int = 0, **filters) -> 
             f"SELECT {LIST}{', t.segments_json' if q else ''} FROM {FROM}{where} "
             f"ORDER BY {SORTS.get(sort, SORTS['newest'])} LIMIT ? OFFSET ?", [*args, limit, offset])]
         best = {r["talk_id"]: dict(r) for r in c.execute(
-            f"SELECT * FROM quotes WHERE talk_id IN ({','.join('?' * len(rows))}) ORDER BY pos DESC",
+            f"SELECT * FROM quotes WHERE talk_id IN ({','.join('?' * len(rows))}) AND hook IS NULL ORDER BY pos DESC",
             [r["id"] for r in rows])} if rows else {}
     for r in rows:
         r["quote"] = best.get(r["id"])
@@ -299,15 +312,18 @@ def talk(talk_id: int) -> dict | None:
         out = _origin(dict(r))
         for key in ("segments", "points", "parts"):
             out[key] = json.loads(out.pop(f"{key}_json") or "[]")
-        out["quotes"] = [dict(x) for x in c.execute("SELECT * FROM quotes WHERE talk_id=? ORDER BY pos", (talk_id,))]
+        said = [dict(x) for x in c.execute("SELECT * FROM quotes WHERE talk_id=? ORDER BY pos", (talk_id,))]
+        out["quotes"] = [x for x in said if not x["hook"]]
+        out["hooks"] = [x for x in said if x["hook"]]
         return out
 
 
-def quotes(saved: bool = False, limit: int = 40, offset: int = 0, q: str = "", **filters) -> tuple[list[dict], int]:
-    """Quotes of every talk that matches, the saved ones newest first, else the strongest of each talk first."""
+def quotes(saved: bool = False, hooks: bool = False, limit: int = 40, offset: int = 0, q: str = "",
+           **filters) -> tuple[list[dict], int]:
+    """Quotes (or hooks) of every talk that matches, the strongest of each talk first; saved: the ones the user marked,
+    of both kinds, newest first."""
     where, args = _filters(**filters)
-    if saved:
-        where += " AND x.saved_at IS NOT NULL"
+    where += " AND x.saved_at IS NOT NULL" if saved else f" AND x.hook IS {'NOT ' if hooks else ''}NULL"
     if q.strip():
         where += " AND (x.text LIKE ? ESCAPE '\\' OR x.point LIKE ? ESCAPE '\\')"
         args += [_like(q)] * 2
@@ -340,7 +356,9 @@ def summary() -> dict:
             "languages": [dict(r) for r in c.execute(
                 "SELECT language AS id, MAX(language_name) AS name, COUNT(*) AS count FROM talks WHERE status='done' "
                 "AND language IS NOT NULL GROUP BY language ORDER BY count DESC")],
-            "quotes": c.execute("SELECT COUNT(*) FROM quotes").fetchone()[0],
+            "quotes": c.execute("SELECT COUNT(*) FROM quotes WHERE hook IS NULL").fetchone()[0],
+            "hooks": c.execute("SELECT COUNT(*) FROM quotes WHERE hook IS NOT NULL").fetchone()[0],
+            "without_hooks": c.execute(f"SELECT COUNT(*) FROM talks WHERE {NO_HOOKS}").fetchone()[0],
             "saved": c.execute("SELECT COUNT(*) FROM quotes WHERE saved_at IS NOT NULL").fetchone()[0],
             "waiting": {"talks": waiting[0], "seconds": waiting[1]},
             "last_change": c.execute("SELECT MAX(updated_at) FROM talks").fetchone()[0],
@@ -394,6 +412,16 @@ def claim_next() -> dict | None:
         return dict(r)
 
 
+NO_HOOKS = "status='done' AND title IS NOT NULL AND hooks_at IS NULL"  # read before hooks were looked for
+
+
+def next_without_hooks() -> dict | None:
+    with connect() as c:
+        r = c.execute(f"SELECT t.*, s.name AS scholar FROM {FROM} WHERE {NO_HOOKS.replace('status', 't.status')} "
+                      "ORDER BY t.id LIMIT 1").fetchone()
+        return dict(r) if r else None
+
+
 def set_fields(talk_id: int, **fields) -> None:
     """For the worker: any columns, by name."""
     with connect() as c:
@@ -414,23 +442,45 @@ def save_speech(talk_id: int, speech: dict) -> None:
                transcript=speech.get("text") or None, segments_json=json.dumps(speech.get("segments") or [], ensure_ascii=False))
 
 
+def _save_passages(c: sqlite3.Connection, talk_id: int, quotes_: list[dict], hooks: list[dict]) -> None:
+    """Replace a talk's quotes and hooks. The ones the user saved stay, even when they aren't picked again."""
+    kept = {(r["text"], r["hook"] is None): dict(r) for r in
+            c.execute("SELECT * FROM quotes WHERE talk_id=? AND saved_at IS NOT NULL", (talk_id,))}
+    c.execute("DELETE FROM quotes WHERE talk_id=?", (talk_id,))
+    rows = []
+    for found, is_quote in ((quotes_, True), (hooks, False)):
+        for n, q in enumerate(found):
+            saved = (kept.pop((q["text"], is_quote), None) or {}).get("saved_at")
+            rows.append((talk_id, n, q["start"], q["end"], q["text"], q.get("point"), None if is_quote else q["kind"],
+                         q.get("part_start"), q.get("part_end"), saved))
+    rows += [(talk_id, len(rows) + n, *(q[k] for k in ("start_sec", "end_sec", "text", "point", "hook", "part_start", "part_end", "saved_at")))
+             for n, q in enumerate(kept.values())]
+    c.executemany("INSERT INTO quotes (talk_id, pos, start_sec, end_sec, text, point, hook, part_start, part_end, saved_at) "
+                  "VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
+
+
 def save_insight(talk_id: int, got: dict | None, model: str, ms: int) -> None:
-    """What the talk is about (None: nothing was said to summarise). Quotes the user saved stay saved, even when
-    they aren't picked again."""
+    """What the talk is about (None: nothing was said to summarise), with its quotes and hooks."""
     got = got or {}
     now = time.time()
     with connect() as c:
-        kept = {r["text"]: dict(r) for r in c.execute("SELECT * FROM quotes WHERE talk_id=? AND saved_at IS NOT NULL", (talk_id,))}
-        c.execute("DELETE FROM quotes WHERE talk_id=?", (talk_id,))
-        rows = [(talk_id, n, q["start"], q["end"], q["text"], q.get("point"), (kept.pop(q["text"], None) or {}).get("saved_at"))
-                for n, q in enumerate(got.get("quotes") or [])]
-        rows += [(talk_id, len(rows) + n, q["start_sec"], q["end_sec"], q["text"], q["point"], q["saved_at"])
-                 for n, q in enumerate(kept.values())]
-        c.executemany("INSERT INTO quotes (talk_id, pos, start_sec, end_sec, text, point, saved_at) VALUES (?,?,?,?,?,?,?)", rows)
+        _save_passages(c, talk_id, got.get("quotes") or [], got.get("hooks") or [])
         c.execute("""UPDATE talks SET status='done', stage=NULL, error=NULL, attempts=0, title=?, topic=?, summary=?, points_json=?,
-                         parts_json=?, model=?, analysis_ms=?, analyzed_at=?, updated_at=? WHERE id=?""",
+                         parts_json=?, model=?, analysis_ms=?, analyzed_at=?, hooks_at=?, updated_at=? WHERE id=?""",
                   (got.get("title"), got.get("topic"), got.get("summary"), json.dumps(got.get("points") or [], ensure_ascii=False),
-                   json.dumps(got.get("parts") or [], ensure_ascii=False), model, ms, now, now, talk_id))
+                   json.dumps(got.get("parts") or [], ensure_ascii=False), model, ms, now, now, now, talk_id))
+
+
+def save_hooks(talk_id: int, hooks: list[dict]) -> None:
+    """Hooks of a talk that was read before; its quotes stay as they are."""
+    now = time.time()
+    with connect() as c:
+        if not c.execute("UPDATE talks SET hooks_at=?, updated_at=? WHERE id=?", (now, now, talk_id)).rowcount:
+            return  # removed meanwhile
+        c.execute("DELETE FROM quotes WHERE talk_id=? AND hook IS NOT NULL AND saved_at IS NULL", (talk_id,))
+        c.executemany("INSERT INTO quotes (talk_id, pos, start_sec, end_sec, text, hook, part_start, part_end) VALUES (?,?,?,?,?,?,?,?)",
+                      [(talk_id, n, h["start"], h["end"], h["text"], h["kind"], h.get("part_start"), h.get("part_end"))
+                       for n, h in enumerate(hooks)])
 
 
 def fail(talk_id: int, error: str) -> bool:

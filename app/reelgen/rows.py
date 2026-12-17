@@ -20,6 +20,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from .. import db, media
+from . import framing
 
 log = logging.getLogger("reelgen.rows")
 
@@ -108,6 +109,20 @@ def write_keywords(c: sqlite3.Connection, project_id: int, keywords: list | None
     )
 
 
+FRAME_COLS = ", ".join(framing.KEYS)  # where a clip sits in the frame (schema v9), same names as the clip's keys
+FRAME_MARKS = ",".join("?" * len(framing.KEYS))
+
+
+def _has_frame(c: sqlite3.Connection, table: str) -> bool:
+    """The frame columns are there (not while the schema upgrade runs its earlier steps)."""
+    return any(r[1] == "crop_w" for r in c.execute(f"PRAGMA table_info({table})"))
+
+
+def _frame(r: sqlite3.Row) -> dict:
+    keys = r.keys()
+    return framing.clean({k: r[k] for k in framing.KEYS if k in keys})
+
+
 def write_clips(c: sqlite3.Connection, project_id: int, clips: list[dict] | None, library: dict[int, dict]) -> None:
     """Replace the reel's clips. Each keeps its library video's fingerprint, category and tags; for a video
     that has left the library, what the clip had before is kept."""
@@ -124,11 +139,16 @@ def write_clips(c: sqlite3.Connection, project_id: int, clips: list[dict] | None
         old = before.get(vid) or {}
         category = lib["category"] if lib else old.get("category")
         tags = _dumps(lib["tags"]) if lib else old.get("tags_json")
+        f = framing.clean(cl)
         rows.append((project_id, pos, float(cl["start"]), float(cl["end"]), float(cl.get("in_point") or 0),
-                     cl.get("segment"), int(bool(cl.get("manual"))), vid, fps.get(vid), category, tags))
+                     cl.get("segment"), int(bool(cl.get("manual"))), vid, fps.get(vid), category, tags,
+                     *(f[k] for k in framing.KEYS)))
+    if not _has_frame(c, "clips"):
+        rows = [r[:11] for r in rows]
+    cols, marks = (f", {FRAME_COLS}", f",{FRAME_MARKS}") if rows and len(rows[0]) > 11 else ("", "")
     c.executemany(
         "INSERT INTO clips(project_id, position, start_sec, end_sec, in_point, segment_idx, manual, video_id, "
-        "video_fingerprint, category, tags_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)", rows)
+        f"video_fingerprint, category, tags_json{cols}) VALUES(?,?,?,?,?,?,?,?,?,?,?{marks})", rows)
 
 
 # ---------- reading a reel back ----------
@@ -160,7 +180,7 @@ def read_project(c: sqlite3.Connection, project_id: int) -> dict | None:
     p["keywords"] = keywords if any(keywords) else None
     p["timeline"] = [
         {"video_id": r["video_id"], "start": r["start_sec"], "end": r["end_sec"], "in_point": r["in_point"],
-         "segment": r["segment_idx"], "manual": bool(r["manual"])}
+         "segment": r["segment_idx"], "manual": bool(r["manual"]), **_frame(r)}
         for r in c.execute("SELECT * FROM clips WHERE project_id=? ORDER BY position", (project_id,))
     ]
     return p
@@ -228,11 +248,16 @@ def insert_export(c: sqlite3.Connection, project: dict, clips: list[dict], path:
         rows.append((export_id, pos, cl["start"], cl["end"], cl.get("in_point") or 0, cl.get("segment"),
                      int(bool(cl.get("manual"))), vid, clip_fps.get(vid), lib.get("file_name"), lib.get("file_path"),
                      lib.get("duration_sec"), lib.get("category"), lib.get("subcategory"),
-                     _dumps(lib["tags"]) if lib else None, lib.get("description")))
+                     _dumps(lib["tags"]) if lib else None, lib.get("description"),
+                     *(framing.clean(cl)[k] for k in framing.KEYS)))
+    frame = _has_frame(c, "export_clips")
+    if not frame:
+        rows = [r[:16] for r in rows]
+    cols, marks = (f", {FRAME_COLS}", f",{FRAME_MARKS}") if frame else ("", "")
     c.executemany(
         "INSERT INTO export_clips(export_id, position, start_sec, end_sec, in_point, segment_idx, manual, video_id, "
-        "video_fingerprint, file_name, file_path, video_duration, category, subcategory, tags_json, description) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        "video_fingerprint, file_name, file_path, video_duration, category, subcategory, tags_json, description"
+        f"{cols}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?{marks})", rows)
     return export_id
 
 

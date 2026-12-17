@@ -17,7 +17,7 @@ os.environ["ANALYZER_DATA_DIR"] = tempfile.mkdtemp(prefix="reels-tests-")  # nev
 import sys
 
 from app import config, db
-from app.reelgen import effects, render, routes, store, timeline
+from app.reelgen import effects, framing, render, routes, store, timeline
 
 worker = sys.modules["app.reelgen.worker"]  # the module (the package's `worker` is the running queue)
 
@@ -80,7 +80,7 @@ class OwnVideo(unittest.TestCase):
     def test_the_timeline_is_the_video_itself(self):
         clips = timeline.original(12.5)
         self.assertEqual(clips, [{"video_id": timeline.ORIGINAL, "start": 0.0, "end": 12.5, "in_point": 0.0,
-                                  "segment": None, "manual": True}])
+                                  "segment": None, "manual": True, **framing.DEFAULT}])  # as it is, not cropped
         self.assertEqual(effects.clean_settings({"footage": {"original": 1}})["footage"]["original"], True)
         self.assertEqual(effects.clean_settings(None)["footage"]["original"], False)
 

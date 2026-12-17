@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from .. import analyzer, gpu, transcribe
-from . import effects, matcher, render, store, timeline
+from . import effects, framing, matcher, render, store, timeline
 from . import seo as reel_seo
 from . import transcript as tx
 
@@ -99,7 +99,7 @@ class ReelWorker:
         store.update_job(job["id"], step="Listening")
         try:
             with gpu.model_lock:
-                result = tx.run(Path(project["audio_path"]))
+                result = tx.run(Path(project["audio_path"]), (job.get("params") or {}).get("language"))
         except transcribe.TranscribeError as e:
             store.finish_job(job["id"], "failed", str(e))
             self._set_stage(project["id"], "failed", str(e))
@@ -205,6 +205,7 @@ class ReelWorker:
                 if c.get("manual") and not replace_manual:
                     continue
                 c["video_id"], c["in_point"], c["manual"] = picks[seg], 0.0, False
+                c.update(framing.DEFAULT)  # a crop or zoom made for the footage it had
             clips = timeline.normalize(clips, project["duration"])
         empty = [i for i in found if not ranked.get(i)]
         note = (f"No library footage matched {len(empty)} of {len(segments)} segments: search the library for them."

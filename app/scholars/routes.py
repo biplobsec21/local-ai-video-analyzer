@@ -260,7 +260,7 @@ def source_videos(batch_id: int):
     for path, p in posts.items():
         seconds = (p["duration_ms"] or 0) / 1000
         out.append({
-            "file_id": p["file_id"], "title": p["title"] or p["file_name"], "account": p["author_name"] or p["username"],
+            "file_id": p["file_id"], "title": p["title"] or p["file_name"], "file_name": p["file_name"], "account": p["author_name"] or p["username"],
             "cover": p["cover"], "seconds": seconds or None,
             "state": "here" if path in mine else "footage" if path in footage else "new" if p["found"] else "missing"})
     return {"id": batch_id, "name": d["name"], "scholar": _authors([batch_id]).get(batch_id, d["name"]), "videos": out}

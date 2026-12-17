@@ -19,6 +19,7 @@ Login cookies that an imported file may contain are never stored.
 """
 
 import json
+import re
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -28,6 +29,8 @@ from .. import config
 from .common import parse_count
 
 DB_PATH = config.DATA_DIR / "downloads.db"
+
+FIND_FROM = 5  # characters a search by number needs: fewer match far too much
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS locations (
@@ -370,14 +373,30 @@ def summary() -> dict:
 
 def items(batch_id: int) -> list[dict]:
     """The batch's posts with their details and saved files."""
+    return _items("i.batch_id=? ORDER BY i.id", (batch_id,))
+
+
+def find(q: str, limit: int = 60) -> list[dict]:
+    """Posts of every list by their number (the post's id on its site) or the name of a saved file: a part of it, the
+    whole number, or the file's name as Finder shows it, like "[1628040185583066].mp4"."""
+    inside = re.search(r"\[([^\[\]]+)\]", q)
+    name = (inside[1] if inside else re.sub(r"\.[A-Za-z0-9]{2,4}$", "", q.strip())).strip()
+    if len(name) < FIND_FROM:
+        return []
+    like = "%" + re.sub(r"([\\%_])", r"\\\1", name) + "%"
+    return _items("i.media_id LIKE ? ESCAPE '\\' OR i.media_ref IN (SELECT media_ref FROM files WHERE file_name LIKE ? "
+                  "ESCAPE '\\') ORDER BY i.id DESC LIMIT ?", (like, like, limit))
+
+
+def _items(where: str, args: tuple) -> list[dict]:
     with connect() as c:
         rows = [dict(r) for r in c.execute(
-            "SELECT i.id, i.media_id, i.page_url, i.views, i.status, i.quality, i.file_path, i.file_size, i.duration_ms, "
+            "SELECT i.id, i.batch_id, i.media_id, i.page_url, i.views, i.status, i.quality, i.file_path, i.file_size, i.duration_ms, "
             "i.title, i.note, i.error, i.media_ref, m.title AS m_title, m.description, m.published_at, m.view_count, "
             "m.like_count, m.comment_count, m.share_count, m.kind, m.product, m.music_title, a.username AS author_username, "
             "a.name AS author_name FROM items i LEFT JOIN media m ON m.id=i.media_ref "
-            "LEFT JOIN authors a ON a.id=m.author_id WHERE i.batch_id=? ORDER BY i.id",
-            (batch_id,),
+            "LEFT JOIN authors a ON a.id=m.author_id WHERE " + where,
+            args,
         )]
         refs = [r["media_ref"] for r in rows if r["media_ref"]]
         files: dict[int, list] = {}

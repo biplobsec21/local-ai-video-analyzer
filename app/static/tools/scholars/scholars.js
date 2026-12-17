@@ -163,7 +163,7 @@ function syncControls() {
   $('#analyze-all').hidden = !n;
   $('#analyze-all').textContent = `Analyze ${plural(n, 'talk')}`;
   $$('[data-view]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === state.view)));
-  $('#q').placeholder = state.view === 'hooks' ? 'Search the hooks' : quotes ? 'Search the quotes' : 'Search what was said';
+  $('#q').placeholder = state.view === 'hooks' ? 'Search the hooks or a file number' : quotes ? 'Search the quotes or a file number' : 'Search what was said or a file number';
 }
 
 /* ---------- the list ---------- */
@@ -704,7 +704,7 @@ const WHY = { here: 'Already here', footage: 'In your footage', missing: 'File n
 function shownVideos() {
   const q = $('#pv-q').value.trim().toLowerCase();
   const account = $('#pv-account').value;
-  return (adding.one.videos || []).filter((v) => (!account || v.account === account) && (!q || `${v.title} ${v.account || ''}`.toLowerCase().includes(q)));
+  return (adding.one.videos || []).filter((v) => (!account || v.account === account) && (!q || `${v.title} ${v.account || ''} ${v.file_name || ''}`.toLowerCase().includes(q)));
 }
 
 function renderVideos() {
@@ -713,7 +713,7 @@ function renderVideos() {
   $('#pv-list').innerHTML = !adding.one.videos ? '<p class="muted">Reading the videos…</p>'
     : list.length ? list.map((v) => `<div class="pv${v.state === 'new' ? '' : ' off'}">
         <label><span class="pv-pic">${v.cover ? `<img src="/api/download/files/${v.cover}" alt="" loading="lazy">` : ''}${v.seconds ? `<em>${clock(v.seconds)}</em>` : ''}</span>
-          <span class="pv-text"><b title="${esc(v.title)}">${esc(v.title)}</b><small>${v.state === 'new' ? esc(v.account || '') : WHY[v.state]}</small></span>
+          <span class="pv-text"><b title="${esc([v.title, v.file_name !== v.title && v.file_name].filter(Boolean).join('\n'))}">${esc(v.title)}</b><small>${v.state === 'new' ? esc(v.account || '') : WHY[v.state]}</small></span>
           <input type="checkbox" data-video="${v.file_id}" ${some.has(v.file_id) ? 'checked' : ''} ${v.state === 'new' ? '' : 'disabled'}></label>
         ${v.state === 'missing' ? '' : `<button class="pv-play" type="button" data-play="${v.file_id}" title="Play" aria-label="Play ${esc(v.title)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></button>`}</div>`).join('')
       : `<p class="muted">${adding.one.videos.length ? 'No video matches.' : ''}</p>`;

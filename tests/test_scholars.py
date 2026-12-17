@@ -265,6 +265,8 @@ class Library(unittest.TestCase):
         self.assertEqual(self.api.get("/api/scholars/talks", params={"q": "100%"}).json()["total"], 0)
         self.assertEqual(self.api.get("/api/scholars/talks", params={"topic": "prayer"}).json()["total"], 0)
         self.assertEqual(self.api.get("/api/scholars/quotes", params={"q": "grateful"}).json()["total"], 1)
+        for page in ("talks", "quotes"):  # by the file's name too
+            self.assertGreater(self.api.get(f"/api/scholars/{page}", params={"q": t["file_name"]}).json()["total"], 0)
 
     def test_a_saved_quote_stays_when_quotes_are_found_again(self):
         self.add()
@@ -423,6 +425,32 @@ class Library(unittest.TestCase):
         self.assertEqual(add(scholar="Second Speaker").json()["added"], 1)  # no choice: the rest of the list
         self.assertEqual({s["name"]: s["talks"] for s in store.scholars()}, {"First Speaker": 1, "Second Speaker": 1})
         self.assertEqual(self.api.get("/api/scholars/sources/2").status_code, 404)
+
+    def test_a_download_is_found_by_its_number(self):
+        self.download()
+        with downloads.connect() as c:
+            c.execute("INSERT INTO media (id, platform, media_id, title, created_at, updated_at) "
+                      "VALUES (7, 'facebook', '1628040185583066', 'Never tired', 1, 1)")
+            c.execute("UPDATE items SET media_id='1628040185583066', media_ref=7 WHERE id=(SELECT MIN(id) FROM items)")
+            c.execute("UPDATE files SET media_ref=7, file_name='By hand 100%.mp4' WHERE id=1")
+        self.addCleanup(lambda: self.forget(7))
+
+        def find(q):
+            return [(i["media_id"], i["batch_id"], i["m_title"]) for i in
+                    self.api.get("/api/download/find", params={"q": q}).json()["items"]]
+        one = [("1628040185583066", 1, "Never tired")]
+        for q in ("1628040185583066", "[1628040185583066].mp4", " 1628040185583066.mp4 ", "0185583", "by hand 100%", "By hand 100%.mp4"):
+            self.assertEqual(find(q), one, q)
+        for q in ("1628", "", "9999999", "16280%066", "16280_0185583066"):  # too short, not there, no wildcards
+            self.assertEqual(find(q), [], q)
+        self.assertEqual([v["file_name"] for v in self.api.get("/api/scholars/sources/1").json()["videos"]],
+                         [Path(f).name for f in self.files])
+
+    def forget(self, media_ref):
+        with downloads.connect() as c:
+            c.execute("UPDATE items SET media_ref=NULL WHERE media_ref=?", (media_ref,))
+            c.execute("UPDATE files SET media_ref=NULL WHERE media_ref=?", (media_ref,))
+            c.execute("DELETE FROM media WHERE id=?", (media_ref,))
 
     def test_a_chosen_video_whose_file_is_gone_says_so(self):
         self.download()

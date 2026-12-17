@@ -6,7 +6,7 @@ import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -143,6 +143,12 @@ class FillRequest(BaseModel):
 @router.get("/batches")
 def list_batches(limit: int = 50):
     return {"batches": store.batches(max(1, min(limit, 500)))}
+
+
+@router.get("/find")
+def find(q: str = Query(max_length=300)):
+    """Posts of any list by their number or file name."""
+    return {"items": store.find(q)}
 
 
 @router.get("/batches/{batch_id}")

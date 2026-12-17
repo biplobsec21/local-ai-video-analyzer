@@ -17,6 +17,7 @@ const state = {
   show: {}, // list id -> status filter ('all', 'done', 'failed', 'waiting')
   view: localStorage.getItem('dlView') === 'list' ? 'list' : 'grid',
   q: '',
+  found: null, // videos whose number or file name matches the search: { q, items, error }
   site: 'all',
   status: null,
   rendered: '', // what the lists were last drawn from, to skip drawing the same thing again
@@ -471,12 +472,12 @@ const picOf = (it) => (it.files.find((f) => f.kind === 'thumbnail') || it.files.
 const kindsOf = (it) => [...new Set(it.files.map((f) => f.kind))].filter((k) => k !== 'thumbnail' || !it.files.some((f) => f.kind === 'image'));
 const whoOf = (it) => (it.author_username ? `@${it.author_username.replace(/^@/, '')}` : it.author_name || '');
 
-function gridHTML(items) {
+function gridHTML(items, about = (it) => [whoOf(it), day(it.published_at)].filter(Boolean).join(' · ')) {
   return `<div class="posts">${items.map((it) => {
     const pic = picOf(it);
     const kinds = kindsOf(it);
     const views = it.view_count != null ? compact(it.view_count) : it.views || '';
-    const sub = [whoOf(it), day(it.published_at)].filter(Boolean).join(' · ');
+    const sub = about(it);
     return `<button type="button" class="pcard" data-act="post" data-ref="${it.media_ref || ''}" ${it.media_ref ? '' : 'disabled'}>
       <div class="pthumb">
         ${pic ? `<img src="${fileUrl(pic)}" alt="" loading="lazy">` : ''}
@@ -486,7 +487,7 @@ function gridHTML(items) {
       </div>
       <div class="pbody">
         <b>${esc(it.m_title || it.title || it.media_id)}</b>
-        ${sub ? `<small>${esc(sub)}</small>` : ''}
+        ${sub ? `<small title="${esc(sub)}">${esc(sub)}</small>` : ''}
         ${it.status === 'failed' ? `<span class="err">${esc(it.error || 'Failed')}</span>`
           : (views || it.like_count != null) ? `<span class="nums">${views ? `<span>${icon('eye')}${esc(views)}</span>` : ''}${it.like_count != null ? `<span>${icon('heart')}${esc(compact(it.like_count))}</span>` : ''}</span>` : ''}
       </div>
@@ -522,11 +523,45 @@ function renderSites() {
     + have.map((p) => `<button type="button" data-site="${p}" data-site-filter="${p}" class="${state.site === p ? 'on' : ''}" aria-pressed="${state.site === p}" title="${esc(SITES[p].name)}">${glyph(p)}</button>`).join('');
 }
 
+/* ---------- find a video by its number ---------- */
+const FIND_FROM = 5; // characters; shorter ones match far too much (the server has the same limit)
+const numberish = (q) => q.length >= FIND_FROM && (/^\S+$/.test(q) || /\.\w{2,4}$/.test(q));
+let findTimer = 0;
+
+function search(text) {
+  state.q = text;
+  const q = text.trim();
+  clearTimeout(findTimer);
+  state.found = numberish(q) ? { q, items: [], busy: true } : null;
+  if (state.found) findTimer = setTimeout(() => find(q), 250);
+  renderHistory();
+}
+
+async function find(q) {
+  let found;
+  try {
+    found = { q, items: (await api(`/find?q=${encodeURIComponent(q)}`)).items };
+  } catch (err) {
+    found = { q, items: [], error: err.message === 'Not Found' ? 'Restart the app to find videos by number: the one that is running is older than this page.' : err.message };
+  }
+  if (q !== state.q.trim()) return; // typed on since
+  state.found = found;
+  renderHistory();
+}
+
+function foundHTML(items) {
+  const name = (it) => { const b = state.batches.find((x) => x.id === it.batch_id); return b ? b.folder_alias || b.source_name || b.slug : ''; };
+  return `<section class="found" aria-label="Videos found"><h3>${plural(items.length, 'video')} found${items.length >= 60 ? ' (the first 60)' : ''}</h3>
+    ${gridHTML(items, (it) => [name(it) && `In ${name(it)}`, it.media_id].filter(Boolean).join(' · '))}</section>`;
+}
+
 function renderHistory(force = false) {
   const q = state.q.trim().toLowerCase();
+  const found = (state.found && state.found.items.filter((it) => state.site === 'all' || it.platform === state.site)) || [];
+  const nothing = !state.found ? 'No list matches.' : state.found.busy ? 'Searching…' : state.found.error ? '' : 'No list or video matches.';
   const shown = state.batches.filter((b) => (state.site === 'all' || b.platform === state.site)
     && (!q || [b.folder_alias, b.source_name, b.slug, b.file_name, b.folder, site(b).name].some((v) => (v || '').toLowerCase().includes(q))));
-  const key = JSON.stringify([shown, [...state.open], state.show, state.view, [...state.open].map((id) => state.items[id])]);
+  const key = JSON.stringify([shown, [...state.open], state.show, state.view, [...state.open].map((id) => state.items[id]), found, nothing, state.found?.error]);
   if (!force && key === state.rendered) return;
   state.rendered = key;
   $('#hist-sub').textContent = state.batches.length ? num(state.batches.length) : '';
@@ -536,10 +571,10 @@ function renderHistory(force = false) {
   if (!state.batches.length) {
     box.innerHTML = `<div class="empty"><span class="tile">${icon('download')}</span><b>Nothing downloaded yet</b>
       <span>Paste links above, or drop a file from the Facebook, Instagram, TikTok or Pinterest Chrome extension anywhere on this page.</span></div>`;
-  } else if (!shown.length) {
-    box.innerHTML = '<p class="empty-mini">No list matches.</p>';
   } else {
-    box.innerHTML = shown.map(batchHTML).join('');
+    box.innerHTML = (state.found?.error ? `<p class="empty-mini">${esc(state.found.error)}</p>` : '')
+      + (found.length ? foundHTML(found) : '') + shown.map(batchHTML).join('')
+      || `<p class="empty-mini">${nothing}</p>`;
   }
   if (focused && focused[0]) { // keep the keyboard where it was
     const sel = `[data-id="${focused[0]}"] [data-act="${focused[1]}"]${focused[2] ? `[data-ref="${focused[2]}"],[data-id="${focused[0]}"] [data-act="${focused[1]}"][data-show="${focused[2]}"],[data-id="${focused[0]}"] [data-act="${focused[1]}"][data-view="${focused[2]}"]` : ''}`;
@@ -830,6 +865,7 @@ function init() {
   hist.addEventListener('click', (e) => {
     const el = e.target.closest('[data-act]');
     const card = e.target.closest('[data-id]');
+    if (el && el.closest('.found')) { if (el.dataset.ref) showPost(Number(el.dataset.ref)).catch((err) => toast(err.message, true)); return; }
     if (el && card) act(el.dataset.act, Number(card.dataset.id), el);
   });
   hist.addEventListener('keydown', (e) => {
@@ -839,7 +875,7 @@ function init() {
     e.preventDefault();
     act(el.dataset.act, Number(el.closest('[data-id]').dataset.id), el);
   });
-  $('#lib-search').addEventListener('input', (e) => { state.q = e.target.value; renderHistory(); });
+  $('#lib-search').addEventListener('input', (e) => search(e.target.value));
   $('#lib-sites').addEventListener('click', (e) => {
     const b = e.target.closest('[data-site-filter]');
     if (!b) return;

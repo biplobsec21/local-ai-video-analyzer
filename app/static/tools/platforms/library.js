@@ -162,7 +162,7 @@ export function libraryView() {
         <div id="lib-filters" class="chips" role="group" aria-label="Show"></div>
         <div class="lib-tools">
           <div id="lib-time" class="time"></div>
-          <label class="search">${icon('search')}<input id="lib-q" type="search" placeholder="Search titles" aria-label="Search titles" autocomplete="off"><kbd aria-hidden="true">/</kbd></label>
+          <label class="search">${icon('search')}<input id="lib-q" type="search" placeholder="Search titles or file names" aria-label="Search titles or file names" autocomplete="off"><kbd aria-hidden="true">/</kbd></label>
           <select id="lib-sort" aria-label="Sort">${Object.entries(SORT).map(([k, [n]]) => `<option value="${k}" ${k === lib.sort ? 'selected' : ''}>${n}</option>`).join('')}</select>
         </div>
       </div>
@@ -184,7 +184,7 @@ export function renderLibrary() {
   $('#lib-bar').hidden = !all.length;
   const q = lib.q.trim().toLowerCase();
   const inState = FILTERS.find(([k]) => k === lib.filter)[2];
-  const found = all.filter((r) => !q || r.title.toLowerCase().includes(q));
+  const found = all.filter((r) => !q || `${r.title} ${r.up?.file_name || ''}`.toLowerCase().includes(q));
   renderTime(found.filter(inState));
   const onTime = onDay();
   const timed = (list) => list.filter((r) => { const t = timeOf(r); return onTime(t) && atHour(t); });

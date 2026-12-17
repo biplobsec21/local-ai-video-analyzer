@@ -195,7 +195,7 @@ kbd {
 .lib-bar h2 { font-size: 16px; flex: 1; min-width: 140px; }
 .lib-bar h2 .muted { font-weight: 500; font-size: 13px; margin-left: 4px; }
 .search {
-  display: flex; align-items: center; gap: 8px; width: 240px; height: 36px; padding: 0 8px 0 11px;
+  display: flex; align-items: center; gap: 8px; width: 270px; height: 36px; padding: 0 8px 0 11px;
   border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow-sm); color: var(--muted);
 }
 .search .ic { width: 16px; height: 16px; }
@@ -214,6 +214,9 @@ kbd {
 .seg:empty { display: none; }
 
 .history { display: grid; gap: 10px; }
+.found { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: var(--shadow-sm); }
+.found h3 { margin: 0; font-size: 14px; }
+.found .empty-mini { padding: 0; }
 .batch {
   background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow-sm);
   transition: border-color .15s, box-shadow .15s;

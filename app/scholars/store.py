@@ -325,8 +325,8 @@ def quotes(saved: bool = False, hooks: bool = False, limit: int = 40, offset: in
     where, args = _filters(**filters)
     where += " AND x.saved_at IS NOT NULL" if saved else f" AND x.hook IS {'NOT ' if hooks else ''}NULL"
     if q.strip():
-        where += " AND (x.text LIKE ? ESCAPE '\\' OR x.point LIKE ? ESCAPE '\\')"
-        args += [_like(q)] * 2
+        where += " AND (x.text LIKE ? ESCAPE '\\' OR x.point LIKE ? ESCAPE '\\' OR t.file_name LIKE ? ESCAPE '\\')"
+        args += [_like(q)] * 3
     tables = f"quotes x JOIN talks t ON t.id=x.talk_id JOIN scholars s ON s.id=t.scholar_id{where}"
     with connect() as c:
         total = c.execute(f"SELECT COUNT(*) FROM {tables}", args).fetchone()[0]

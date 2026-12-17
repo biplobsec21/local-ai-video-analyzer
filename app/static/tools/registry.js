@@ -16,6 +16,12 @@
  */
 export const TOOLS = [
   {
+    id: 'topics',
+    name: 'Topic Search',
+    description: 'Type a topic any way you like, such as Friday, Ramadan or Shab-e-Qadr, and get the best talks, quotes, footage, downloads and reels you have for it.',
+    icon: 'search',
+  },
+  {
     id: 'footage-analyzer',
     name: 'Footage Analyzer',
     description: 'Tag, describe, transcribe and caption your videos with AI that runs on this Mac.',

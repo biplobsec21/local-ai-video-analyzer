@@ -925,7 +925,12 @@ document.addEventListener('keydown', (e) => {
 (async function start() {
   try { state.options = await api('/options'); } catch (e) { toast(e.message, true); return; }
   await refresh();
-  if (new URLSearchParams(location.search).has('add')) { history.replaceState(null, '', location.pathname); openAdd(); }
+  const ask = new URLSearchParams(location.search);
+  if (ask.has('add')) { history.replaceState(null, '', location.pathname); openAdd(); }
+  if (Number(ask.get('talk'))) { // a link from Topic Search
+    history.replaceState(null, '', location.pathname);
+    openTalk(Number(ask.get('talk')), ask.has('at') ? Number(ask.get('at')) : undefined);
+  }
   (function tick() {
     const busy = state.sum && !state.sum.paused && state.sum.counts.queued + state.sum.counts.analyzing + (state.sum.without_hooks || 0);
     setTimeout(async () => { if (!document.hidden) await refresh(); tick(); }, busy ? 3000 : 12000);

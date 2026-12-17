@@ -400,6 +400,31 @@ That's all. The server opens `/<your-id>` from the folder by itself, and the sid
 new entry. A tool that needs its own server endpoints adds them under `/api/<your-id>/...` in `app/`, the way
 Download Any Content does in `app/downloader/`.
 
+### Topic Search
+
+Type a topic and get the best of everything there is for it: talks, quotes and hooks from Scholars, footage, downloaded
+videos, and the reels and channel videos made already.
+
+- **Type it any way you like.** *sabe e kdr*, *shob e qodor*, *শবে কদর* and *ليلة القدر* are all Laylat al-Qadr. It knows 146
+  topics by their English, Arabic, Bangla and Urdu names and recognises other spellings by their sound. The page shows what
+  it understood; **×** takes a wrong topic off.
+- **Sentences.** When the words say too little (*feeling far from God*), the local AI picks the closest topics from the same
+  list. Those are dashed, count as a good match at best, and arrive a few seconds after the first results (later when the AI is
+  busy with a talk).
+- **Best match** comes first, with the reason (in the title, said 8 times…) and the sentence where it is said. Click that
+  sentence to play the video from there.
+- **By scholar:** choose one next to the search box, or write the name (*dajjal by zakir naik*). Only talks, quotes and hooks
+  have a scholar.
+- **Browse** topics by group, with how many talks have each one in the title, summary or key points. **Coming up** shows the
+  next Friday and Islamic dates, worked out with the Umm al-Qura calendar; the moon can move them by a day.
+- **File numbers** work too. Names and numbers that aren't a topic are searched as words.
+
+It only reads the other tools' databases, keeps them in memory, and reads one again when it has changed, so new talks and
+downloads are found at once. A talk that isn't analyzed yet is found by its title only.
+
+To add a topic or another spelling, add it to a line in `app/topics/dictionary.py`. The rest is in `understand` (words to
+topics), `think` (the AI), `index`, `search` (ranking) and `app/static/tools/topics/`.
+
 ### Scholars
 
 Talks by scholars, kept apart from the footage and analyzed by **what is said**. They have their own database

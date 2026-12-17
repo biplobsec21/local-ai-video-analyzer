@@ -1,5 +1,6 @@
 /* Icons for the shared layout and the tool registry (24×24, drawn with strokes). */
 const PATHS = {
+  search: '<circle cx="10.5" cy="10.5" r="6"/><path d="M20 20l-5.2-5.2M10.5 8v5M8 10.5h5"/>',
   book: '<path d="M12 6.5C10 5.2 7 5 4 5v13c3 0 6 .2 8 1.5 2-1.3 5-1.5 8-1.5V5c-3 0-6 .2-8 1.5zm0 0v13"/>',
   home: '<path d="M4 11l8-6 8 6v8a1 1 0 01-1 1h-4v-6H9v6H5a1 1 0 01-1-1z"/>',
   film: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',

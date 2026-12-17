@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Topic Search</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232f7d5b'/><g stroke='white' stroke-width='2.4' fill='none' stroke-linecap='round'><circle cx='14.5' cy='14.5' r='6.5'/><path d='M24 24l-4.8-4.8'/></g></svg>">
+  <script src="/static/shared/boot.js"></script>
+  <link rel="stylesheet" href="/static/shared/theme.css">
+  <link rel="stylesheet" href="/static/shared/shell.css">
+  <link rel="stylesheet" href="/static/tools/topics/topics.css">
+</head>
+<body class="with-rail" data-tool="topics">
+  <nav id="rail" class="rail" aria-label="Tools"></nav>
+
+  <main class="page ts">
+    <header class="ts-head">
+      <h1>Topic Search</h1>
+      <p>Type a topic any way you like. It looks through your talks, quotes, footage, downloads and reels.</p>
+    </header>
+
+    <form id="ask" class="ask" role="search">
+      <label class="ask-box">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+        <input id="q" type="text" maxlength="300" placeholder="Friday, sabe e kdr, trusting Allah after losing a job…" aria-label="Topic" autocomplete="off" spellcheck="false" enterkeyhint="search">
+        <button id="clear" class="clear" type="button" aria-label="Clear the search" hidden><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        <kbd aria-hidden="true">/</kbd>
+      </label>
+      <select id="scholar" aria-label="Scholar"><option value="0">All scholars</option></select>
+    </form>
+
+    <div id="meant" class="meant" aria-live="polite"></div>
+    <div id="view" aria-busy="true"></div>
+  </main>
+
+  <!-- One video -->
+  <dialog id="watch" class="watch" aria-labelledby="w-title">
+    <div id="w-video" class="w-video"></div>
+    <div class="w-body">
+      <div class="w-top">
+        <span id="w-kind" class="eyebrow"></span>
+        <button id="w-close" class="icon-btn" type="button" title="Close (Esc)" aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <h2 id="w-title"></h2>
+      <div id="w-info"></div>
+      <div id="w-acts" class="w-acts"></div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/static/tools/topics/topics.js"></script>
+  <script type="module" src="/static/shared/shell.js"></script>
+</body>
+</html>

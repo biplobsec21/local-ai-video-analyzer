@@ -1,8 +1,9 @@
 """Pinterest pins: a video pin is saved as an MP4, an image pin as its full-size original image.
 
-Pins come from the Pinterest Chrome extension's JSON (a list of {"url": pin link}) or from pasted links. No login is
-used. The pin's public page says what it holds: a video (an MP4 address, or only a stream, which ffmpeg turns into
-an MP4) or an image (the original upload, else the large preview).
+Pins come from the Pinterest Chrome extension's JSON (a list of {"url": pin link, "pin": its data}) or from pasted
+links. No login is used. The pin's data says what it holds: a video (an MP4 address, or only a stream, which ffmpeg
+turns into an MP4) or an image (the original upload, else the large preview). It comes from the extension (1.2 and
+later), else from the pin's public page, which Pinterest may only show to people who are logged in.
 
 This module saves the file itself (save()), because the file type is only known once the pin is opened.
 """
@@ -40,7 +41,9 @@ PIN_ID = re.compile(r"/pin/(?:[^/?#]*?--)?(\d{6,25})(?:[/?#]|$)")
 LD_JSON = re.compile(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>', re.DOTALL)
 MP4 = re.compile(r'https://v1?\.pinimg\.com/videos/[^"\\\s]+?\.mp4')
 HLS = re.compile(r'https://v1?\.pinimg\.com/videos/[^"\\\s]+?\.m3u8')
+FILE_URL = re.compile(r"https://[a-z0-9]+\.pinimg\.com/[^\s\"\\]+")  # the only host a given address may be on
 OG_IMAGE = re.compile(r'<meta[^>]+content="(https://i\.pinimg\.com/[^"]+)"[^>]*property="og:image"')
+LOGIN_GATE = re.compile(r'__PWS_REDIRECT_PENDING__\s*=\s*"auth_gate"|location\.replace\("/login/')
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".gif", ".webp")
 FILE_EXTS = (".mp4", *IMAGE_EXTS)  # what a saved pin can be called
 
@@ -91,7 +94,9 @@ def parse_export(data: object, file_name: str = "") -> dict:
         pid = media_id(str(p.get("url", "")))
         if pid and pid not in seen:
             seen.add(pid)
-            pins.append({"media_id": pid, "page_url": pin_url(pid), "views": None})
+            given = p.get("pin") if isinstance(p.get("pin"), dict) else None
+            pins.append({"media_id": pid, "page_url": pin_url(pid), "views": None,
+                         "given": given if given and given_media(given)["kind"] else None})
     if not pins:
         raise BadExport("No pin links found in this file.")
     stem = re.sub(r"[^\w.-]+", "_", Path(file_name).stem).strip("._") if file_name else ""
@@ -101,6 +106,14 @@ def parse_export(data: object, file_name: str = "") -> dict:
         "reels": pins,
         "collected_at": times[-1] if times else "",
     }
+
+
+def _nothing_found(html: str) -> FetchError:
+    """Why a pin's page holds no video or image: Pinterest sent its login page instead, or the pin has none."""
+    if LOGIN_GATE.search(html):
+        return FetchError("Pinterest only shows this pin after logging in, and this app doesn't log in. Select it "
+                          "again with the PinURL Grabber extension (1.2 or later), or try again later")
+    return FetchError("No video or image found on this pin (it may be private or removed)")
 
 
 def _page(pid: str) -> str:
@@ -140,13 +153,42 @@ def _quality(url: str) -> str | None:
     return f"{m.group(1)}p" if m else None
 
 
+def _mp4s(text: str) -> list[str]:
+    """The MP4 addresses in a page or in JSON, best first."""
+    return sorted(set(MP4.findall(text)), key=lambda u: int((_quality(u) or "0p")[:-1]), reverse=True)
+
+
+def given_media(pin: dict) -> dict:
+    """find_media for a pin's data from the extension. Only addresses on Pinterest's own file servers count."""
+    none = {"kind": None}
+    title = str(pin.get("title") or pin.get("grid_title") or "").strip()[:500] or None
+    if pin.get("kind") == "video":
+        text = json.dumps(pin.get("videos"))
+        mp4s, hls = _mp4s(text), HLS.findall(text)
+        if not (mp4s or hls):
+            return none
+        # HEVC versions don't play everywhere: last
+        mp4s.sort(key=lambda u: "/hevc" in u.lower())
+        duration = next((to_int(v.get("duration")) for v in _videos(pin.get("videos")) if v.get("duration")), None)
+        return {"kind": "video", "url": mp4s[0] if mp4s else None, "hls": hls[0] if hls else None, "title": title,
+                "duration_ms": duration}
+    images = pin.get("images")
+    if pin.get("kind") == "image" and isinstance(images, dict):
+        sizes = [i for i in images.values() if isinstance(i, dict) and FILE_URL.fullmatch(str(i.get("url") or ""))]
+        best = next((i for i in sizes if "/originals/" in i["url"]), None) or max(
+            sizes, key=lambda i: to_int(i.get("width")) or 0, default=None)
+        if best:
+            return {"kind": "image", "url": best["url"], "hls": None, "title": title, "duration_ms": None}
+    return none
+
+
 def find_media(html: str) -> dict:
     """{"kind": "video"|"image", "url", "hls", "title", "duration_ms"} from a pin page."""
     ld = _ld(html)
     video = next((j for j in ld if j.get("@type") == "VideoObject"), None)
     post = next((j for j in ld if j.get("@type") == "SocialMediaPosting"), {})
     title = str((video or post).get("name") or post.get("headline") or "").strip()[:500] or None
-    mp4s = sorted(set(MP4.findall(html)), key=lambda u: int((_quality(u) or "0p")[:-1]), reverse=True)
+    mp4s = _mp4s(html)
     hls = [u for u in HLS.findall(html)]
     if video or mp4s or hls:
         stream = str((video or {}).get("contentUrl") or "") or (hls[0] if hls else "")
@@ -232,9 +274,20 @@ def _time(text: object) -> int | None:
         return None
 
 
-def details(html: str, pid: str, kind: str | None = None) -> dict:
-    """Everything a pin's page says about it, in the shape store.save_details takes."""
-    pin = pin_object(html, pid)
+def _open(pid: str, given: dict | None) -> tuple[dict, dict]:
+    """(media, details) of a pin, from the extension's data or else from the pin's page."""
+    if given and (media := given_media(given))["kind"]:
+        return media, details("", pid, media["kind"], given)
+    html = _page(pid)
+    media = find_media(html)
+    if media["kind"] is None:
+        raise _nothing_found(html)
+    return media, details(html, pid, media["kind"])
+
+
+def details(html: str, pid: str, kind: str | None = None, given: dict | None = None) -> dict:
+    """Everything a pin's page (or the extension's data) says about it, in the shape store.save_details takes."""
+    pin = given or pin_object(html, pid)
     ld = _ld(html)
     post = next((j for j in ld if j.get("@type") == "SocialMediaPosting"), {})
     if not pin:  # only the page's summary for search engines
@@ -264,6 +317,9 @@ def details(html: str, pid: str, kind: str | None = None) -> dict:
     username = pinner.get("username")
     music = (pin.get("music_attributions") or [{}])[0] or {}
     is_video = bool(video) or kind == "video"
+    thumb = (images.get("736x") or {}).get("url") or orig.get("url") or video.get("thumbnail")
+    if given and not FILE_URL.fullmatch(str(thumb or "")):
+        thumb = None
     return {
         "platform": PLATFORM,
         "kind": "video" if is_video else "image",
@@ -286,7 +342,7 @@ def details(html: str, pid: str, kind: str | None = None) -> dict:
         "category": str(pin.get("category") or "") or None,
         "link_url": pin.get("link") or None,
         # the pin's cover picture (a video's own first frame is often black)
-        "thumbnail_url": (images.get("736x") or {}).get("url") or orig.get("url") or video.get("thumbnail"),
+        "thumbnail_url": thumb,
         "image_url": orig.get("url"),
         "seo_title": pin.get("seo_title"),
         "alt_text": pin.get("alt_text") or pin.get("auto_alt_text") or pin.get("seo_alt_text"),
@@ -342,14 +398,10 @@ def _ffmpeg_stream(hls: str, dest: Path) -> int:
 
 
 def save(pid: str, page_url: str | None, dest: Path, progress: Callable[[int, int | None], None] | None = None,
-         stage: Callable[[str], None] | None = None) -> dict:
+         stage: Callable[[str], None] | None = None, given: dict | None = None) -> dict:
     """Save the pin next to dest: [id].mp4 for a video, [id].jpg (or .png …) for an image.
     Returns {"file_path", "file_size", "quality", "duration_ms", "title", "details"}."""
-    html = _page(pid)
-    media = find_media(html)
-    info_ = details(html, pid, media["kind"])
-    if media["kind"] is None:
-        raise FetchError("No video or image found on this pin (it may be private or removed)")
+    media, info_ = _open(pid, given)
     if media["kind"] == "image":
         ext = Path(urllib.parse.urlsplit(media["url"]).path).suffix.lower()
         out = dest.with_suffix(ext if ext in IMAGE_EXTS else ".jpg")
@@ -376,10 +428,7 @@ def save(pid: str, page_url: str | None, dest: Path, progress: Callable[[int, in
             "details": info_}
 
 
-def info(pid: str, page_url: str | None = None) -> dict:
+def info(pid: str, page_url: str | None = None, given: dict | None = None) -> dict:
     """The pin's details without downloading it: {"kind": "video"|"image", "details"}."""
-    html = _page(pid)
-    media = find_media(html)
-    if media["kind"] is None:
-        raise FetchError("No video or image found on this pin (it may be private or removed)")
-    return {"kind": media["kind"], "details": details(html, pid, media["kind"])}
+    media, info_ = _open(pid, given)
+    return {"kind": media["kind"], "details": info_}

@@ -211,6 +211,8 @@ MIGRATIONS = {
     "items": {
         "media_ref": "ALTER TABLE items ADD COLUMN media_ref INTEGER REFERENCES media(id)",
         "views_text": "ALTER TABLE items ADD COLUMN views_text TEXT",
+        # the post's data as the extension saw it (Pinterest), so its page needn't be opened
+        "given_json": "ALTER TABLE items ADD COLUMN given_json TEXT",
     },
 }
 
@@ -287,9 +289,10 @@ def create_batch(source_id: int, file_name: str, collected_at: str, items: list[
         now = time.time()
         for it in items:
             ref = _media_ref(c, platform, it["media_id"], it["page_url"])
-            c.execute("INSERT OR IGNORE INTO items (batch_id, platform, media_id, page_url, views, views_text, media_ref) "
-                      "VALUES (?,?,?,?,?,?,?)",
-                      (batch_id, platform, it["media_id"], it["page_url"], it.get("views"), it.get("views"), ref))
+            c.execute("INSERT OR IGNORE INTO items (batch_id, platform, media_id, page_url, views, views_text, media_ref, "
+                      "given_json) VALUES (?,?,?,?,?,?,?,?)",
+                      (batch_id, platform, it["media_id"], it["page_url"], it.get("views"), it.get("views"), ref,
+                       json.dumps(it["given"], ensure_ascii=False) if it.get("given") else None))
             if it.get("views"):  # what the extension saw: a stats snapshot
                 c.execute("INSERT INTO media_stats (media_ref, captured_at, origin, view_count, views_text) "
                           "VALUES (?,?,?,?,?)", (ref, now, "export", parse_count(it["views"]), it["views"]))

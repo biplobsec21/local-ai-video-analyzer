@@ -436,7 +436,11 @@ The page tells which site a file or link is from by itself.
    Links come from one site at a time: Facebook reel, video, watch, share and fb.watch links; Instagram reel, post and share links;
    TikTok video links and short links (vt.tiktok.com, vm.tiktok.com); YouTube video, Shorts and youtu.be links
    (playlist links are left out); Pinterest pin links (pinterest.com and its country sites, pin.it). A Pinterest file
-   from the extension has no board in it, so its list and default folder are named after the file. Pasted links get their own remembered folder name per site.
+   from the extension has no board in it, so its list and default folder are named after the file. Pinterest may show pins only to people who are logged
+   in, which this app isn't: select them with the **PinURL Grabber** extension 1.2 or later, whose file holds each
+   pin's video or image address (no login or cookies), so the pin's page isn't opened. For an older
+   file with links only, **Load old list…** in the extension (1.3) opens its pins one by one in your Chrome and makes
+   a new file. Pasted links get their own remembered folder name per site.
 2. **Choose where**: a saved location or **Choose folder…** (type or paste a path, or click through folders and
    drives), an optional **location name** shown instead of the path, and the **folder name** made inside it. The
    folder name defaults to the page or account id and is remembered for it, so the next file from the same page

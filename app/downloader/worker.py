@@ -4,6 +4,7 @@ For each post it reads the details from the platform (author, caption, counts, t
 for that isn't saved yet: the video (or image) as <folder>/[id].mp4, its sound as <folder>/audio/[id].m4a and its
 thumbnail as <folder>/thumbnails/[id].jpg. Every file is recorded with its size, codecs and fingerprint."""
 
+import json
 import logging
 import threading
 import time
@@ -186,17 +187,19 @@ class Job:
     def _fetch(self, need_video: bool, need_audio: bool, video: Path | None, temp: list[Path]) -> Path | None:
         """Read the details and save the video and sound as needed. Returns the video's path if saved now."""
         site, mid, page = self.site, self.mid, self.item["page_url"]
+        # what the extension's file says about the post (only sites that use it get it)
+        given = {"given": json.loads(self.item["given_json"])} if self.item.get("given_json") else {}
         new_video = None
         if hasattr(site, "save"):  # the site saves files itself (YouTube, Pinterest)
             if need_video:
                 self._stage("Downloading the video")
-                info = site.save(mid, page, self.video_dest, self._progress, self._stage)
+                info = site.save(mid, page, self.video_dest, self._progress, self._stage, **given)
                 new_video = Path(info.get("file_path") or self.video_dest)
                 self._keep_main(info, new_video)
             elif need_audio and hasattr(site, "save_audio"):
                 pass  # the sound download reads the details too
             else:
-                self.details = site.info(mid, page)["details"]
+                self.details = site.info(mid, page, **given)["details"]
             if need_audio and (self.details or {}).get("kind") != "image":
                 if hasattr(site, "save_audio"):
                     self._stage("Downloading the sound")
@@ -209,7 +212,8 @@ class Job:
                         tmp = self.folder / f".sound-{mid}.mp4"
                         temp.append(tmp)
                         self._stage("Downloading the video for its sound")
-                        src = Path(site.save(mid, page, tmp, self._progress, self._stage).get("file_path") or tmp)
+                        got = site.save(mid, page, tmp, self._progress, self._stage, **given)
+                        src = Path(got.get("file_path") or tmp)
                         temp.append(src)
                     self._audio_from(src)
             return new_video

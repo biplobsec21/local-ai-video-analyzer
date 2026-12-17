@@ -9,6 +9,8 @@ video_info(media_id, page_url) {"url", "quality", "headers", "duration_ms", "tit
   or save(media_id, page_url, dest, progress, stage) for a site that downloads the file itself:
                                {"file_size", "quality", "duration_ms", "title", and "file_path" if it isn't
                                dest, e.g. an image} (raises FetchError)
+A post from parse_export may have "given": the post's data as the extension saw it. It is stored with the item and
+passed to save() and info() as given=…, so the site's page needn't be opened (Pinterest).
 """
 
 import re

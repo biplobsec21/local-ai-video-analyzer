@@ -1,6 +1,7 @@
 """Platforms: connect social accounts and upload to them (its page is in static/tools/platforms/).
 
-YouTube works now (youtube.py); Facebook, TikTok and Instagram are listed as coming soon.
+YouTube works now (youtube.py, and sync.py to read a channel back); Facebook, TikTok and Instagram are listed as
+coming soon.
 """
 
 import logging

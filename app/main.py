@@ -24,6 +24,7 @@ from . import (
     config,
     db,
     downloader,
+    exported,
     from_downloads,
     heat,
     imagegen,
@@ -57,6 +58,7 @@ async def lifespan(_app: FastAPI):
     reelgen.start()
     scholars.start()
     platforms.start()
+    exported.start()
     imagegen.start()
     watcher = threading.Thread(target=_watch_gone_files, name="gone-files", daemon=True)
     watcher.start()
@@ -66,6 +68,7 @@ async def lifespan(_app: FastAPI):
     reelgen.stop()
     scholars.stop()
     platforms.stop()
+    exported.stop()
     imagegen.stop()
     worker.stop()
     textcheck.stop()
@@ -78,6 +81,7 @@ app.include_router(downloader.router)  # Download Any Content: /api/download/...
 app.include_router(reelgen.router)  # Reel Generator: /api/reel-generator/...
 app.include_router(scholars.router)  # Scholars: /api/scholars/...
 app.include_router(platforms.router)  # Platforms: /api/platforms/...
+app.include_router(exported.router)  # Exported Items: /api/exported-items/...
 app.include_router(imagegen.router)  # Image Generation library: /api/image-generation/...
 
 FRAME_NAME = re.compile(r"^frame_\d+\.jpg$")

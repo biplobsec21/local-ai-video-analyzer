@@ -1,25 +1,28 @@
 /* Platforms: connect YouTube (Facebook, TikTok and Instagram come later), see the channel, upload videos.
 
    YouTube goes through three states: set up (add the Google OAuth client file), connect (sign in in the browser),
-   connected (channel, upload form, uploads, recent videos). Secrets never reach this page. */
+   connected. A connected channel has one header (upload, sync, settings) and four views: its videos (library.js), the
+   best upload times and the trends (plan.js), and where each reel is. Details open in a panel from the right.
+   Secrets never reach this page. */
 import { esc } from '../../shared/html.js';
 import { openThumbEditor } from '../../shared/thumb-editor.js';
+import { bindLibrary, lateCount, libraryView, playlistsView, openLibrary, renderLibrary, serverIsOld, setAccount, setUploads, showFilter,
+  startSync, stateName, syncLine, syncState } from './library.js';
 import { bindPlan, bindRadar, loadPlan, loadRadar, loadScheduled, planAccount, planCard, radarCard, upcomingSlots } from './plan.js';
+import { $, API, I, ago, api, ask, bindSide, bytes, closeSide, count, ext, glyph, icon, openExternal, openSide, paint, plural,
+  renderSide, secs, send, sideKind, svg, toast, when } from './util.js';
 
-const $ = (sel, root = document) => root.querySelector(sel);
-const API = '/api/platforms';
+const VIEWS = [['videos', 'Videos'], ['playlists', 'Playlists'], ['times', 'Best times'], ['trends', 'Trends'], ['reels', 'Reels']];
+const viewFromHash = () => VIEWS.find(([v]) => v === location.hash.slice(1))?.[0] || 'videos';
 
 const state = {
   data: null,
-  tab: 'youtube',
+  view: viewFromHash(),
   accounts: [], // every connected YouTube channel
   account: null, // the one shown
   selected: Number(localStorage.getItem('pfYtAccount')) || null,
   find: null, // the main channel looked up publicly: { address, channel, connected, can_look_up }
-  videos: null, // null = loading, [] = none
-  videosError: '',
   uploads: [],
-  uploading: null,
   reels: [],
   waiting: null, // { url, since } while the user signs in in the browser
   form: blankForm(),
@@ -27,6 +30,7 @@ const state = {
   mapAll: localStorage.getItem('pfMapAll') === '1', // show reels not uploaded anywhere too
   regen: null, // the SEO part being written again from the upload form
   drawn: '', // which YouTube view is on screen, to avoid redrawing the form while typing
+  trendsFor: null, // the channel the trends were loaded for
 };
 
 function blankForm() {
@@ -45,121 +49,7 @@ function blankForm() {
   };
 }
 
-/* ---------- icons ---------- */
-const svg = (d, cls = 'ic') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
-const GLYPH = {
-  youtube: '<rect x="3" y="6" width="18" height="12" rx="4"/><path d="M10.5 9.5l4 2.5-4 2.5z"/>',
-  facebook: '<path d="M14.5 21v-7.5h2.6l.4-3.2h-3V8.4c0-.9.3-1.5 1.6-1.5h1.6V4.1A21 21 0 0015.4 4c-2.3 0-3.9 1.4-3.9 4v2.3H9v3.2h2.5V21"/>',
-  tiktok: '<path d="M14 4v10.5a3.5 3.5 0 11-3.5-3.5M14 4c.5 2.5 2.2 4 5 4.2"/>',
-  instagram: '<rect x="4" y="4" width="16" height="16" rx="5"/><circle cx="12" cy="12" r="3.6"/><circle cx="16.6" cy="7.4" r=".6"/>',
-};
-const I = {
-  ext: '<path d="M14 5h5v5M19 5l-8 8M17 14v4a1 1 0 01-1 1H6a1 1 0 01-1-1V8a1 1 0 011-1h4"/>',
-  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
-  warn: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>',
-  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>',
-  file: '<path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/>',
-  up: '<path d="M12 16V4m0 0l-4 4m4-4l4 4M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>',
-  refresh: '<path d="M20 11a8 8 0 00-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0014.6 4.5L20 16m0 4v-4h-4"/>',
-  x: '<path d="M6 6l12 12M18 6L6 18"/>',
-  folder: '<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',
-  reel: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 9.5h18M7.5 5l2 4.5M13 5l2 4.5M10 13v3.5l3.2-1.75z"/>',
-  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
-  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
-  mail: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7l8.5 6 8.5-6"/>',
-  spark: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"/>',
-  img: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-8 8"/>',
-  map: '<path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
-  unplug: '<path d="M7 17l-3 3M17 7l3-3M9 11l-2 2a3 3 0 004 4l2-2M15 13l2-2a3 3 0 00-4-4l-2 2M4 4l16 16"/>',
-};
-const icon = (n) => svg(I[n] || '');
-const glyph = (p) => svg(GLYPH[p] || '');
-
-/* ---------- helpers ---------- */
-async function api(path, opts = {}) {
-  const res = await fetch(API + path, opts);
-  let data = null;
-  try { data = await res.json(); } catch { /* empty */ }
-  if (!res.ok) throw new Error((data && typeof data.detail === 'string' && data.detail) || `${res.status} ${res.statusText}`);
-  return data;
-}
-const send = (path, method, body) => api(path, {
-  method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
-});
-
-function toast(text, bad = false) {
-  const t = $('#toast');
-  t.textContent = text;
-  t.classList.toggle('bad', bad);
-  t.classList.add('show');
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => t.classList.remove('show'), bad ? 7000 : 3500);
-}
-
-function ask(title, text, yes) {
-  const d = $('#ask');
-  $('#ask-title').textContent = title;
-  $('#ask-text').textContent = text;
-  $('#ask-yes').textContent = yes;
-  d.showModal();
-  return new Promise((resolve) => {
-    const done = (v) => { d.close(); resolve(v); };
-    $('#ask-yes').onclick = () => done(true);
-    $('#ask-no').onclick = () => done(false);
-    d.oncancel = () => resolve(false);
-  });
-}
-
-const nf = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
-const count = (n) => (n == null ? '—' : nf.format(n));
-function bytes(n) {
-  if (n == null) return '';
-  const u = ['B', 'KB', 'MB', 'GB'];
-  let i = 0;
-  while (n >= 1000 && i < u.length - 1) { n /= 1000; i += 1; }
-  return `${n.toFixed(n >= 100 || i === 0 ? 0 : 1)} ${u[i]}`;
-}
-function ago(when) {
-  const t = typeof when === 'number' ? when * 1000 : Date.parse(when);
-  if (!t) return '';
-  const s = (Date.now() - t) / 1000;
-  if (s < 60) return 'just now';
-  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
-  if (s < 86400 * 30) return `${Math.floor(s / 86400)} d ago`;
-  return new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
-}
-function secs(d) {
-  if (!d) return '';
-  const m = Math.floor(d / 60);
-  return `${m}:${String(Math.round(d % 60)).padStart(2, '0')}`;
-}
 const base = (p) => p.split('/').pop();
-/* Web pages open in the system browser through the server: the desktop app's window can't open them itself. */
-function openExternal(url) {
-  send('/open', 'POST', { url }).catch(() => window.open(url, '_blank', 'noopener'));
-}
-const ext = (url, label, cls = 'btn small') => `<a class="${cls}" href="${esc(url)}" data-ext>${label} ${icon('ext')}</a>`;
-
-/* ---------- platform tabs ---------- */
-function renderTabs() {
-  const list = state.data?.platforms || [];
-  $('#platforms').innerHTML = list.map((p) => {
-    const yt = p.id === 'youtube';
-    const accs = yt ? state.accounts : [];
-    const expired = accs.some((a) => a.status !== 'connected');
-    const sub = p.soon ? 'Coming soon'
-      : accs.length > 1 ? `${accs.length} channels`
-        : accs.length ? (expired ? 'Sign in again' : esc(accs[0].handle || accs[0].title))
-          : p.client ? 'Ready to connect' : 'Not set up';
-    const dot = !accs.length ? '' : expired ? 'warn' : 'ok';
-    return `<button class="pf-tab ${p.id === state.tab ? 'on' : ''}" data-site="${p.id}" ${p.soon ? 'disabled aria-disabled="true"' : ''}
-        aria-pressed="${p.id === state.tab}">
-      <span class="mark">${glyph(p.id)}</span>
-      <span class="pf-tab-text"><b>${esc(p.name)}</b><small>${dot ? `<i class="dot ${dot}"></i>` : ''}${sub}</small></span>
-    </button>`;
-  }).join('');
-}
 
 /* ---------- YouTube panel ---------- */
 function renderPanel() {
@@ -170,19 +60,43 @@ function renderPanel() {
     if (state.drawn !== `connected:${state.account.id}`) {
       $('#panel').innerHTML = connectedView();
       state.drawn = `connected:${state.account.id}`;
-      renderVideos();
+      state.uploads = [];
+      openLibrary(state.account);
       if (state.map) renderMap();
       loadMap();
-      loadPlan(state.account).then(() => loadRadar());
-    } else planAccount(state.account);
+      loadPlan(state.account);
+      showView(state.view);
+    } else {
+      planAccount(state.account);
+      setAccount(state.account);
+    }
     renderAccounts();
-    renderFind();
-    renderChannel();
-    renderUploads();
+    renderHero();
+    renderLibrary();
+    renderSide();
   } else {
     $('#panel').innerHTML = view === 'setup' ? setupView(yt) : connectView(yt);
     state.drawn = view;
   }
+}
+
+/* The views are all on the page; one shows. Trends ask YouTube (2 searches), so only once they are looked at. */
+function showView(v) {
+  state.view = v;
+  for (const [id] of VIEWS) {
+    const on = id === v;
+    const tab = $(`#tab-${id}`);
+    if (!tab) return;
+    tab.setAttribute('aria-selected', String(on));
+    tab.tabIndex = on ? 0 : -1;
+    $(`#view-${id}`).hidden = !on;
+  }
+  const key = `${state.account.id}:${state.account.status}`;
+  if (v === 'trends' && state.trendsFor !== key) { state.trendsFor = key; loadRadar(); }
+}
+function goTo(v) {
+  if (location.hash.slice(1) !== v) history.pushState(null, '', `#${v}`);
+  showView(v);
 }
 
 const CONSOLE = 'https://console.cloud.google.com';
@@ -224,7 +138,7 @@ function setupView(yt) {
 }
 
 function expectedField(yt) {
-  return `<label class="field expected"><span>Main channel <span class="opt">marked ✓ in your list; you can connect more channels too</span></span>
+  return `<label class="field expected"><span>Main channel <span class="opt">shown first; you can connect more channels too</span></span>
     <input id="yt-expected" type="url" inputmode="url" spellcheck="false" autocomplete="off"
       placeholder="https://www.youtube.com/@yourchannel" value="${esc(yt.expected ? `https://www.youtube.com/${yt.expected.startsWith('UC') ? `channel/${yt.expected}` : yt.expected}` : '')}">
   </label>`;
@@ -257,25 +171,22 @@ function connectView(yt) {
 }
 
 function connectedView() {
-  return `<div id="yt-accounts" class="accts" aria-label="Your YouTube channels"></div>
-    <div id="yt-find"></div>
-    <div id="yt-banner"></div>
-    <div id="yt-channel" class="card channel"></div>
-    ${planCard()}
-    ${radarCard()}
-    <div class="card queue">
-      <div class="card-title"><h3>Uploads</h3><span id="yt-up-sub" class="muted"></span></div>
-      <div id="yt-uploads" class="ups"></div>
+  return `<div id="yt-accounts" class="accts" role="group" aria-label="Your YouTube channels"></div>
+    <div id="notices" class="notices"></div>
+    <section id="yt-channel" class="card hero" aria-label="Channel"></section>
+    <div class="views" role="tablist" aria-label="Views of this channel">
+      ${VIEWS.map(([id, name]) => `<button type="button" role="tab" id="tab-${id}" data-view="${id}" aria-controls="view-${id}">${name}</button>`).join('')}
     </div>
-    <div class="card map">
-      <div class="card-title"><h3>Where your reels are</h3><span id="map-sub" class="muted"></span>
-        <label class="map-all"><input type="checkbox" id="map-all" ${state.mapAll ? 'checked' : ''}> Show reels not uploaded yet</label></div>
-      <div id="yt-map" class="map-wrap"></div>
-    </div>
-    <div class="card videos">
-      <div class="card-title"><h3>Recent videos</h3>
-        <button id="yt-videos-refresh" class="icon-btn" type="button" title="Refresh" aria-label="Refresh recent videos">${icon('refresh')}</button></div>
-      <div id="yt-videos" class="vgrid"></div>
+    <div id="view-videos" class="view" role="tabpanel" aria-labelledby="tab-videos">${libraryView()}</div>
+    <div id="view-playlists" class="view" role="tabpanel" aria-labelledby="tab-playlists" hidden>${playlistsView()}</div>
+    <div id="view-times" class="view" role="tabpanel" aria-labelledby="tab-times" hidden>${planCard()}</div>
+    <div id="view-trends" class="view" role="tabpanel" aria-labelledby="tab-trends" hidden>${radarCard()}</div>
+    <div id="view-reels" class="view" role="tabpanel" aria-labelledby="tab-reels" hidden>
+      <div class="card map">
+        <div class="card-title"><h3>Where your reels are</h3><span id="map-sub" class="muted"></span>
+          <label class="map-all"><input type="checkbox" id="map-all" ${state.mapAll ? 'checked' : ''}> Show reels not uploaded yet</label></div>
+        <div id="yt-map" class="map-wrap" tabindex="0" role="region" aria-label="Reels by channel"></div>
+      </div>
     </div>`;
 }
 
@@ -302,23 +213,22 @@ function renderAccounts() {
   const el = $('#yt-accounts');
   if (!el) return;
   const w = state.waiting;
-  el.innerHTML = state.accounts.map((a) => {
+  paint(el, state.accounts.map((a) => {
     const on = a.id === state.account.id;
     const left = signInLeft(a);
     const ending = left > 0 && left <= 2;
-    return `<button class="acct ${on ? 'on' : ''}" type="button" data-account="${a.id}" aria-pressed="${on}"
-        title="${esc([a.handle || a.title, a.email ? `Signed in as ${a.email}` : '', left > 0 ? `Sign-in ends ${day(a.sign_in_ends)}` : ''].filter(Boolean).join(' · '))}">
+    return `<button class="acct ${on ? 'on' : ''}" type="button" data-account="${a.id}" data-k="a-${a.id}" aria-pressed="${on}">
       ${avatar(a, 'acct-pic')}
-      <span class="acct-text"><b>${esc(a.title || a.handle || 'Channel')}${a.matches ? ` <i class="main" title="Main channel">${icon('check')}</i>` : ''}</b>
+      <span class="acct-text"><b>${esc(a.title || a.handle || 'Channel')}</b>
         <small>${a.status !== 'connected' ? '<i class="dot warn"></i>Sign in again'
-          : ending ? `<i class="dot warn"></i>Sign-in ends ${inDays(left)}` : esc(a.handle || '')}</small></span>
+    : ending ? `<i class="dot warn"></i>Sign-in ends ${inDays(left)}` : `${esc(a.handle || '')}${a.matches ? ' · Main' : ''}`}</small></span>
     </button>`;
   }).join('') + (w
     ? `<div class="acct waiting-chip"><span class="spin" aria-hidden="true"></span>
         <span class="acct-text"><b>Finish in your browser…</b>
         <small><a href="${esc(w.url)}" data-ext-raw>Open sign-in again</a> · <button id="yt-stop" class="link" type="button">Cancel</button></small></span></div>`
-    : `<button id="yt-connect" class="acct add" type="button" title="Connect another YouTube channel">
-        <span class="acct-plus" aria-hidden="true">+</span><span class="acct-text"><b>Add channel</b><small>Another account or brand channel</small></span></button>`);
+    : `<button id="yt-connect" class="acct add" type="button" title="Connect another account or brand channel">
+        <span class="acct-plus" aria-hidden="true">+</span><span class="acct-text"><b>Add channel</b></span></button>`));
 }
 
 /* Helping find the main channel when it isn't connected: Google never tells an app which account owns a channel,
@@ -348,35 +258,31 @@ function findMore() {
   </div>`;
 }
 
-function renderFind() {
-  const el = $('#yt-find');
-  if (!el) return;
-  const expected = state.data.platforms[0].expected;
-  if (!expected || state.accounts.some((a) => a.matches) || localStorage.getItem('pfFindHidden') === expected) {
-    el.innerHTML = '';
-    return;
-  }
+const mainMissing = () => {
+  const { expected } = state.data.platforms[0];
+  return expected && !state.accounts.some((a) => a.matches) ? expected : null;
+};
+
+/* How to connect the main channel, in the side panel. */
+sideKind('find', () => {
+  const expected = mainMissing();
+  if (!expected) return null;
   const f = state.find?.address === expected ? state.find : null;
   const c = f?.channel;
   const name = c?.title || expected;
-  el.innerHTML = `<div class="card find">
+  return { title: 'Connect your main channel', body: `
     <div class="find-head">
       ${c ? avatar(c, 'find-pic') : `<span class="find-pic mark" data-site="youtube">${glyph('youtube')}</span>`}
-      <div class="grow">
-        <p class="eyebrow">Main channel · not connected yet</p>
-        <h3>${esc(name)}</h3>
-        <p class="muted">${esc(c?.handle || expected)}${c ? ` · ${count(c.followers)} subscribers · ${count(c.video_count)} videos` : ''}</p>
-      </div>
-      ${c ? ext(c.url, 'View channel') : ''}
-      <button id="find-hide" class="icon-btn" type="button" title="Hide" aria-label="Hide this help">${icon('x')}</button>
+      <div class="grow"><h3>${esc(name)}</h3>
+        <p class="muted">${c ? `${esc(c.handle || expected)} · ${count(c.followers)} subscribers · ${count(c.video_count)} videos` : 'Not connected here yet'}</p></div>
+      ${c ? ext(c.url, 'View') : ''}
     </div>
-    ${f && !c && f.can_look_up ? `<p class="msg">YouTube has no channel at ${esc(expected)}. Check the address under Main channel.</p>` : ''}
+    ${f && !c && f.can_look_up ? `<p class="msg">YouTube has no channel at ${esc(expected)}. Check the address below.</p>` : ''}
     ${findSteps(name)}
     <details class="find-more"><summary>It isn’t in Google’s list?</summary>${findMore()}</details>
-    <details class="find-more" ${f && !c && f.can_look_up ? 'open' : ''}><summary>Change the main channel</summary>
-      <div class="find-more-body">${expectedField(state.data.platforms[0])}</div></details>
-  </div>`;
-}
+    <section>${expectedField(state.data.platforms[0])}</section>
+    <div class="side-acts"><button id="find-hide" class="btn small" type="button">Don’t remind me</button></div>` };
+});
 
 async function loadFind() {
   const expected = state.data?.platforms[0].expected;
@@ -387,7 +293,8 @@ async function loadFind() {
   } catch {
     state.find = { address: expected, channel: null, can_look_up: false };
   }
-  renderFind();
+  renderNotices();
+  renderSide();
 }
 
 function selectAccount(id) {
@@ -396,62 +303,87 @@ function selectAccount(id) {
   state.account = a;
   state.selected = a.id;
   localStorage.setItem('pfYtAccount', String(a.id));
-  state.videos = null;
-  state.uploads = [];
-  renderTabs();
   renderPanel();
-  loadVideos();
   loadUploads();
 }
 
-function renderChannel() {
+/* ---------- the channel: one header, and what needs doing ---------- */
+function renderHero() {
   const a = state.account;
   const el = $('#yt-channel');
-  if (!el) return;
-  const match = a.matches === true ? `<span class="chip ok">${icon('check')} Main channel</span>` : '';
-  el.innerHTML = `
+  if (!el || !a) return;
+  const off = a.status !== 'connected';
+  const busy = Boolean(syncState()?.running);
+  const fact = (n, one, many) => (n == null ? '' : `<span><b>${count(n)}</b> ${n === 1 ? one : many}</span>`);
+  paint(el, `
     ${avatar(a)}
     <div class="who">
-      <h2>${esc(a.title || 'YouTube channel')} ${match}</h2>
-      <p class="muted">${a.handle ? esc(a.handle) : esc(a.account_id)}</p>
-      <p class="signed-in">${icon('mail')}${a.email
-        ? `<span>Connected with <b>${esc(a.email)}</b></span>`
-        : `<span>Google account not known yet.</span> <button id="yt-email" class="link" type="button"
-            title="Sign in again with the same account and pick this channel">Sign in again to show it</button>`}</p>
-      ${a.status === 'connected' && signInLeft(a) === 0 ? `<p class="signed-in ok">${icon('check')}<span>Stays signed in: no end date</span></p>` : ''}
+      <h2>${esc(a.title || 'YouTube channel')}</h2>
+      <p class="facts-line">${ext(a.url, esc(a.handle || 'Open channel'), 'quiet')}${fact(a.followers, 'subscriber', 'subscribers')}${fact(a.video_count, 'video', 'videos')}${fact(a.views, 'view', 'views')}</p>
     </div>
-    <dl class="stats">
-      <div><dt>Subscribers</dt><dd>${count(a.followers)}</dd></div>
-      <div><dt>Videos</dt><dd>${count(a.video_count)}</dd></div>
-    </dl>
     <div class="acts">
-      <button class="btn primary up-open" type="button" ${a.status !== 'connected' ? 'disabled' : ''}>${icon('up')} ${hasDraft() ? 'Continue upload' : 'New upload'}</button>
-      ${ext(a.url, 'Channel')}
-      ${ext('https://studio.youtube.com/', 'Studio')}
-      <button id="yt-disconnect" class="icon-btn" type="button" title="Disconnect this channel" aria-label="Disconnect ${esc(a.handle || a.title || 'this channel')}">${icon('unplug')}</button>
+      <button class="btn primary up-open" data-k="hero-up" type="button" ${off ? 'disabled' : ''}>${icon('up')} ${hasDraft() ? 'Continue upload' : 'New upload'}</button>
+      <button class="btn" data-sync data-k="hero-sync" type="button" ${off || busy || serverIsOld() ? 'disabled' : ''} title="Read this channel from YouTube again. Nothing on YouTube changes.">
+        ${busy ? '<span class="spin" aria-hidden="true"></span> Syncing…' : `${icon('refresh')} <span>Sync<span class="wide-only"> with YouTube</span></span>`}</button>
+      <button class="btn icon-only" data-side="channel" data-k="hero-set" type="button" title="Channel settings" aria-label="Channel settings">${icon('gear')}</button>
     </div>
-    ${a.status === 'connected' && signInLeft(a) > 0 ? lastsNote(a) : ''}`;
-  const banner = $('#yt-banner');
-  banner.innerHTML = a.status !== 'connected'
-    ? `<div class="banner warn">${icon('warn')}<span>${esc(a.status_note || 'The sign-in stopped working.')}</span>
-        <button id="yt-reconnect" class="btn small primary" type="button">Connect again</button></div>`
-    : '';
+    <div class="sync-line"><div class="sync-now" aria-live="polite">${syncLine()}</div>${ext('https://studio.youtube.com/', '<span><span class="wide-only">YouTube </span>Studio</span>', 'quiet')}</div>`);
+  renderNotices();
 }
 
-/* A sign-in that Google will end: say when, and how to make it last. */
-function lastsNote(a) {
+/* What needs doing, most urgent first. Nothing to do: nothing shows. */
+function renderNotices() {
+  const el = $('#notices');
+  const a = state.account;
+  if (!el || !a) return;
+  const out = [];
+  const note = (tone, ic, text, button) => out.push(`<div class="notice ${tone}">${icon(ic)}<p>${text}</p>${button}</div>`);
   const left = signInLeft(a);
-  return `<div class="lasts ${left <= 2 ? 'soon' : ''}">
-    ${icon('clock')}
-    <div class="grow"><b>Sign-in ends ${day(a.sign_in_ends)} (${inDays(left)})</b>
-      <p>Your Google app is in <b>Testing</b>, so Google ends sign-ins after 7 days. Publish the app (Audience → <b>Publish
-      app</b>), then sign in again here: the new sign-in has no end date.</p></div>
-    <div class="lasts-acts">
-      ${ext('https://console.cloud.google.com/auth/audience', 'Publish the app')}
-      <button id="yt-resign" class="btn small primary" type="button">Sign in again</button>
-    </div>
-  </div>`;
+  if (a.status !== 'connected') {
+    note('bad', 'warn', `<b>Sign in to ${esc(a.title || a.handle || 'this channel')} again.</b> ${esc(a.status_note || 'The sign-in stopped working.')}`,
+      state.waiting ? '' : '<button id="yt-reconnect" class="btn small primary" type="button">Connect again</button>');
+  } else if (left > 0 && left <= 2) {
+    note('warn', 'clock', `<b>The sign-in ends ${inDays(left)}.</b> Uploads stop then, until you sign in again.`,
+      '<button class="btn small" type="button" data-side="channel" data-k="n-sign">Make it last</button>');
+  }
+  const late = lateCount();
+  if (late) {
+    note('warn', 'lock', `<b>${plural(late, 'scheduled video')} ${late === 1 ? 'is' : 'are'} still private</b> although ${late === 1 ? 'its' : 'their'} time has passed. Publish ${late === 1 ? 'it' : 'them'} in YouTube Studio.`,
+      '<button id="show-late" class="btn small" type="button">Show</button>');
+  }
+  const missing = mainMissing();
+  if (missing && localStorage.getItem('pfFindHidden') !== missing) {
+    const c = state.find?.address === missing ? state.find.channel : null;
+    note('', 'mail', `<b>Your main channel, ${esc(c?.title || missing)}, isn’t connected.</b>`,
+      '<button class="btn small" type="button" data-side="find" data-k="n-find">How to connect it</button>');
+  }
+  paint(el, out.join(''));
 }
+
+/* The channel's settings, in the side panel: its sign-in, the main channel, and disconnecting. */
+sideKind('channel', () => {
+  const a = state.account;
+  if (!a) return null;
+  const left = signInLeft(a);
+  const off = a.status !== 'connected';
+  return { title: 'Channel settings', body: `
+    <div class="find-head">${avatar(a, 'find-pic')}
+      <div class="grow"><h3>${esc(a.title || 'YouTube channel')}</h3><p class="muted">${esc(a.handle || a.account_id)}</p></div></div>
+    <section><h3>Sign-in</h3>
+      ${off ? `<p class="callout bad">${icon('warn')}<span>${esc(a.status_note || 'The sign-in stopped working.')}</span></p>`
+    : left > 0 ? `<p class="callout ${left <= 2 ? 'warn' : ''}">${icon('clock')}<span><b>Ends ${day(a.sign_in_ends)} (${inDays(left)}).</b> Your Google app is in <b>Testing</b>, so
+          Google ends sign-ins after 7 days. Publish the app (Audience → <b>Publish app</b>), then sign in again here: the new sign-in has no end date.</span></p>`
+      : left === 0 ? `<p class="ok-line">${icon('check')} Stays signed in: no end date</p>` : ''}
+      <dl class="facts"><div><dt>Google account</dt><dd>${a.email ? esc(a.email) : 'Not known yet. Sign in again to show it.'}</dd></div></dl>
+      <div class="side-acts">
+        ${state.waiting ? '<span class="chip"><span class="spin" aria-hidden="true"></span>Waiting for the browser…</span>'
+    : `<button id="yt-resign" class="btn ${off || left > 0 ? 'primary' : ''}" type="button" title="Sign in with the same account and pick this channel">Sign in again</button>`}
+        ${left > 0 ? ext('https://console.cloud.google.com/auth/audience', 'Publish the app', 'btn') : ''}
+      </div></section>
+    <section>${expectedField(state.data.platforms[0])}</section>
+    <section><h3>Disconnect</h3><p class="muted">Google is told to end this app’s access and the sign-in is removed from this Mac. Videos on YouTube stay.</p>
+      <div class="side-acts"><button id="yt-disconnect" class="btn danger" type="button">Disconnect this channel</button></div></section>` };
+});
 
 /* ---------- upload panel ----------
    "New upload" opens a panel from the right: the video on the left, its details on the right, and a footer that says
@@ -464,7 +396,6 @@ const PRIVACY = [
   ['public', 'Public', 'Everyone on YouTube'],
   ['scheduled', 'Scheduled', 'Uploads now, goes public at a time you pick'],
 ];
-const when = (iso) => new Date(iso).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true });
 // a datetime-local input's value for an ISO time, in this Mac's time zone
 const localInput = (iso) => {
   const d = new Date(iso);
@@ -474,14 +405,15 @@ const localInput = (iso) => {
 const hasDraft = () => Boolean(state.form.file || state.form.title.trim() || state.form.description.trim() || state.form.tags.length);
 const target = () => state.accounts.find((a) => a.id === state.form.account_id) || state.account;
 
-function openUpload() {
+/* Open the upload panel; at: an ISO time, to schedule the upload for it. */
+function openUpload(at = '') {
   const d = $('#upload');
   if (!d || !state.account) return;
   const ok = state.accounts.filter((a) => a.status === 'connected');
   if (!ok.some((a) => a.id === state.form.account_id)) state.form.account_id = (state.account.status === 'connected' ? state.account : ok[0] || state.account).id;
+  if (at) { state.form.privacy = 'scheduled'; state.form.publish_at = at; }
   renderForm();
   if (!d.open) d.showModal();
-  document.documentElement.classList.add('drawer-open');
   (state.form.file ? $('#f-title') : $('[data-reel], #f-pick'))?.focus();
 }
 
@@ -660,7 +592,7 @@ function whereRow(file) {
   const ups = (reel?.uploads || []).filter((u) => u.status !== 'failed');
   if (!ups.length) return '';
   return `<div class="where-row">${icon('map')}<div><b>Already uploaded</b>
-    ${ups.map((u) => `<span>${glyph(u.platform)} ${esc(u.account || '')}${u.handle ? ` <small class="muted">${esc(u.handle)}</small>` : ''} · ${u.status === 'done' ? `${esc(u.privacy)}, ${ago(u.at)}${u.url ? ` · ${ext(u.url, 'Watch', 'link')}` : ''}` : 'uploading now'}</span>`).join('')}
+    ${ups.map((u) => `<span>${glyph(u.platform)} ${esc(u.account || '')}${u.handle ? ` <small class="muted">${esc(u.handle)}</small>` : ''} · ${u.status === 'done' ? `${esc(stateName(u.state || u.privacy).toLowerCase())}, ${ago(u.at)}${u.url ? ` · ${ext(u.url, 'Watch', 'link')}` : ''}` : 'uploading now'}</span>`).join('')}
   </div></div>`;
 }
 
@@ -787,32 +719,39 @@ function renderMap() {
   const el = $('#yt-map');
   if (!el || !state.map) return;
   const m = state.map;
-  const chans = m.channels.filter((c) => c.status !== 'disconnected' || m.reels.some((r) => r.uploads.some((u) => u.account_id === c.id)));
+  const chans = m.channels.filter((c) => c.status !== 'disconnected' || m.reels.some((r) => r.uploads.some((u) => u.account_id === c.id)))
+    .sort((x, y) => (y.id === state.account?.id) - (x.id === state.account?.id)); // the channel on screen first
   const soon = m.platforms.filter((p) => !p.ready);
   const uploaded = m.reels.filter((r) => r.uploads.some((u) => u.status !== 'failed'));
-  const rows = state.mapAll ? m.reels : m.reels.filter((r) => r.uploads.length);
+  const rows = state.mapAll ? m.reels : m.reels.filter((r) => r.uploads.length || r.removed?.length);
   $('#map-sub').textContent = m.reels.length ? `${uploaded.length} of ${m.reels.length} reels uploaded` : '';
   if (!rows.length && !m.other.length) {
-    el.innerHTML = `<p class="muted pad">${m.reels.length ? 'No reel is uploaded yet. Each upload shows here, by channel.' : 'Reels you make in the Reel Generator show here with every channel they are on.'}</p>`;
+    paint(el, `<p class="blank">${m.reels.length ? 'No reel is uploaded yet. Each upload shows here, by channel.' : 'Reels you make in the Reel Generator show here with every channel they are on.'}</p>`);
     return;
   }
   const cell = (ups) => {
     if (!ups.length) return '<td class="none">—</td>';
     return `<td>${ups.map((u) => {
-      const s = u.status === 'done' ? ['ok', icon('check'), u.privacy] : u.status === 'failed' ? ['bad', icon('x'), 'failed'] : ['busy', '<i class="dot"></i>', u.status === 'queued' ? 'queued' : 'uploading'];
+      const s = u.state === 'removed' ? ['bad', icon('x'), 'removed from YouTube'] : u.state === 'rejected' ? ['bad', icon('x'), 'rejected by YouTube'] : u.status === 'done' ? ['ok', icon('check'), stateName(u.state || u.privacy).toLowerCase()] : u.status === 'failed' ? ['bad', icon('x'), 'failed'] : ['busy', '<i class="dot"></i>', u.status === 'queued' ? 'queued' : 'uploading'];
       const th = u.thumbnail_status === 'set' ? ' · thumbnail ✓' : u.thumbnail_status === 'waiting' ? ' · thumbnail soon' : u.thumbnail_status === 'failed' ? ' · thumbnail ✕' : '';
       const tip = `${u.title}${u.error ? ` — ${u.error}` : ''}${u.thumbnail_error ? ` — thumbnail: ${u.thumbnail_error}` : ''}`;
-      return `<span class="mcell ${s[0]}" title="${esc(tip)}">${s[1]}${u.url ? `<a href="${esc(u.url)}" data-ext>${esc(s[2])}</a>` : esc(s[2])}<small class="muted">${esc(ago(u.at))}${th}</small></span>`;
+      return `<span class="mcell ${s[0]}" title="${esc(tip)}">${s[1]}${u.url && u.state !== 'removed' ? `<a href="${esc(u.url)}" data-ext>${esc(s[2])}</a>` : esc(s[2])}<small class="muted">${esc(ago(u.at))}${th}</small></span>`;
     }).join('')}</td>`;
   };
+  // a reel that is nowhere yet, and was exported: upload it from here
+  const uploadBtn = (r) => {
+    const file = !r.uploads.length && state.reels.find((x) => x.project_id === r.project_id);
+    return file ? `<button type="button" class="link map-up" data-map-reel="${file.id}">${icon('up')} Upload</button>` : '';
+  };
   const head = `<tr><th scope="col">Reel</th>${chans.map((c) => `<th scope="col"><span class="mch">${glyph(c.platform)}${esc(c.title || c.handle || '')}</span>${c.handle ? `<small class="muted">${esc(c.handle)}</small>` : ''}</th>`).join('')}
-    ${soon.map((p) => `<th scope="col" class="soon"><span class="mch">${glyph(p.id)}${esc(p.name)}</span><small class="muted">coming soon</small></th>`).join('')}</tr>`;
-  const body = rows.map((r) => `<tr><th scope="row"><b>${esc(r.name)}</b>${r.duration ? `<small class="muted">${secs(r.duration)}</small>` : ''}</th>
-    ${chans.map((c) => cell(r.uploads.filter((u) => u.account_id === c.id))).join('')}${soon.map(() => '<td class="none soon">—</td>').join('')}</tr>`).join('');
-  const other = m.other.length ? `<tr class="sep"><th colspan="${1 + chans.length + soon.length}">Other videos (not from a reel)</th></tr>
+</tr>`;
+  const body = rows.map((r) => `<tr><th scope="row"><b>${esc(r.name)}</b>${r.duration ? `<small class="muted">${secs(r.duration)}</small>` : ''}${uploadBtn(r)}</th>
+    ${chans.map((c) => cell([...r.uploads, ...(r.removed || [])].filter((u) => u.account_id === c.id))).join('')}</tr>`).join('');
+  const other = m.other.length ? `<tr class="sep"><th colspan="${1 + chans.length}">Other videos (not from a reel)</th></tr>
     ${m.other.map((u) => `<tr><th scope="row"><b>${esc(u.title)}</b><small class="muted">${esc(u.file_name)}</small></th>
-      ${chans.map((c) => cell(u.account_id === c.id ? [u] : [])).join('')}${soon.map(() => '<td class="none soon">—</td>').join('')}</tr>`).join('')}` : '';
-  el.innerHTML = `<table class="map-table"><thead>${head}</thead><tbody>${body}${other}</tbody></table>`;
+      ${chans.map((c) => cell(u.account_id === c.id ? [u] : [])).join('')}</tr>`).join('')}` : '';
+  paint(el, `<table class="map-table"><thead>${head}</thead><tbody>${body}${other}</tbody></table>
+    ${soon.length ? `<p class="muted small map-soon">${soon.map((p) => esc(p.name)).join(', ').replace(/, ([^,]*)$/, ' and $1')} get a column here once they can be connected.</p>` : ''}`);
 }
 
 function renderVideoPane() {
@@ -975,102 +914,14 @@ async function submitUpload(e) {
   }
 }
 
-/* ---------- uploads ---------- */
-const STATUS = {
-  queued: ['Waiting', ''], uploading: ['Uploading', 'info'], done: ['Uploaded', 'ok'], failed: ['Failed', 'bad'], canceled: ['Canceled', ''],
-};
-
-function renderUploads() {
-  const el = $('#yt-uploads');
-  if (!el) return;
-  const items = state.uploads;
-  $('#yt-up-sub').textContent = items.length ? `${items.length}` : '';
-  if (!items.length) {
-    el.innerHTML = `<div class="empty">${icon('up')}<p class="muted">Nothing uploaded from here yet. Uploads carry on in
-      the background, even if you leave this page.</p>
-      <button class="btn primary up-open" type="button" ${state.account.status !== 'connected' ? 'disabled' : ''}>${icon('up')} Upload a video</button></div>`;
-    return;
-  }
-  el.innerHTML = items.map((u) => {
-    const [label, tone] = STATUS[u.status] || [u.status, ''];
-    const pct = u.file_size ? Math.min(100, Math.round((u.bytes_sent / u.file_size) * 100)) : 0;
-    const busy = u.status === 'uploading' || u.status === 'queued';
-    return `<article class="up ${u.status}" data-id="${u.id}">
-      <div class="up-top">
-        <b class="up-title" title="${esc(u.file_path)}">${esc(u.title)}</b>
-        <span class="badge ${tone}">${u.status === 'uploading' ? '<i class="dot"></i>' : ''}${label}</span>
-      </div>
-      <small class="muted">${esc(u.file_name)} · ${bytes(u.file_size)} · ${u.publish_at ? 'scheduled' : u.privacy} · ${ago(u.finished_at || u.created_at)}</small>
-      ${u.publish_at && !['failed', 'canceled'].includes(u.status) ? `<span class="sched ${u.publish_at * 1000 < Date.now() ? 'past' : ''}">${icon('clock')}
-        ${u.publish_at * 1000 < Date.now() ? 'Went public' : 'Goes public'} <b>${esc(when(u.publish_at * 1000))}</b></span>` : ''}
-      ${busy ? `<div class="bar"><span style="width:${pct}%"></span></div>
-        <small class="muted tnum">${u.status === 'queued' ? (u.bytes_sent ? `Paused at ${pct}%` : 'Starts after the one before it') : `${pct}% · ${bytes(u.bytes_sent)} of ${bytes(u.file_size)}`}</small>` : ''}
-      ${u.error ? `<p class="up-err">${esc(u.error)}</p>` : ''}
-      ${thumbState(u)}
-      <div class="up-acts">
-        ${u.url ? ext(u.url, 'Watch') : ''}
-        ${u.studio_url ? ext(u.studio_url, 'Edit in Studio') : ''}
-        ${busy ? '<button class="btn small" data-act="cancel" type="button">Cancel</button>' : ''}
-        ${['failed', 'canceled'].includes(u.status) ? '<button class="btn small" data-act="retry" type="button">Try again</button>' : ''}
-        ${u.status === 'done' && u.project_id && u.thumbnail_status !== 'waiting' ? `<button class="btn small" data-act="thumb" type="button" title="Send the reel's current thumbnail to this video">${u.thumbnail_status === 'set' ? 'Send new thumbnail' : 'Send thumbnail'}</button>` : ''}
-        ${busy ? '' : `<button class="icon-btn" data-act="remove" type="button" title="Remove from this list (it stays on the map of where your reels are)" aria-label="Remove ${esc(u.title)} from this list">${icon('x')}</button>`}
-      </div>
-    </article>`;
-  }).join('');
-}
-
-function thumbState(u) {
-  if (!u.thumbnail_status) return '';
-  const pic = u.thumbnail_path ? `<img src="${API}/uploads/${u.id}/thumbnail.jpg" alt="">` : '';
-  if (u.thumbnail_status === 'set') return `<p class="up-thumb ok">${pic}${icon('check')} Custom thumbnail set</p>`;
-  if (u.thumbnail_status === 'waiting') return `<p class="up-thumb">${pic}<span class="spin"></span> Thumbnail: waiting for YouTube to finish processing the video</p>`;
-  return `<p class="up-thumb bad">${pic}Thumbnail not set: ${esc(u.thumbnail_error || 'unknown error')}</p>`;
-}
-
-async function uploadAction(btn) {
-  const id = btn.closest('[data-id]').dataset.id;
-  const act = btn.dataset.act;
-  try {
-    if (act === 'cancel') {
-      if (!(await ask('Cancel this upload?', 'What was sent so far is dropped. You can start it again later.', 'Cancel upload'))) return;
-      await send(`/uploads/${id}/cancel`, 'POST');
-    } else if (act === 'retry') {
-      await send(`/uploads/${id}/retry`, 'POST');
-      tick();
-      return;
-    } else if (act === 'remove') {
-      await api(`/uploads/${id}`, { method: 'DELETE' });
-    } else if (act === 'thumb') {
-      await send(`/uploads/${id}/thumbnail`, 'POST');
-      toast('The thumbnail will be sent in a moment.');
-    }
-    await loadUploads();
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-/* ---------- recent videos ---------- */
-function renderVideos() {
-  const el = $('#yt-videos');
-  if (!el) return;
-  if (state.videosError) { el.innerHTML = `<p class="muted pad">${esc(state.videosError)}</p>`; return; }
-  if (state.videos === null) { el.innerHTML = Array.from({ length: 3 }, () => '<div class="v skel"><div class="thumb"></div><p></p></div>').join(''); return; }
-  if (!state.videos.length) { el.innerHTML = '<p class="muted pad">No videos on this channel yet.</p>'; return; }
-  el.innerHTML = state.videos.map((v) => `<a class="v" href="${esc(v.url)}" data-ext title="${esc(v.title)}">
-      <div class="thumb">${v.thumbnail ? `<img src="${esc(v.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
-        ${v.privacy && v.privacy !== 'public' ? `<span class="pv">${icon('lock')}${esc(v.privacy)}</span>` : ''}</div>
-      <b>${esc(v.title)}</b>
-      <small class="muted">${icon('eye')}${count(v.views)} · ${ago(v.published_at)}</small>
-    </a>`).join('');
-}
-
 /* ---------- loading ---------- */
 async function load() {
   try {
     state.data = await api('');
   } catch (err) {
-    $('#panel').innerHTML = `<div class="card"><p class="msg">${esc(err.message)}</p></div>`;
+    if (state.data) return; // a poll that failed: what is shown stays
+    $('#panel').innerHTML = `<div class="card blank">${icon('warn')}<h3>Couldn’t load your channels</h3><p>${esc(err.message)}</p>
+      <button id="yt-reload" class="btn" type="button">Try again</button></div>`;
     return;
   }
   const yt = state.data.platforms.find((p) => p.id === 'youtube');
@@ -1079,10 +930,11 @@ async function load() {
   let pick = state.accounts.find((a) => a.id === state.selected);
   if (state.waiting) {
     // a channel added (or signed in again) since Connect was pressed: show it
-    const fresh = state.accounts.find((a) => (a.checked_at || 0) * 1000 >= state.waiting.since - 2000);
+    const fresh = state.accounts.find((a) => (a.signed_in_at || 0) * 1000 >= state.waiting.since - 2000);
     if (fresh) {
       state.waiting = null;
       pick = fresh;
+      state.drawn = ''; // a new sign-in: read everything of it again
       toast(`Connected ${fresh.handle || fresh.title}`);
     }
   }
@@ -1090,50 +942,44 @@ async function load() {
   state.account = pick;
   state.selected = pick?.id ?? null;
   if (pick) localStorage.setItem('pfYtAccount', String(pick.id));
-  if (pick && pick.id !== before) { state.videos = null; state.uploads = []; }
-  renderTabs();
+  renderPlatforms();
   renderPanel();
   loadFind();
   if (state.account && state.account.id !== before) {
-    loadVideos();
     loadUploads();
     if (!before) loadReels();
   }
 }
 
-async function loadVideos() {
-  if (!state.account || state.account.status !== 'connected') return;
-  state.videos = null;
-  state.videosError = '';
-  renderVideos();
-  try {
-    state.videos = (await api(`/youtube/accounts/${state.account.id}/videos`)).items;
-  } catch (err) {
-    state.videosError = err.message;
-  }
-  renderVideos();
+function renderPlatforms() {
+  const expired = state.accounts.some((a) => a.status !== 'connected');
+  paint($('#platforms'), state.data.platforms.map((p) => `<li class="${p.soon ? 'soon' : 'on'}" data-site="${p.id}">${glyph(p.id)}<span>${esc(p.name)}</span>${
+    p.soon ? '<small>Soon</small>' : state.accounts.length ? `<i class="dot ${expired ? 'warn' : 'ok'}"></i>` : ''}</li>`).join(''));
 }
 
 async function loadUploads() {
   if (!state.account) return;
+  const id = state.account.id;
   try {
-    const d = await api(`/uploads?account_id=${state.account.id}`);
-    const was = new Map(state.uploads.map((u) => [u.id, u.status]));
-    const thumbWas = new Map(state.uploads.map((u) => [u.id, u.thumbnail_status]));
+    const d = await api(`/uploads?account_id=${id}&limit=200`);
+    if (state.account?.id !== id) return; // another channel was picked meanwhile
+    const was = new Map(state.uploads.map((u) => [u.id, u]));
     state.uploads = d.items;
-    state.uploading = d.uploading;
     for (const u of d.items) {
-      if (was.get(u.id) && was.get(u.id) !== u.status) {
-        if (u.status === 'done') { toast(`Uploaded “${u.title}”`); loadVideos(); }
-        loadMap();
+      const w = was.get(u.id);
+      if (!w) continue;
+      if (w.status !== u.status) {
+        if (u.status === 'done') { toast(`Uploaded “${u.title}”`); startSync(true); }
         if (u.status === 'failed') toast(`Upload failed: ${u.error}`, true);
-      } else if (thumbWas.has(u.id) && thumbWas.get(u.id) !== u.thumbnail_status) {
+        loadMap();
+      } else if (w.thumbnail_status !== u.thumbnail_status) {
         if (u.thumbnail_status === 'set') toast(`Thumbnail set on “${u.title}”`);
         if (u.thumbnail_status === 'failed') toast(`Thumbnail not set: ${u.thumbnail_error}`, true);
         loadMap();
       }
     }
-    renderUploads();
+    setUploads(d.items);
+    renderNotices();
   } catch { /* next poll */ }
 }
 
@@ -1141,9 +987,10 @@ async function loadReels() {
   try {
     state.reels = (await api('/reels')).items;
   } catch { state.reels = []; }
+  renderMap();
   const want = new URLSearchParams(location.search).get('file');
   if (want) {
-    history.replaceState(null, '', location.pathname);
+    history.replaceState(null, '', location.pathname + location.hash);
     const r = state.reels.find((x) => x.file_path === want);
     if (r) chooseReel(r.id);
     else chooseFile({ path: want, name: base(want) });
@@ -1239,9 +1086,9 @@ async function disconnect() {
     await send(`/youtube/accounts/${a.id}/disconnect`, 'POST');
     state.account = null;
     state.selected = null;
-    state.videos = null;
     state.uploads = [];
     state.drawn = '';
+    closeSide();
     toast('Disconnected');
     await load();
   } catch (err) {
@@ -1256,8 +1103,9 @@ function bind() {
     if (a) { e.preventDefault(); openExternal(a.href); return; }
     const t = e.target.closest('button');
     if (!t) return;
-    if (t.closest('#platforms')) { state.tab = t.dataset.site; renderTabs(); return; }
-    if (t.dataset.act) { uploadAction(t); return; }
+    if (t.dataset.view) { goTo(t.dataset.view); return; }
+    if (t.dataset.side) { openSide(t.dataset.side); return; }
+    if (t.dataset.mapReel) { openUpload(); chooseReel(t.dataset.mapReel); return; }
     if (t.dataset.account) { selectAccount(Number(t.dataset.account)); return; }
     if (t.dataset.reel) { chooseReel(t.dataset.reel); return; }
     if (t.dataset.regen) { regenerate(t.dataset.regen); return; }
@@ -1288,19 +1136,12 @@ function bind() {
     }
     if (t.classList.contains('up-open')) { openUpload(); return; }
     switch (t.id) {
-      case 'yt-connect': case 'yt-reconnect': case 'find-connect': case 'yt-email': case 'yt-resign': connect(); break;
-      case 'find-hide': localStorage.setItem('pfFindHidden', state.data.platforms[0].expected || ''); renderFind(); break;
+      case 'yt-connect': case 'yt-reconnect': case 'find-connect': case 'yt-resign': connect(); break;
+      case 'yt-reload': load(); break;
+      case 'show-late': goTo('videos'); showFilter('look', true); $('#view-videos').scrollIntoView({ block: 'nearest' }); break;
+      case 'find-hide': localStorage.setItem('pfFindHidden', state.data.platforms[0].expected || ''); closeSide(); renderNotices(); break;
       case 'yt-stop': state.waiting = null; renderPanel(); break;
       case 'yt-disconnect': disconnect(); break;
-      case 'yt-videos-refresh':
-        loadVideos();
-        api(`/youtube/accounts/${state.account.id}?refresh=1`).then((a) => {
-          state.account = a;
-          state.accounts = state.accounts.map((x) => (x.id === a.id ? a : x));
-          renderAccounts();
-          renderChannel();
-        }).catch(() => {});
-        break;
       case 'yt-client-remove':
         ask('Use a different client file?', 'The saved Google client is removed from the Keychain. You then add a new JSON file.', 'Remove')
           .then((ok) => ok && api('/youtube/client', { method: 'DELETE' }).then(load));
@@ -1343,6 +1184,14 @@ function bind() {
       if (e.key === 'Enter') { e.preventDefault(); if (pendingTag()) { addTags(e.target.value); e.target.value = ''; redrawTags(); } }
       if (e.key === 'Backspace' && !e.target.value && state.form.tags.length) { state.form.tags.pop(); redrawTags(); }
     }
+    if (e.target.role === 'tab' && e.target.dataset.view && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+      e.preventDefault();
+      const at = VIEWS.findIndex(([v]) => v === e.target.dataset.view);
+      const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: -1 }[e.key];
+      const [v] = VIEWS.at(to % VIEWS.length);
+      goTo(v);
+      $(`#tab-${v}`).focus();
+    }
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && $('#upload')?.open) { e.preventDefault(); submitUpload(); }
   });
   // drop the client file on the drop box (or anywhere while setting up)
@@ -1363,13 +1212,33 @@ function bind() {
   const dr = $('#upload');
   dr.addEventListener('cancel', (e) => { e.preventDefault(); closeUpload(); });
   dr.addEventListener('click', (e) => { if (e.target === dr) closeUpload(); });
-  dr.addEventListener('close', () => { document.documentElement.classList.remove('drawer-open'); if (state.account) renderChannel(); });
+  dr.addEventListener('close', () => renderHero());
+  window.addEventListener('popstate', () => { if (state.account) showView(viewFromHash()); });
   document.addEventListener('focusout', (e) => {
     if (e.target.id === 'f-tags' && pendingTag()) { addTags(e.target.value); e.target.value = ''; redrawTags(); }
   });
 }
 
 bind();
-bindPlan({ toast, icon, glyph });
+bindSide();
+bindPlan({ toast, icon, glyph, schedule: (at) => openUpload(at), onSignedOut: load });
 bindRadar();
+bindLibrary({
+  channels: () => state.accounts.filter((a) => a.status === 'connected').length,
+  reelName: (id) => state.map?.reels.find((r) => r.project_id === id)?.name || '',
+  onHero: renderHero,
+  onSignedOut: load,
+  onUploadChange: (act) => { loadUploads(); loadMap(); if (act !== 'remove') tick(); },
+  // a sync finished (account: the channel as it is now), or the saved videos were loaded (account is null)
+  onSynced: (account, last) => {
+    if (account) {
+      state.accounts = state.accounts.map((x) => (x.id === account.id ? account : x));
+      if (state.account?.id === account.id) { state.account = account; setAccount(account); planAccount(account); }
+      renderPlatforms();
+      renderAccounts();
+    }
+    renderHero();
+    if (last && !last.error) { loadMap(); loadScheduled(); slotsCache = { account: null, items: [] }; }
+  },
+});
 load().then(tick);

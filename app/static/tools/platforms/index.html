@@ -14,23 +14,31 @@
   <nav id="rail" class="rail" aria-label="Tools"></nav>
 
   <main class="page pf">
-    <header class="page-head">
-      <span class="tile"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.8l7.6-3.6M8.2 13.2l7.6 3.6"/></svg></span>
-      <div>
+    <header class="pf-head">
+      <div class="grow">
         <h1>Platforms</h1>
-        <p>Connect your channels and pages, then upload your reels to them from here.</p>
+        <p>Upload your reels and follow them on every channel.</p>
       </div>
+      <ul id="platforms" class="plats-line" aria-label="Platforms"></ul>
     </header>
 
-    <!-- One card per platform; the chosen one opens below -->
-    <nav id="platforms" class="pf-tabs" aria-label="Platforms"></nav>
-
-    <section id="panel" class="pf-panel" aria-live="polite"></section>
+    <section id="panel" class="pf-panel" aria-label="YouTube">
+      <div class="card hero skel" aria-label="Loading your channels"><span class="avatar"></span><div class="who"><i></i><i></i></div></div>
+    </section>
   </main>
 
   <!-- Upload panel: slides in from the right -->
   <dialog id="upload" class="drawer" aria-labelledby="upload-title">
     <form id="yt-form" class="dr" novalidate></form>
+  </dialog>
+
+  <!-- Side panel: one video, the last sync, or the channel's settings (util.js) -->
+  <dialog id="side" class="drawer side" aria-labelledby="side-title">
+    <header class="dr-head">
+      <h2 id="side-title"></h2>
+      <button id="side-close" class="icon-btn" type="button" title="Close (Esc)" aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </header>
+    <div class="side-body"></div>
   </dialog>
 
   <!-- File picker: folders and video files -->
@@ -60,7 +68,7 @@
   </dialog>
 
   <!-- Upload planner: one upload time in full (plan.js) -->
-  <dialog id="plan-pop" class="pop" aria-label="Upload plan"></dialog>
+  <dialog id="plan-pop" class="drawer pop" aria-label="Upload plan"></dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 

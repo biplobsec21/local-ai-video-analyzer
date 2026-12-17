@@ -367,7 +367,8 @@ home page are both built from one list.
 | `/footage-analyzer` | Footage Analyzer |
 | `/download` | Download Any Content: Facebook and Instagram reels, TikTok and YouTube videos and Pinterest pins into folders you choose |
 | `/reel-generator` | Reel Generator: a narration plus footage from your analyzed library, with animated subtitles, exported as an MP4 |
-| `/platforms` | Platforms: connect your YouTube channel (Facebook, TikTok and Instagram coming) and upload videos and reels to it |
+| `/exported-items` | Exported Items: every finished video on this Mac by folder, with the channels and playlists it is on |
+| `/platforms` | Platforms: connect your YouTube channel (Facebook, TikTok and Instagram coming), upload videos and reels to it and sync with it |
 | `/image-generation` | Image Generation library: pictures and YouTube thumbnails made with ComfyUI on this Mac, from a prompt, reference pictures or a style |
 
 ```
@@ -900,10 +901,67 @@ there are recorded (marked `backfilled`, with the reel's content at upgrade time
 database is left as it was and the Reel Generator page says why. To go back, quit the app, replace `reels.db` with
 `reels.db.bak-v1` and run the earlier version. The backup is never deleted by the app.
 
+### Exported Items
+
+`/exported-items` lists every finished video on this Mac, with the channels it was uploaded to and the playlists it is
+in there. It only shows things: uploading is done on the Platforms page, which its Upload button opens with the video
+chosen (and the channel, when one is picked).
+
+- **Where it looks.** The Reel Generator's export folder, every folder a reel was exported to or a video was uploaded
+  from, and the folders you add with Add folder, all with their subfolders. A wide place such as Downloads or Documents
+  is never searched just because one video came from it; only that video is listed. "Take off the list" hides a folder
+  and changes none of its files. The folders are looked through when the page opens and with Check folders; only new and
+  changed files are read again (at most 5,000 videos are listed).
+- **The checksum.** Each video is known by a checksum of its size and its start, middle and end (`media.fingerprint`),
+  the same one Platforms keeps with every upload. So a renamed, moved or copied file is still the same item, copies are
+  one item, and a file that was made again is a new one: the page then says the channel has the older version. An upload
+  whose file is gone stays in the list. It can be copied and searched.
+- **Channels and playlists.** How a video is on YouTube now (public, scheduled, private, removed) and the playlists it
+  is in are as of the last sync of the channel; Check now syncs. A video that was uploaded outside this app can't be
+  matched to a file, because YouTube doesn't give a checksum, so its file says "Not uploaded yet".
+- **Filters.** Folder (with how many of its videos are uploaded), state, channel, playlist, and a search by name, title
+  or checksum. They are kept in the address.
+
+`data/exported.db` holds `folders` (added or taken off) and `files` (path, size, time changed, checksum, length and
+size of the picture); the pictures are in `data/exported-thumbs/`. `app/exported/` has the scanner, the matching and the
+API under `/api/exported-items`; the tests are `tests/test_exported.py`.
+
 ### Platforms
 
-Connect your channels and upload to them from this Mac. YouTube works now; Facebook, TikTok and Instagram are listed
-as coming soon.
+Connect your channels, upload to them from this Mac and follow what is on them. YouTube works now; Facebook, TikTok
+and Instagram are listed as coming soon.
+
+**The page.** Your channels are in a row at the top; click one to switch. Its card has **New upload**, **Sync with
+YouTube** and channel settings, and below it are five views (each has its own address, for example
+`/platforms#reels`):
+
+- **Videos**: everything on the channel, sent from this app or not, with filters (public, scheduled, private,
+  *Needs a look*…), search (press `/`) and sorting. Uploads in progress or failed are on top. Click a video for its
+  details in a panel on the right. The **Upload time** pill shows only the videos of some days (today, yesterday, the
+  last 7 or 30 days, coming up, or one date) and of an hour of the day, for example everything that goes out at 5 pm.
+  It goes by when a video was uploaded or made public, and for a scheduled one by when it goes public.
+- **Playlists**: the channel's playlists, private ones too. Click one for its videos in order; a video's details say
+  which playlists it is in.
+- **Best times**: when to post, and what is planned. Click a time for the reason and **Schedule an upload**, which
+  opens the upload panel with that time filled in.
+- **Trends**: what is trending on YouTube. It loads only when you open it, because its searches use the day's quota.
+- **Reels**: where each reel is (see below).
+
+**Sync with YouTube** brings in what changed on YouTube itself: videos published, scheduled, renamed, made private or
+deleted in YouTube Studio, plus views, likes, comments, subscribers and playlists.
+
+- It only reads. It never changes or deletes anything on YouTube, and it uses the permission you already gave, so
+  there is no new sign-in.
+- The line under the channel's name says when it last synced and what changed; click it for the full list, earlier
+  syncs and **Sync all channels**.
+- Opening a channel syncs it by itself when the last sync is more than 6 hours old.
+- *Needs a look* collects problems: a scheduled video that is still private after its time, one that was deleted or
+  rejected on YouTube, or a thumbnail that could not be set.
+- If a sync fails (no connection, sign-in ended, quota used up), the page says why and keeps what it had: nothing is
+  saved until the whole sync has worked.
+- It costs about 4 of the 10,000 daily quota units for a channel with up to 50 videos, about 2 more for each 50
+  after that, and 1 for each playlist (1 more per 50 videos in it). The newest 2,000 videos are read, and videos sent
+  from this app are always checked.
 
 **Setting up YouTube (once).** The app uses the official YouTube Data API v3 through a Google sign-in that *you*
 own, so uploads go straight from this Mac to your channel. The Platforms page walks you through it with links:
@@ -927,27 +985,28 @@ own, so uploads go straight from this Mac to your channel. The Platforms page wa
   sign-in code and the address of an unfinished upload are left out of the server log.
 - Uploads are resumable: a lost connection or quitting the app carries on from what YouTube already has.
 - You can connect **several channels**: press **Add channel** and choose another Google account or brand channel in
-  Google's list. Each channel has its own sign-in, uploads and recent videos; click a channel in the list to switch.
+  Google's list. Each channel has its own sign-in, uploads and videos; click a channel at the top to switch.
   The channel whose address you entered is marked as the main one.
-- Each channel shows when Google will end its sign-in. While your consent screen is in **Testing**, sign-ins end
-  after 7 days and the channel card says on which day, with a **Publish the app** link; publish it (Audience →
-  Publish app), then **Sign in again** and the card says **Stays signed in: no end date**. (Channels connected before
-  this was added show nothing until their next sign-in.)
-- Each channel shows the email of the Google account that signed in for it (Google sends it when you connect; the app
-  also asks for "your email address" on Google's page). Channels connected before this was added show **Sign in again
-  to show it**.
-- While the main channel isn't connected, the page shows it (looked up by its address) with the steps to find the
+- Channel settings (the button next to **Sync with YouTube**) show when Google will end the sign-in. While your
+  consent screen is in **Testing**, sign-ins end after 7 days; the settings say on which day, with a **Publish the
+  app** link; publish it (Audience → Publish app), then **Sign in again** and they say **Stays signed in: no end
+  date**. (Channels connected before this was added show nothing until their next sign-in.) The page also warns you
+  in the last 2 days.
+- The settings also show the email of the Google account that signed in for it (Google sends it when you connect; the
+  app also asks for "your email address" on Google's page). Channels connected before this was added show **Sign in
+  again to show it**.
+- While the main channel isn't connected, the page says so; **How to connect it** has the steps to find the
   Google account that owns it: Google never tells an app which account owns a channel, but YouTube's account
   switcher lists every channel under its email. Access given only in YouTube Studio → Settings → Permissions doesn't
   work for apps; the brand account's owner has to add you as Owner or Manager.
-- **Disconnect** tells Google to end the app's access to that channel and removes its sign-in from the Keychain; the
-  upload list and your other channels stay.
+- **Disconnect** tells Google to end the app's access to that channel and removes its sign-in from the Keychain and
+  the synced copy of its videos from this Mac; the upload list and your other channels stay.
 
 **New upload** (on the channel card) opens the upload panel from the right: your latest Reel Generator exports (or any
 video on this Mac) and a preview on the left; title, description, tags (Enter or comma after each), "made for kids",
 visibility and category on the right; the channel to upload to at the top. The footer says what's still missing, and
 ⌘ Return uploads. Closing the panel (Esc, Close or a click outside) keeps the draft; the button then says
-**Continue upload**. Uploads carry on in the background and show in the Uploads list.
+**Continue upload**. Uploads carry on in the background and show at the top of **Videos**.
 
 When the video is a reel (found as described under Reel Generator → SEO), the panel also has:
 
@@ -960,16 +1019,16 @@ When the video is a reel (found as described under Reel Generator → SEO), the 
   **Send it with this upload**. YouTube only applies a Short's custom thumbnail after it has processed the video, so
   the app waits for that (looking every 20 seconds, for up to 2 hours) and then sends it. The upload shows
   *waiting for YouTube to finish processing*, then *Custom thumbnail set*, or why it wasn't (for example, an
-  unverified channel). **Send thumbnail** on a finished upload sends the reel's current thumbnail, for example after
-  you changed it. A copy of what was sent is kept in `data/platform-thumbnails/`.
+  unverified channel). **Send thumbnail** in the details of an uploaded video sends the reel's current thumbnail,
+  for example after you changed it. A copy of what was sent is kept in `data/platform-thumbnails/`.
 - **Already uploaded:** where the reel already is (channel, privacy, when, a Watch link), so it isn't uploaded
   twice by mistake.
 
-**Where your reels are.** A card on the channel page maps every reel against every channel: each cell shows the
-upload's state (✓ with its privacy and a Watch link, uploading, or failed with the reason on hover) and whether
-its thumbnail was set. Facebook, TikTok and Instagram have columns marked coming soon. **Show reels not uploaded
-yet** lists every reel. Videos that aren't a reel are listed apart. **Remove from this list** in Uploads hides a
-finished upload there but keeps it on this map, because the video is still on YouTube. The Reel Generator's reel
+**Where your reels are.** The **Reels** view maps every reel against every connected channel: each cell shows the
+upload's state (✓ with its privacy and a Watch link, uploading, failed with the reason on hover, or removed from or
+rejected by YouTube, as of the last sync) and whether its thumbnail was set. Reels not uploaded yet have an
+**Upload** link. Videos that aren't a reel are listed apart. **Remove from upload list**, in a video's details, makes
+the app forget the upload in Videos but keeps it on this map; nothing changes on YouTube. The Reel Generator's reel
 list marks uploaded reels **On YouTube** (hover for the channels). Uploads made before this was added are matched
 to their reel the first time the map is shown.
 
@@ -979,7 +1038,8 @@ The Reel Generator's reel list has an **Upload** button that opens the upload pa
 `data/platforms.db` holds `accounts` (connected channels: id, @handle, title, subscribers, status), `uploads` (every
 file sent: title, description, tags, privacy, progress, the YouTube video id, `reel_export_id` linking to
 `reels.db` exports, `project_id` (the reel), the thumbnail sent and its state, and `hidden` for uploads taken off
-the list) and `settings` (the channel address you expect). Sources: YouTube Data API
+the list), `videos` and `playlists` (the last synced copy of each channel's), `syncs` (the last 20 syncs of each channel and
+what changed) and `settings` (the channel address you expect). `app/platforms/sync.py` does the syncing. Sources: YouTube Data API
 [thumbnails.set](https://developers.google.com/youtube/v3/docs/thumbnails/set) and YouTube Help
 [Add video thumbnails](https://support.google.com/youtube/answer/72431).
 

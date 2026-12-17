@@ -40,6 +40,12 @@ export const TOOLS = [
     icon: 'reel',
   },
   {
+    id: 'exported-items',
+    name: 'Exported Items',
+    description: 'Every finished video on this Mac by folder, with the channels and playlists each one is already on.',
+    icon: 'stack',
+  },
+  {
     id: 'platforms',
     name: 'Platforms',
     description: 'Connect your YouTube, Facebook, TikTok and Instagram accounts and upload your reels to them.',

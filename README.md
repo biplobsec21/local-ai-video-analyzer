@@ -243,6 +243,7 @@ Use the [benchmark tool](bench/README.md) to compare them on your own videos.
    **My categories** (sidebar) are your own groups: press **+**, name one and click the videos to put in it, or tick
    videos anywhere and use **Add to category…**. A video can be in several, its AI category stays as it is, and
    analyzing it again changes nothing here. Deleting one of these categories keeps its videos.
+   **Preview**: rest the pointer on a video, in the grid or the list, and it plays there without sound.
    **Favourites**: press the heart on any video you like (or <kbd>F</kbd> while it is open, or **Favourite** for the
    ticked ones). In Reel Generator, choose **Favourites** under Footage: they are used first where they fit what is
    said, also next to other categories and topics; with **Only use this footage** and nothing else chosen, a reel is

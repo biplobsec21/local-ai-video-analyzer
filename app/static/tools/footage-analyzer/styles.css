@@ -278,6 +278,11 @@ select {
 .thumb { position: relative; aspect-ratio: 4 / 5; background: var(--soft); overflow: hidden; }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .3s ease; }
 .card:hover .thumb img { transform: scale(1.03); }
+/* the preview while the pointer is on a video */
+.peek { background: #000; object-fit: cover; opacity: 0; transition: opacity .15s; pointer-events: none; }
+.peek.on { opacity: 1; }
+.thumb .peek { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; }
+.peek.floating { position: fixed; z-index: 40; width: 200px; height: 300px; border-radius: 12px; box-shadow: 0 12px 36px rgb(0 0 0 / 35%); }
 .thumb.noimg img { display: none; }
 .thumb.noimg::after { content: ""; position: absolute; inset: 0; background: linear-gradient(135deg, var(--soft), var(--hover)); }
 .thumb .pill, .thumb .dur { z-index: 2; }

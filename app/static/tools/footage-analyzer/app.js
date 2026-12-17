@@ -1142,7 +1142,78 @@ function renderVideos() {
     box.innerHTML = state.videos.map(cardHTML).join('');
   }
   renderSelection();
+  peekAgain();
 }
+
+/* ---------- hover preview: the video under the pointer plays, without sound, in place of its picture ---------- */
+const PEEK_DELAY = 180; // ms, so sweeping across the grid doesn't open every file
+const peek = { id: null, video: null, timer: 0 };
+const PEEKABLE = '#videos .card[data-id], #videos .row[data-id]';
+
+function peekStop() {
+  clearTimeout(peek.timer);
+  if (peek.video) { // let go of the file, not only of the element
+    peek.video.remove();
+    peek.video.removeAttribute('src');
+    peek.video.load();
+  }
+  peek.id = peek.video = null;
+}
+
+// In the grid it covers the card's picture; in the list, where pictures are tiny, it floats
+// beside the row, clear of its title and heart.
+function peekPlace(item, video) {
+  if (item.classList.contains('card')) {
+    item.querySelector('.thumb').append(video);
+    return;
+  }
+  const row = item.getBoundingClientRect();
+  video.classList.add('floating');
+  document.body.append(video);
+  const left = row.left - video.offsetWidth - 10;
+  video.style.left = `${left >= 8 ? left : item.querySelector('.heart').getBoundingClientRect().right + 10}px`;
+  video.style.top = `${Math.max(8, Math.min(row.top - 60, window.innerHeight - video.offsetHeight - 8))}px`;
+}
+
+function peekStart(item) {
+  const video = document.createElement('video');
+  Object.assign(video, { className: 'peek', muted: true, loop: true, playsInline: true, autoplay: true });
+  video.addEventListener('playing', () => video.classList.add('on'), { once: true }); // the picture stays until then
+  video.addEventListener('error', () => { if (peek.video === video) video.remove(); });
+  video.src = `/api/videos/${item.dataset.id}/stream`;
+  peek.video = video;
+  peekPlace(item, video);
+}
+
+// The grid is drawn again while videos are being analyzed: keep the preview going where it was
+function peekAgain() {
+  if (!peek.id) return;
+  const item = $(`#videos .card[data-id="${peek.id}"], #videos .row[data-id="${peek.id}"]`);
+  if (!item) peekStop();
+  else if (peek.video && !peek.video.error) {
+    peekPlace(item, peek.video);
+    peek.video.play().catch(() => {});
+  }
+}
+
+document.addEventListener('pointerover', (e) => {
+  if (e.pointerType === 'touch') return;
+  const item = e.target.closest(PEEKABLE);
+  const id = item ? item.dataset.id : null;
+  if (id === peek.id) return;
+  peekStop();
+  if (!id) return;
+  peek.id = id;
+  peek.timer = setTimeout(() => {
+    const now = $(`#videos .card[data-id="${id}"], #videos .row[data-id="${id}"]`); // it may have been drawn again
+    if (now) peekStart(now);
+  }, PEEK_DELAY);
+});
+document.documentElement.addEventListener('pointerleave', peekStop);
+document.addEventListener('scroll', () => { if (peek.video?.classList.contains('floating')) peekStop(); }, { capture: true, passive: true });
+document.addEventListener('click', (e) => { // opening the video: it plays there
+  if (peek.id && !e.target.closest('button') && e.target.closest(PEEKABLE)) peekStop();
+});
 
 /* ---------- folders page ---------- */
 async function loadFolders() {

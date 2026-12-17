@@ -85,6 +85,7 @@
         <button class="nav-item" data-status="discarded" title="Copies of another video, and footage with text on screen"><svg class="ic"><use href="#i-ban"/></svg><span>Discarded</span><em data-count="discarded">0</em></button>
         <button class="nav-item" data-page="folders"><svg class="ic"><use href="#i-folder"/></svg><span>Folders</span><em data-count="folders">0</em></button>
         <button class="nav-item" data-page="downloads" title="Videos saved with Download Any Content"><svg class="ic"><use href="#i-download"/></svg><span>Downloads</span><em id="dl-count" hidden></em></button>
+        <a class="nav-item" href="/scholars" title="Talks by scholars, kept apart from your footage"><svg class="ic" viewBox="0 0 24 24"><path d="M12 6.5C10 5.2 7 5 4 5v13c3 0 6 .2 8 1.5 2-1.3 5-1.5 8-1.5V5c-3 0-6 .2-8 1.5zm0 0v13"/></svg><span>Scholars</span></a>
 
         <p class="nav-label mine-label">My categories
           <button id="mine-new" class="nav-add" title="New category" aria-label="New category"><svg class="ic"><use href="#i-plus"/></svg></button></p>
@@ -229,6 +230,7 @@
         <button id="bulk-pick" class="btn small primary" hidden><svg class="ic"><use href="#i-mark"/></svg><span></span></button>
         <button id="bulk-fav" class="btn small"><svg class="ic"><use href="#i-heart"/></svg><span></span></button>
         <button id="bulk-cat" class="btn small"><svg class="ic"><use href="#i-mark"/></svg>Add to category…</button>
+        <button id="bulk-scholars" class="btn small">Move to Scholars…</button>
         <button id="bulk-uncat" class="btn small" hidden><svg class="ic"><use href="#i-x"/></svg>Remove from category</button>
         <button id="bulk-keep" class="btn small" hidden><svg class="ic"><use href="#i-redo"/></svg>Move back to library</button>
         <button id="bulk-delete" class="btn small danger-solid"><svg class="ic"><use href="#i-trash"/></svg>Delete…</button>
@@ -242,6 +244,11 @@
       <h2 id="add-title">Add videos</h2>
       <button class="icon-btn" value="cancel" aria-label="Close"><svg class="ic"><use href="#i-x"/></svg></button>
     </form>
+
+    <div class="add-kind" role="group" aria-label="What are these videos?">
+      <span class="on" aria-current="true"><b>Footage</b><small>Tagged by what it shows, used in reels</small></span>
+      <a href="/scholars?add"><b>Scholar talks</b><small>Sorted by what is said, kept apart</small></a>
+    </div>
 
     <div class="tabs" role="tablist">
       <button role="tab" data-tab="folder" class="on"><svg class="ic"><use href="#i-folder"/></svg>From a folder</button>
@@ -384,6 +391,25 @@
       <div class="dlg-foot">
         <button id="mine-cancel" type="button" class="btn">Cancel</button>
         <button id="mine-save" class="btn primary"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ===== Move to Scholars ===== -->
+  <dialog id="scholar-dialog" class="dialog ask" aria-labelledby="scholar-title">
+    <form id="scholar-form">
+      <div class="ask-body">
+        <h2 id="scholar-title"></h2>
+        <p class="hint">They leave All videos and are analyzed by what is said. Their footage tags, hearts, categories and
+          captions are lost. The video files stay where they are.</p>
+        <label class="field wide">Scholar's name
+          <input id="scholar-name" type="text" maxlength="120" required autocomplete="off" list="scholar-names" placeholder="For example: Abu Bakr Zoud"></label>
+        <datalist id="scholar-names"></datalist>
+        <p id="scholar-msg" class="msg err" aria-live="polite"></p>
+      </div>
+      <div class="dlg-foot">
+        <button id="scholar-cancel" type="button" class="btn">Cancel</button>
+        <button id="scholar-save" class="btn primary">Move</button>
       </div>
     </form>
   </dialog>

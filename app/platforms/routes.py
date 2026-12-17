@@ -17,12 +17,14 @@ from .. import config, media
 from ..folders import places
 from ..reelgen import store as reel_store
 from . import schedule, store, youtube
+from . import sync as yt_sync
 from .worker import UploadWorker
 
 log = logging.getLogger("platforms.routes")
 
 router = APIRouter(prefix="/api/platforms", tags=["platforms"])
 worker = UploadWorker()
+syncer = yt_sync.SyncRunner()
 
 COMING = [
     {"id": "facebook", "name": "Facebook", "soon": True},
@@ -51,7 +53,7 @@ def _account(account_pk: int) -> dict:
 
 
 def _public(a: dict) -> dict:
-    return {**a, "matches": youtube.matches(a, youtube.expected()),
+    return {**a, "matches": youtube.matches(a, youtube.expected()), "synced_at": store.synced_at(a["id"]),
             "url": f"https://www.youtube.com/{a['handle'] or 'channel/' + a['account_id']}"}
 
 
@@ -233,7 +235,57 @@ def disconnect(account_pk: int):
     if worker.current and worker.current["account_id"] == account_pk:
         worker.cancel(worker.current["id"])
     youtube.disconnect(a)
+    store.forget_videos(account_pk)
     return {"ok": True}
+
+
+# ---------- sync with YouTube ----------
+
+@router.post("/youtube/accounts/{account_pk}/sync")
+def start_sync(account_pk: int):
+    """Read this channel from YouTube again, in the background. Nothing on YouTube changes."""
+    a = _account(account_pk)
+    if a["status"] != "connected":
+        raise HTTPException(409, a.get("status_note") or "Connect the channel again first.")
+    syncer.start([account_pk])
+    return {"running": syncer.progress(account_pk)}
+
+
+@router.post("/youtube/sync")
+def start_sync_all():
+    """The same for every connected channel, one after another."""
+    pks = [a["id"] for a in store.accounts(youtube.PLATFORM) if a["status"] == "connected"]
+    if not pks:
+        raise HTTPException(409, "No channel is connected. Connect one first.")
+    syncer.start(pks)
+    return {"accounts": pks}
+
+
+@router.get("/youtube/accounts/{account_pk}/sync")
+def sync_status(account_pk: int):
+    """How far a running sync is, when the last good one finished, and what the last ones changed (newest first)."""
+    a = _account(account_pk)
+    running = syncer.progress(account_pk)  # asked first: once it is gone, its result is saved
+    return {"running": running, "synced_at": store.synced_at(account_pk), "account": _public(a),
+            "history": store.syncs(account_pk, 6)}
+
+
+@router.get("/youtube/accounts/{account_pk}/library")
+def library(account_pk: int):
+    """The channel's videos (newest first) and playlists as YouTube had them at the last sync. No call to YouTube.
+    playlists is null until a sync has read them."""
+    _account(account_pk)
+    sent = store.sent_videos(account_pk)
+    lists = store.playlists(account_pk)
+    return {"synced_at": store.synced_at(account_pk),
+            "playlists": lists and [{**p, "url": f"https://www.youtube.com/playlist?list={p['id']}",
+                                     "studio_url": f"https://studio.youtube.com/playlist/{p['id']}/videos"}
+                                    for p in lists],
+            "items": [{**v, "state": yt_sync.state_of(v), "late": yt_sync.is_late(v, sent.get(v["id"])),
+                       "due": (sent.get(v["id"]) or {}).get("publish_at"),  # when it was scheduled for from here
+                       "url": f"https://www.youtube.com/watch?v={v['id']}",
+                       "studio_url": f"https://studio.youtube.com/video/{v['id']}/edit"}
+                      for v in store.videos(account_pk)]}
 
 
 # ---------- uploads ----------
@@ -383,12 +435,13 @@ def reel_map():
     Uploads of files that aren't a reel are listed apart. Coming-soon platforms have no channels yet."""
     ups = store.all_uploads()
     accounts = {a["id"]: a for a in store.accounts()}
+    real = {(v["account_id"], v["id"]): yt_sync.state_of(v) for v in store.videos()}  # as of the last sync
     reels: dict[int, dict] = {}
     if not reel_store.MIGRATION_ERROR:
         try:
             for p in reel_store.list_projects():
                 reels[p["id"]] = {"project_id": p["id"], "name": p["name"], "duration": p.get("duration"),
-                                  "updated_at": p.get("updated_at"), "uploads": []}
+                                  "updated_at": p.get("updated_at"), "uploads": [], "removed": []}
         except Exception:
             log.exception("could not read Reel Generator projects")
     other = []
@@ -403,12 +456,12 @@ def reel_map():
         a = accounts.get(up["account_id"]) or {}
         item = {"upload_id": up["id"], "platform": a.get("platform", "youtube"), "account_id": up["account_id"],
                 "account": a.get("title") or a.get("handle"), "handle": a.get("handle"), "status": up["status"],
-                "privacy": up["privacy"], "title": up["title"], "video_id": up.get("video_id"),
+                "privacy": up["privacy"], "state": real.get((up["account_id"], up.get("video_id"))), "title": up["title"], "video_id": up.get("video_id"),
                 "url": f"https://www.youtube.com/watch?v={up['video_id']}" if up.get("video_id") else None,
                 "thumbnail_status": up.get("thumbnail_status"), "thumbnail_error": up.get("thumbnail_error"),
                 "error": up.get("error"), "at": up.get("finished_at") or up["created_at"], "file_name": up["file_name"]}
-        if pid in reels:
-            reels[pid]["uploads"].append(item)
+        if pid in reels:  # a video deleted on YouTube is listed apart: the reel isn't there any more
+            reels[pid]["removed" if item["state"] == "removed" else "uploads"].append(item)
         else:
             other.append(item)
     channels = [{"id": a["id"], "platform": a["platform"], "title": a.get("title"), "handle": a.get("handle"),
@@ -541,11 +594,26 @@ def upload_plan(tz: str = "UTC", audience: str = schedule.DEFAULT_AUDIENCE, days
 
 @router.get("/youtube/accounts/{account_pk}/scheduled")
 def scheduled(account_pk: int):
-    """This channel's uploads scheduled to go public from now on: to mark the planner's times that are taken."""
+    """What is scheduled to go public on this channel, to mark the planner's times that are taken: the uploads from
+    here, and the videos scheduled in YouTube Studio that the last sync found."""
     import time as _time
     _account(account_pk)
-    return {"items": [{"id": u["id"], "title": u["title"], "publish_at": u["publish_at"], "status": u["status"]}
-                      for u in store.scheduled_uploads(account_pk, _time.time() - 86400)]}
+    since = _time.time() - 86400
+    real = {v["id"]: v for v in store.videos(account_pk)}
+    items = []
+    for u in store.scheduled_uploads(account_pk, since):
+        v = real.pop(u["video_id"], None)
+        if v and yt_sync.state_of(v) == "removed":
+            continue
+        # its time may have been changed in YouTube Studio
+        when = (yt_sync.timestamp(v["publish_at"]) if v else None) or u["publish_at"]
+        items.append({"id": u["id"], "title": (v or {}).get("title") or u["title"], "publish_at": when,
+                      "status": u["status"]})
+    for v in real.values():
+        when = yt_sync.timestamp(v["publish_at"])
+        if when and when > since and yt_sync.state_of(v) == "scheduled":
+            items.append({"id": None, "title": v["title"], "publish_at": when, "status": "done"})
+    return {"items": sorted(items, key=lambda i: i["publish_at"])}
 
 
 @router.get("/schedule/slot")

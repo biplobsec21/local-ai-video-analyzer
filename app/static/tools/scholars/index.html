@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Scholars</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232f7d5b'/><path d='M16 10c-2-1.6-5-2-8-2v14c3 0 6 .4 8 2 2-1.6 5-2 8-2V8c-3 0-6 .4-8 2zm0 0v14' stroke='white' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+  <script src="/static/shared/boot.js"></script>
+  <link rel="stylesheet" href="/static/shared/theme.css">
+  <link rel="stylesheet" href="/static/shared/shell.css">
+  <link rel="stylesheet" href="/static/tools/scholars/scholars.css">
+</head>
+<body class="with-rail" data-tool="scholars">
+  <nav id="rail" class="rail" aria-label="Tools"></nav>
+
+  <main class="page sch">
+    <header class="sch-head">
+      <span class="tile"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5C10 5.2 7 5 4 5v13c3 0 6 .2 8 1.5 2-1.3 5-1.5 8-1.5V5c-3 0-6 .2-8 1.5zm0 0v13"/></svg></span>
+      <div class="sch-head-text">
+        <h1>Scholars</h1>
+        <p>Talks by scholars, sorted by what they say. They never show among your footage.</p>
+      </div>
+      <button id="analyze-all" class="btn" type="button" hidden></button>
+      <button id="add-btn" class="btn primary" type="button">Add talks</button>
+    </header>
+
+    <section id="now" class="now" hidden aria-label="Analyzing now">
+      <span id="now-spin" class="spin" aria-hidden="true"></span>
+      <div class="now-text"><b id="now-title"></b><small id="now-sub"></small></div>
+      <button id="now-toggle" class="btn small" type="button"></button>
+      <button id="now-cancel" class="btn small" type="button">Clear queue</button>
+    </section>
+
+    <div id="browse" hidden>
+      <div class="bar">
+        <div class="seg" role="group" aria-label="Show">
+          <button type="button" data-view="talks">Talks <em id="n-talks"></em></button>
+          <button type="button" data-view="quotes">Quotes <em id="n-quotes"></em></button>
+          <button type="button" data-view="saved">Saved <em id="n-saved"></em></button>
+        </div>
+        <label class="search">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+          <input id="q" type="search" placeholder="Search what was said" aria-label="Search what was said" autocomplete="off">
+          <kbd aria-hidden="true">/</kbd>
+        </label>
+      </div>
+      <div class="filters">
+        <select id="f-scholar" aria-label="Scholar"></select>
+        <select id="f-topic" aria-label="Topic"></select>
+        <select id="f-language" aria-label="Language"></select>
+        <select id="f-length" aria-label="Length">
+          <option value="">Any length</option>
+          <option value="short">Under 1½ minutes</option>
+          <option value="medium">1½ to 10 minutes</option>
+          <option value="long">Over 10 minutes</option>
+        </select>
+        <select id="f-status" aria-label="State"></select>
+        <select id="f-sort" aria-label="Sort">
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+          <option value="views">Most viewed</option>
+          <option value="longest">Longest first</option>
+          <option value="shortest">Shortest first</option>
+        </select>
+        <button id="f-clear" class="btn small" type="button" hidden>Clear filters</button>
+        <button id="edit-scholar" class="btn small" type="button" hidden>Edit scholar</button>
+      </div>
+      <p id="result" class="muted result" aria-live="polite"></p>
+      <div id="list"></div>
+      <div class="more"><button id="more" class="btn" type="button" hidden>Show more</button></div>
+      <p class="note">Transcripts are made by a machine. Names, Arabic, verses and hadith can come out wrong, so listen to a
+        quote before you post it, and check that you may reuse the video.</p>
+    </div>
+
+    <section id="empty" class="empty-state" hidden>
+      <h2>No talks yet</h2>
+      <p>Add videos of scholars speaking. Each one is listened to in full, then filed by topic with a short summary and its
+        best quotes.</p>
+      <button id="empty-add" class="btn primary" type="button">Add talks</button>
+    </section>
+  </main>
+
+  <!-- One talk -->
+  <dialog id="talk" class="drawer" aria-labelledby="talk-title">
+    <div class="drawer-head">
+      <h2 id="talk-title">Talk</h2>
+      <button id="talk-edit" class="btn small" type="button">Edit</button>
+      <button id="talk-close" class="icon-btn" type="button" aria-label="Close">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <video id="player" controls playsinline preload="metadata"></video>
+    <div id="talk-body" class="drawer-body"></div>
+  </dialog>
+
+  <!-- Add talks -->
+  <dialog id="add" class="box wide" aria-labelledby="add-title">
+    <form id="add-form">
+      <div class="box-head">
+        <h2 id="add-title">Add talks</h2>
+        <div class="seg" role="group" aria-label="From">
+          <button type="button" data-from="lists">Downloads</button>
+          <button type="button" data-from="folder">A folder</button>
+        </div>
+      </div>
+      <div class="box-body">
+        <p class="muted">Videos stay where they are. Check the scholar's name: it is never guessed from a face.</p>
+        <div id="add-lists" class="pick-list"></div>
+        <div id="add-folder" hidden>
+          <div class="path-row">
+            <button id="fo-up" class="btn small" type="button">Up</button>
+            <button id="fo-places" class="btn small" type="button">Places</button>
+            <input id="fo-path" type="text" spellcheck="false" aria-label="Folder path" placeholder="Choose a place below, or paste a folder path">
+          </div>
+          <div id="fo-list" class="pick-list"></div>
+          <label class="check"><input id="fo-deep" type="checkbox" checked> Include subfolders</label>
+          <label class="field">Scholar's name
+            <input id="fo-scholar" type="text" maxlength="120" list="names" autocomplete="off" placeholder="For example: Abu Bakr Zoud"></label>
+        </div>
+        <label class="field">Language they usually speak
+          <select id="add-language"></select></label>
+      </div>
+      <div class="box-foot">
+        <label class="check"><input id="add-analyze" type="checkbox" checked> Analyze right away</label>
+        <span id="add-msg" class="msg" role="alert"></span>
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button id="add-go" class="btn primary">Add talks</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Edit a talk or a scholar -->
+  <dialog id="edit" class="box" aria-labelledby="edit-title">
+    <form id="edit-form">
+      <div class="box-head"><h2 id="edit-title"></h2></div>
+      <div id="edit-body" class="box-body"></div>
+      <div class="box-foot">
+        <span id="edit-msg" class="msg" role="alert"></span>
+        <button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="ask" class="box" aria-labelledby="ask-title">
+    <div class="box-head"><h2 id="ask-title"></h2></div>
+    <div class="box-body"><p id="ask-text" class="muted"></p></div>
+    <div class="box-foot">
+      <button id="ask-no" class="btn" type="button">Cancel</button>
+      <button id="ask-yes" class="btn primary" type="button"></button>
+    </div>
+  </dialog>
+
+  <datalist id="names"></datalist>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/static/tools/scholars/scholars.js"></script>
+  <script type="module" src="/static/shared/shell.js"></script>
+</body>
+</html>

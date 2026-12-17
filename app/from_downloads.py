@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import db
 from .downloader import store
+from .scholars import store as scholars
 
 CHUNK = 900  # SQLite caps bound parameters
 
@@ -38,14 +39,20 @@ def _library(paths: list[str], fingerprints: list[str]) -> tuple[dict[str, dict]
     return by_path, by_fp
 
 
+def library_paths(paths: list[str]) -> list[str]:
+    """Which of these files are in the footage library."""
+    return list(_library(paths, [])[0])
+
+
 def _match(f: dict, by_path: dict, by_fp: dict) -> dict | None:
     return by_path.get(f["path"]) or (by_fp.get(f["fingerprint"]) if f["fingerprint"] else None)
 
 
-def _state(video: dict | None) -> str:
-    """new | waiting | queued | working | done | failed | copy, for one downloaded video."""
+def _state(video: dict | None, talk: bool = False) -> str:
+    """new | waiting | queued | working | done | failed | copy | scholar, for one downloaded video.
+    scholar: it is in Scholars, so it isn't offered as footage."""
     if not video:
-        return "new"
+        return "scholar" if talk else "new"
     if video["status"] == "queued":
         return "queued"
     if video["status"] == "analyzing":
@@ -87,13 +94,14 @@ def lists() -> dict:
     """Each download list that has saved videos: its source, a few covers and how far its videos got here."""
     rows = _video_rows()
     by_path, by_fp = _library([r["path"] for r in rows], [r["fingerprint"] for r in rows])
+    talks = scholars.known_paths([r["path"] for r in rows])
     per: dict[int, dict] = {}
     seen_paths: set[str] = set()
     for r in rows:
         s = per.setdefault(r["batch_id"], {k: 0 for k in ("videos", "new", "waiting", "queued", "working", "done",
-                                                           "failed", "copy")} | {"bytes": 0, "refs": []})
+                                                           "failed", "copy", "scholar")} | {"bytes": 0, "refs": []})
         s["videos"] += 1
-        s[_state(_match(r, by_path, by_fp))] += 1
+        s[_state(_match(r, by_path, by_fp), r["path"] in talks)] += 1
         s["bytes"] += r["size_bytes"] or 0
         if r["media_ref"] and len(s["refs"]) < 4:
             s["refs"].append(r["media_ref"])
@@ -141,7 +149,7 @@ def lists() -> dict:
             **s,
         })
     totals = {"videos": len(seen_paths), "lists": len(out),
-              "new": sum(1 for r in rows if not _match(r, by_path, by_fp))}
+              "new": sum(1 for r in rows if not _match(r, by_path, by_fp) and r["path"] not in talks)}
     return {"lists": out, "totals": totals}
 
 
@@ -149,7 +157,8 @@ def new_count() -> int:
     """How many saved videos aren't in the library yet (for the sidebar)."""
     rows = _video_rows()
     by_path, by_fp = _library([r["path"] for r in rows], [r["fingerprint"] for r in rows])
-    return len({r["path"] for r in rows if not _match(r, by_path, by_fp)})
+    paths = {r["path"] for r in rows if not _match(r, by_path, by_fp)}
+    return len(paths - scholars.known_paths(list(paths)))
 
 
 def posts(batch_id: int) -> dict | None:
@@ -174,6 +183,7 @@ def posts(batch_id: int) -> dict | None:
                                f"AND media_ref IN ({q}) GROUP BY media_ref", part):
                 covers[r["media_ref"]] = r["id"]
     by_path, by_fp = _library([r["path"] for r in rows], [r["fingerprint"] for r in rows])
+    talks = scholars.known_paths([r["path"] for r in rows])
     out = []
     for r in rows:
         m = media.get(r["media_ref"], {})
@@ -195,7 +205,7 @@ def posts(batch_id: int) -> dict | None:
             "product": m.get("product"),
             "duration_ms": r["duration_ms"] or m.get("duration_ms"),
             "size_bytes": r["size_bytes"],
-            "state": _state(video),
+            "state": _state(video, r["path"] in talks),
             "video_id": video["id"] if video else None,
             "elsewhere": bool(video) and video["file_path"] != r["path"],
             "category": video["category"] if video and video["status"] == "done" else None,
@@ -226,6 +236,8 @@ def add(batch_ids: list[int], file_ids: list[int], analyze: bool) -> dict:
         rows += _video_rows(file_ids=list(dict.fromkeys(file_ids)))
     unique = list({r["path"]: r for r in rows}.values())
     by_path, by_fp = _library([r["path"] for r in unique], [r["fingerprint"] for r in unique])
+    talks = scholars.known_paths([r["path"] for r in unique])
+    unique = [r for r in unique if r["path"] not in talks]
 
     new, requeue, missing, already, copies = [], [], 0, 0, 0
     for r in unique:

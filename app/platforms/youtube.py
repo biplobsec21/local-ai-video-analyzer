@@ -285,9 +285,13 @@ def disconnect(account: dict) -> None:
 
 def _get(account: dict, path: str, params: dict) -> dict:
     for attempt in (0, 1):
-        token = access_token(account, force=attempt == 1)
-        with _http() as h:
-            r = h.get(f"{API}/{path}", params=params, headers={"Authorization": f"Bearer {token}"})
+        try:
+            token = access_token(account, force=attempt == 1)
+            with _http() as h:
+                r = h.get(f"{API}/{path}", params=params, headers={"Authorization": f"Bearer {token}"})
+        except httpx.TransportError as e:
+            raise YouTubeError("Couldn't reach YouTube. Check the internet connection, then try again.", 0,
+                               "offline") from e
         if r.status_code == 401 and attempt == 0:
             continue
         data = _json(r)
@@ -311,6 +315,7 @@ def _channel_info(item: dict) -> dict:
         "thumbnail": thumb,
         "followers": None if st.get("hiddenSubscriberCount") else _int(st.get("subscriberCount")),
         "video_count": _int(st.get("videoCount")),
+        "views": _int(st.get("viewCount")),
         "uploads_list": (cd.get("relatedPlaylists") or {}).get("uploads"),
     }
 
@@ -329,11 +334,16 @@ def fetch_channel(token: str) -> dict:
     return _channel_info(items[0])
 
 
-def refresh_channel(account: dict) -> dict:
+def channel_info(account: dict) -> dict | None:
+    """The channel as it is on YouTube now, or None when YouTube doesn't have it (closed or suspended)."""
     data = _get(account, "channels", {"part": "snippet,statistics,contentDetails", "id": account["account_id"]})
     items = data.get("items") or []
-    if items:
-        store.save_account(PLATFORM, _channel_info(items[0]))
+    return _channel_info(items[0]) if items else None
+
+
+def refresh_channel(account: dict) -> dict:
+    if info := channel_info(account):
+        store.save_account(PLATFORM, info)
     return store.get_account(account["id"])
 
 
@@ -361,26 +371,103 @@ def recent_videos(account: dict, limit: int = 12) -> list[dict]:
     ids = [it["contentDetails"]["videoId"] for it in pl.get("items") or [] if it.get("contentDetails", {}).get("videoId")]
     if not ids:
         return []
-    data = _get(account, "videos", {"part": "snippet,status,statistics,contentDetails", "id": ",".join(ids)})
-    out = []
-    for v in data.get("items") or []:
-        sn, st, stats = v.get("snippet", {}), v.get("status", {}), v.get("statistics", {})
-        thumbs = sn.get("thumbnails") or {}
-        out.append({
-            "id": v["id"],
-            "title": sn.get("title"),
-            "published_at": sn.get("publishedAt"),
-            "thumbnail": (thumbs.get("medium") or thumbs.get("high") or thumbs.get("default") or {}).get("url"),
-            "privacy": st.get("privacyStatus"),
-            "upload_status": st.get("uploadStatus"),
-            "views": _int(stats.get("viewCount")),
-            "likes": _int(stats.get("likeCount")),
-            "comments": _int(stats.get("commentCount")),
-            "duration": v.get("contentDetails", {}).get("duration"),
-            "url": f"https://www.youtube.com/watch?v={v['id']}",
-        })
     order = {vid: i for i, vid in enumerate(ids)}
-    return sorted(out, key=lambda v: order.get(v["id"], 0))
+    return sorted(videos(account, ids), key=lambda v: order.get(v["id"], 0))
+
+
+PAGE = 50  # the most YouTube returns (and takes) at once
+
+
+def uploads_page(account: dict, uploads_list: str, page: str | None = None) -> tuple[list[str], str | None, int | None]:
+    """One page of the channel's uploads, newest first: (video ids, the next page's token, how many there are).
+    A channel that never had a video has no such playlist (404): no videos."""
+    params = {"part": "contentDetails", "playlistId": uploads_list, "maxResults": PAGE}
+    if page:
+        params["pageToken"] = page
+    try:
+        data = _get(account, "playlistItems", params)
+    except YouTubeError as e:
+        if e.status == 404:
+            return [], None, 0
+        raise
+    ids = [vid for it in data.get("items") or [] if (vid := (it.get("contentDetails") or {}).get("videoId"))]
+    return ids, data.get("nextPageToken"), _int((data.get("pageInfo") or {}).get("totalResults"))
+
+
+def videos(account: dict, ids: list[str]) -> list[dict]:
+    """Up to 50 videos as they are on YouTube now. The channel's own private videos are included; ones that were
+    deleted are simply missing from the answer."""
+    data = _get(account, "videos", {"part": "snippet,status,statistics,contentDetails", "id": ",".join(ids[:PAGE])})
+    return [_video_info(v) for v in data.get("items") or []]
+
+
+def _picture(sn: dict) -> str | None:
+    thumbs = sn.get("thumbnails") or {}
+    return (thumbs.get("medium") or thumbs.get("high") or thumbs.get("default") or {}).get("url")
+
+
+def playlists_page(account: dict, page: str | None = None) -> tuple[list[dict], str | None]:
+    """One page of the playlists made on this channel, private ones too: (playlists, the next page's token)."""
+    params = {"part": "snippet,status,contentDetails", "mine": "true", "maxResults": PAGE}
+    if page:
+        params["pageToken"] = page
+    data = _get(account, "playlists", params)
+    out = []
+    for p in data.get("items") or []:
+        sn = p.get("snippet") or {}
+        out.append({"id": p["id"], "title": sn.get("title"), "description": sn.get("description"),
+                    "thumbnail": _picture(sn), "published_at": sn.get("publishedAt"),
+                    "privacy": (p.get("status") or {}).get("privacyStatus"),
+                    "count": _int((p.get("contentDetails") or {}).get("itemCount"))})
+    return out, data.get("nextPageToken")
+
+
+def playlist_items(account: dict, playlist_id: str, page: str | None = None) -> tuple[list[dict], str | None]:
+    """One page of a playlist's videos in its order: (videos, the next page's token). They may be other channels'."""
+    params = {"part": "snippet,contentDetails", "playlistId": playlist_id, "maxResults": PAGE}
+    if page:
+        params["pageToken"] = page
+    try:
+        data = _get(account, "playlistItems", params)
+    except YouTubeError as e:
+        if e.status == 404:  # deleted since the list of playlists was read
+            return [], None
+        raise
+    out = []
+    for it in data.get("items") or []:
+        sn = it.get("snippet") or {}
+        if vid := (it.get("contentDetails") or {}).get("videoId"):
+            out.append({"id": vid, "title": sn.get("title"), "thumbnail": _picture(sn),
+                        "channel": sn.get("videoOwnerChannelTitle")})
+    return out, data.get("nextPageToken")
+
+
+def _video_info(v: dict) -> dict:
+    sn, st, stats = v.get("snippet", {}), v.get("status", {}), v.get("statistics", {})
+    return {
+        "id": v["id"],
+        "title": sn.get("title"),
+        "published_at": sn.get("publishedAt"),
+        "thumbnail": _picture(sn),
+        "privacy": st.get("privacyStatus"),
+        "publish_at": st.get("publishAt"),  # only while a private video is scheduled to go public
+        "upload_status": st.get("uploadStatus"),  # uploaded (still processing) | processed | failed | rejected | deleted
+        "problem": st.get("rejectionReason") or st.get("failureReason"),
+        "views": _int(stats.get("viewCount")),
+        "likes": _int(stats.get("likeCount")),
+        "comments": _int(stats.get("commentCount")),
+        "duration": _seconds(v.get("contentDetails", {}).get("duration")),
+        "url": f"https://www.youtube.com/watch?v={v['id']}",
+    }
+
+
+def _seconds(iso: str | None) -> int | None:
+    """'PT1M5S' -> 65. None while YouTube doesn't know the length yet ('P0D')."""
+    m = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?", iso or "")
+    if not m:
+        return None
+    d, h, mi, s = (int(x or 0) for x in m.groups())
+    return d * 86400 + h * 3600 + mi * 60 + s or None
 
 
 def trending(account: dict, query: str, days: float = 7, limit: int = 12, lang: str | None = None,

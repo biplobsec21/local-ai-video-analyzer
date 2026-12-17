@@ -22,6 +22,12 @@ export const TOOLS = [
     icon: 'film',
   },
   {
+    id: 'scholars',
+    name: 'Scholars',
+    description: 'Talks by scholars, kept apart from your footage: each one filed by topic with a summary, key points and its best quotes.',
+    icon: 'book',
+  },
+  {
     id: 'download',
     name: 'Download Any Content',
     description: 'Download Facebook and Instagram reels, TikTok and YouTube videos and Pinterest pins into folders you choose, and keep track of what is saved.',
@@ -32,6 +38,12 @@ export const TOOLS = [
     name: 'Reel Generator',
     description: 'Turn a narration into a reel: transcribe it, match footage from your analyzed library, add animated subtitles and export.',
     icon: 'reel',
+  },
+  {
+    id: 'exported-items',
+    name: 'Exported Items',
+    description: 'Every finished video on this Mac by folder, with the channels and playlists each one is already on.',
+    icon: 'stack',
   },
   {
     id: 'platforms',

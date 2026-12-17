@@ -1,7 +1,7 @@
-/* Upload planner: the best upload times for the next 7 days, under the channel on the Platforms page.
+/* Upload planner: the best upload times for the next 7 days, in the Best times view of the Platforms page.
 
    The server works out the times (in this Mac's time zone), the Hijri date, the occasions and what to post
-   (app/platforms/schedule.py). Clicking a time opens a popup: where it lands around the world, today's occasions and
+   (app/platforms/schedule.py). Clicking a time opens a panel from the right: where it lands around the world, today's occasions and
    the ones coming up, content ideas, what's trending on YouTube this week (live, through the channel's sign-in) and
    the researched trends on other platforms. */
 import { esc } from '../../shared/html.js';
@@ -55,7 +55,7 @@ export async function upcomingSlots(account) {
       idea: s.idea?.topic || '', booked: booked.find((u) => Math.abs(u.publish_at - t) <= 20 * 60) || null };
   })).filter((s) => Date.parse(s.at) > now);
 }
-let deps = { toast: () => {}, icon: () => '', glyph: () => '' };
+let deps = { toast: () => {}, icon: () => '', glyph: () => '', schedule: () => {}, onSignedOut: () => {} };
 
 const nf = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
 const audKey = () => `pfAudience:${plan.account?.id ?? ''}`;
@@ -71,13 +71,14 @@ async function api(path) {
   const res = await fetch(API + path);
   let data = null;
   try { data = await res.json(); } catch { /* empty */ }
+  if (res.status === 401) deps.onSignedOut(); // Google ended the sign-in: the page shows it
   if (!res.ok) throw new Error((data && typeof data.detail === 'string' && data.detail) || `${res.status} ${res.statusText}`);
   return data;
 }
 
 /* ---------- the card ---------- */
 export function planCard() {
-  return '<div id="yt-plan" class="card plan" aria-live="polite"></div>';
+  return '<div id="yt-plan" class="card plan"></div>';
 }
 
 /* The channel on screen changed state (signed in again, say) without the card being drawn again. */
@@ -219,6 +220,7 @@ function popup(d, s) {
         <p class="muted">${esc(d.hijri)}${theme?.sacred ? ' · <b>sacred month</b>' : ''} · ${s.rank === 1 ? 'Best time' : esc(s.label === 'Your pick' ? 'Your pick' : `Upload for ${groupOf(s) || 'more viewers'}`)} ·
           score <b>${s.score}</b>/100 · ${esc(s.utc)} UTC</p>
       </div>
+      ${!bookedAt(s.at) && Date.parse(s.at) > Date.now() + 15 * 60000 ? `<button id="plan-upload" class="btn primary" type="button" ${plan.account?.status === 'connected' ? '' : 'disabled'}>Schedule an upload</button>` : ''}
       <button id="plan-close" class="icon-btn" type="button" aria-label="Close">${deps.icon('x')}</button>
     </div>
     <div class="pop-body">
@@ -398,6 +400,7 @@ export function bindPlan(d) {
     else if (t.dataset.live) loadLive(t.dataset.live);
     else if (t.dataset.idea !== undefined) copyIdea(t.dataset.idea);
     else if (t.id === 'plan-close') $('#plan-pop').close();
+    else if (t.id === 'plan-upload') { $('#plan-pop').close(); deps.schedule(plan.open.slot.at); }
     else if (t.id === 'plan-refresh') loadPlan(plan.account, true);
     else if (t.id === 'live-refresh') loadLive(plan.query, true);
   });
@@ -454,7 +457,7 @@ function wordsOf(items) {
 }
 
 export function radarCard() {
-  return '<div id="yt-radar" class="card radar" aria-live="polite"></div>';
+  return '<div id="yt-radar" class="card radar"></div>';
 }
 
 export async function loadRadar(refresh = false) {

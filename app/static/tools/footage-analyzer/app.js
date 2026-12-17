@@ -650,6 +650,7 @@ function renderSelection() {
   $('#bulk-keep').hidden = state.status !== 'discarded' || !!picking;
   $('#bulk-delete').hidden = !!picking;
   $('#bulk-cat').hidden = !!picking;
+  $('#bulk-scholars').hidden = !!picking;
   $('#bulk-fav').hidden = !!picking;
   $('#bulk-fav span').textContent = state.category === FAVOURITES ? 'Remove from favourites' : 'Favourite';
   $('#bulk-uncat').hidden = !!picking || !myCategory();
@@ -1210,6 +1211,7 @@ const DL_STATE = {
   done: { label: 'Analyzed', icon: 'check', cls: 'done' },
   failed: { label: 'Failed', icon: 'alert', cls: 'failed' },
   copy: { label: 'In library', icon: 'copies', cls: 'discarded' },
+  scholar: { label: 'In Scholars', icon: 'check', cls: 'discarded' },
 };
 const DL_FILTERS = [['all', 'All'], ['new', 'Not added'], ['todo', 'Not analyzed'], ['done', 'Analyzed']];
 const dlTodo = (s) => s.new + s.waiting + s.failed; // what "Add & analyze" would queue
@@ -1311,7 +1313,7 @@ function renderDownloads() {
 function dlBar(s) {
   const seg = (k, cls) => (s[k] ? `<span class="${cls}" style="flex:${s[k]}"></span>` : '');
   const label = `${num(s.done)} of ${num(s.videos)} analyzed`;
-  return `<div class="dl-bar" role="img" aria-label="${label}">${seg('done', 's-done')}${seg('copy', 's-done')}${seg('working', 's-work')}${seg('queued', 's-queue')}${seg('failed', 's-fail')}${seg('waiting', 's-wait')}${seg('new', 's-new')}</div>`;
+  return `<div class="dl-bar" role="img" aria-label="${label}">${seg('done', 's-done')}${seg('copy', 's-done')}${seg('scholar', 's-done')}${seg('working', 's-work')}${seg('queued', 's-queue')}${seg('failed', 's-fail')}${seg('waiting', 's-wait')}${seg('new', 's-new')}</div>`;
 }
 
 function dlSummary(s) {
@@ -1322,6 +1324,7 @@ function dlSummary(s) {
   if (s.waiting) bits.push(`<b>${num(s.waiting)}</b> not analyzed`);
   if (s.failed) bits.push(`<b class="bad">${num(s.failed)}</b> failed`);
   if (s.copy) bits.push(`<b>${num(s.copy)}</b> already in the library`);
+  if (s.scholar) bits.push(`<b>${num(s.scholar)}</b> in Scholars`);
   if (s.new) bits.push(`<b>${num(s.new)}</b> not added`);
   return bits.join(' · ');
 }
@@ -1397,6 +1400,7 @@ function dlStateText(p) {
   if (p.state === 'working') return 'Analyzing…';
   if (p.state === 'failed') return 'Analysis failed';
   if (p.state === 'copy') return 'A copy of it is in the library';
+  if (p.state === 'scholar') return 'In Scholars, kept apart from your footage';
   return '';
 }
 
@@ -2396,6 +2400,31 @@ function rememberFolder(path) {
   localStorage.setItem('recentFolders', JSON.stringify(list));
 }
 
+// Talks by scholars live in their own tool: hand the selected videos over.
+async function openScholarMove() {
+  $('#scholar-title').textContent = `Move ${plural(state.selected.size, 'video')} to Scholars?`;
+  $('#scholar-msg').textContent = '';
+  $('#scholar-dialog').showModal();
+  try {
+    const s = await api('/api/scholars/summary');
+    $('#scholar-names').innerHTML = s.scholars.map((x) => `<option value="${esc(x.name)}">`).join('');
+  } catch { /* the name can still be typed */ }
+}
+
+async function moveToScholars(e) {
+  e.preventDefault();
+  const btn = $('#scholar-save');
+  btn.disabled = true;
+  try {
+    const r = await postJSON('/api/scholars/from-footage', { ids: [...state.selected], scholar: $('#scholar-name').value });
+    $('#scholar-dialog').close();
+    toast(`${plural(r.moved, 'video')} moved to Scholars${r.busy ? `, ${num(r.busy)} busy right now and left here` : ''}`);
+    clearSelection();
+    await pollOnce();
+    loadVideos('refresh');
+  } catch (err) { $('#scholar-msg').textContent = err.message; } finally { btn.disabled = false; }
+}
+
 function openAdd(tab = 'folder') {
   const dlg = $('#add-dialog');
   setAddMsg('');
@@ -2656,6 +2685,9 @@ function init() {
   $('#pick-cancel').addEventListener('click', () => openMyCategory(state.picking.key));
   $('#bulk-pick').addEventListener('click', finishPicking);
   $('#bulk-cat').addEventListener('click', () => openMine('add', { ids: [...state.selected] }));
+  $('#bulk-scholars').addEventListener('click', openScholarMove);
+  $('#scholar-form').addEventListener('submit', moveToScholars);
+  $('#scholar-cancel').addEventListener('click', () => $('#scholar-dialog').close());
   $('#bulk-uncat').addEventListener('click', () => removeFromMine(myCategory(), [...state.selected]));
 
   // Toolbar
@@ -2912,7 +2944,7 @@ function init() {
     if (e.key === 'Escape' && !state.open && state.page === 'downloads' && state.dl.picked.size && !document.querySelector('dialog[open]')) {
       state.dl.picked.clear(); renderDownloads(); return;
     }
-    if (!state.open || $('#add-dialog').open || $('#mine-dialog').open) return;
+    if (!state.open || $('#add-dialog').open || $('#mine-dialog').open || $('#scholar-dialog').open) return;
     if (e.key === 'Escape') closeDetail();
     else if (e.key === 'ArrowLeft' && !typing) step(-1);
     else if (e.key === 'ArrowRight' && !typing) step(1);

@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import config, db, media
+from .scholars import store as scholars
 
 log = logging.getLogger("analyzer.importer")
 
@@ -60,7 +61,7 @@ class Importer:
         job = self.job
         batch: list[tuple[str, int | None]] = []
         try:
-            known = db.paths_under(str(folder))
+            known = db.paths_under(str(folder)) | scholars.all_paths()  # talks are kept out of the footage
             for path in media.iter_videos(folder, recursive, config.VIDEO_EXTENSIONS):
                 if self._cancel.is_set():
                     job["state"] = "cancelled"

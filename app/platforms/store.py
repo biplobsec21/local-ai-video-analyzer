@@ -4,6 +4,8 @@ accounts   one connected channel or page per platform: its id, @handle, title, p
 uploads    one file sent to an account: what was sent (title, description, tags, privacy), how far it got, the
            platform's address for the unfinished upload (so it can carry on after a restart) and the video id; the
            reel it is (Reel Generator project id) and the custom thumbnail sent with it
+videos     every video of a channel as YouTube had it at the last sync (sync.py): title, visibility, views, ...
+syncs      the last syncs of each channel: when, what changed, or why it failed
 settings   key/value: the channel address the user expects to connect, per platform
 
 Login secrets (the OAuth client and the refresh token) are never stored here: they live in the macOS Keychain
@@ -29,6 +31,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     thumbnail     TEXT,
     followers     INTEGER,
     video_count   INTEGER,
+    views         INTEGER,
     uploads_list  TEXT,                    -- YouTube: the channel's uploads playlist
     email         TEXT,                    -- the Google account that signed in for this channel
     signed_in_at  REAL,                    -- the last sign-in (unknown for channels connected before this was kept)
@@ -70,6 +73,48 @@ CREATE TABLE IF NOT EXISTS uploads (
     finished_at    REAL
 );
 CREATE INDEX IF NOT EXISTS idx_uploads_status ON uploads(status, id);
+CREATE TABLE IF NOT EXISTS videos (
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    id            TEXT NOT NULL,            -- the platform's video id
+    title         TEXT,
+    published_at  TEXT,                     -- as YouTube says it (ISO time)
+    thumbnail     TEXT,
+    privacy       TEXT,                     -- private | unlisted | public
+    publish_at    TEXT,                     -- private and scheduled to go public then (ISO time)
+    upload_status TEXT,                     -- uploaded (still processing) | processed | failed | rejected
+    problem       TEXT,                     -- why YouTube failed or rejected it
+    views         INTEGER,
+    likes         INTEGER,
+    comments      INTEGER,
+    duration      INTEGER,                  -- seconds
+    synced_at     REAL NOT NULL,            -- when YouTube last said this
+    removed_at    REAL,                     -- when a sync first found it gone from YouTube (kept for uploads from here)
+    PRIMARY KEY (account_id, id)
+);
+CREATE TABLE IF NOT EXISTS playlists (
+    account_id   INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    id           TEXT NOT NULL,             -- the platform's playlist id
+    position     INTEGER NOT NULL,          -- in the order YouTube lists them
+    title        TEXT,
+    description  TEXT,
+    thumbnail    TEXT,
+    published_at TEXT,                      -- when it was made (ISO time)
+    privacy      TEXT,                      -- private | unlisted | public
+    count        INTEGER,                   -- videos in it, as YouTube counts them
+    items_json   TEXT NOT NULL DEFAULT '[]',  -- its videos in order: [{id, title, thumbnail, channel}]
+    PRIMARY KEY (account_id, id)
+);
+CREATE TABLE IF NOT EXISTS syncs (
+    id          INTEGER PRIMARY KEY,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    started_at  REAL NOT NULL,
+    finished_at REAL NOT NULL,
+    error       TEXT,                       -- NULL: it worked
+    error_kind  TEXT,                       -- sign_in | quota | offline | other
+    calls       INTEGER NOT NULL DEFAULT 0, -- requests to YouTube (1 quota unit each)
+    result_json TEXT NOT NULL DEFAULT '{}'  -- what changed (sync.compare)
+);
+CREATE INDEX IF NOT EXISTS idx_syncs_account ON syncs(account_id, id);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -103,7 +148,8 @@ def init() -> None:
     with connect() as c:
         c.executescript(SCHEMA)
         have = {r["name"] for r in c.execute("PRAGMA table_info(accounts)")}
-        for col, kind in (("email", "TEXT"), ("signed_in_at", "REAL"), ("sign_in_ends", "REAL")):
+        for col, kind in (("email", "TEXT"), ("signed_in_at", "REAL"), ("sign_in_ends", "REAL"),
+                          ("views", "INTEGER")):
             if col not in have:
                 c.execute(f"ALTER TABLE accounts ADD COLUMN {col} {kind}")
         have = {r["name"] for r in c.execute("PRAGMA table_info(uploads)")}
@@ -140,15 +186,15 @@ def save_account(platform: str, info: dict) -> int:
     now = time.time()
     with connect() as c:
         c.execute(
-            """INSERT INTO accounts(platform, account_id, handle, title, thumbnail, followers, video_count, uploads_list,
-                                    email, status, status_note, connected_at, checked_at)
-               VALUES(?,?,?,?,?,?,?,?,?, 'connected', NULL, ?, ?)
+            """INSERT INTO accounts(platform, account_id, handle, title, thumbnail, followers, video_count, views,
+                                    uploads_list, email, status, status_note, connected_at, checked_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?, 'connected', NULL, ?, ?)
                ON CONFLICT(platform, account_id) DO UPDATE SET handle=excluded.handle, title=excluded.title,
                  thumbnail=excluded.thumbnail, followers=excluded.followers, video_count=excluded.video_count,
-                 uploads_list=excluded.uploads_list,
+                 views=excluded.views, uploads_list=excluded.uploads_list,
                  email=COALESCE(excluded.email, accounts.email), status='connected', status_note=NULL, checked_at=excluded.checked_at""",
             (platform, info["account_id"], info.get("handle"), info.get("title"), info.get("thumbnail"),
-             info.get("followers"), info.get("video_count"), info.get("uploads_list"), info.get("email"), now, now),
+             info.get("followers"), info.get("video_count"), info.get("views"), info.get("uploads_list"), info.get("email"), now, now),
         )
         return c.execute("SELECT id FROM accounts WHERE platform=? AND account_id=?",
                          (platform, info["account_id"])).fetchone()["id"]
@@ -291,3 +337,118 @@ def delete_upload(upload_id: int) -> bool:
         if cur.rowcount:
             (THUMBS_DIR / f"{upload_id}.jpg").unlink(missing_ok=True)
         return cur.rowcount > 0
+
+
+# ---------- what YouTube has (sync.py) ----------
+
+VIDEO_FIELDS = ("title", "published_at", "thumbnail", "privacy", "publish_at", "upload_status", "problem", "views",
+                "likes", "comments", "duration")
+PLAYLIST_FIELDS = ("title", "description", "thumbnail", "published_at", "privacy", "count")
+KEEP_SYNCS = 20
+
+
+def videos(account_pk: int | None = None) -> list[dict]:
+    """The videos found by the last sync, newest first."""
+    sql, args = "SELECT * FROM videos", []
+    if account_pk is not None:
+        sql += " WHERE account_id=?"
+        args.append(account_pk)
+    with connect() as c:
+        return [dict(r) for r in c.execute(sql + " ORDER BY published_at DESC, id", args)]
+
+
+def playlists(account_pk: int) -> list[dict] | None:
+    """The channel's playlists as of the last sync, each with its videos. None: no sync has read playlists yet
+    (the ones before the app knew about them)."""
+    with connect() as c:
+        rows = c.execute("SELECT * FROM playlists WHERE account_id=? ORDER BY position", (account_pk,)).fetchall()
+        if not rows and not c.execute("SELECT 1 FROM syncs WHERE account_id=? AND error IS NULL AND "
+                                      "json_extract(result_json, '$.playlists') IS NOT NULL", (account_pk,)).fetchone():
+            return None
+    out = [dict(r) for r in rows]
+    for r in out:
+        r["items"] = json.loads(r.pop("items_json") or "[]")
+        del r["account_id"], r["position"]
+    return out
+
+
+def sent_videos(account_pk: int) -> dict[str, dict]:
+    """Finished uploads of this account by video id, also the ones taken off the list."""
+    with connect() as c:
+        rows = c.execute("SELECT * FROM uploads WHERE account_id=? AND status='done' AND video_id IS NOT NULL "
+                         "AND video_id != '' ORDER BY id", (account_pk,)).fetchall()
+    return {r["video_id"]: _upload(r) for r in rows}
+
+
+def save_sync(account_pk: int, channel: dict, found: list[dict], gone: list[str], keep: set[str],
+              lists: list[dict], started_at: float, calls: int, result: dict) -> bool:
+    """Write a finished sync in one go: the channel, its videos, the ones gone from YouTube (`keep`: those uploaded
+    from here stay, marked as removed; others are dropped), its playlists and what changed. False if the channel was
+    disconnected meanwhile; nothing is written then."""
+    now = time.time()
+    with connect() as c:
+        cur = c.execute("UPDATE accounts SET handle=?, title=?, thumbnail=?, followers=?, video_count=?, views=?, "
+                        "uploads_list=?, checked_at=? WHERE id=? AND status!='disconnected'",
+                        (channel["handle"], channel["title"], channel["thumbnail"], channel["followers"],
+                         channel["video_count"], channel["views"], channel["uploads_list"], now, account_pk))
+        if not cur.rowcount:
+            return False
+        names = ", ".join(VIDEO_FIELDS)
+        c.executemany(f"INSERT OR REPLACE INTO videos(account_id, id, {names}, synced_at) "
+                      f"VALUES(?, ?, {', '.join('?' * len(VIDEO_FIELDS))}, ?)",
+                      [(account_pk, v["id"], *(v.get(f) for f in VIDEO_FIELDS), now) for v in found])
+        for vid in gone:
+            if vid in keep:
+                c.execute("INSERT INTO videos(account_id, id, synced_at, removed_at) VALUES(?,?,?,?) "
+                          "ON CONFLICT(account_id, id) DO UPDATE SET synced_at=excluded.synced_at, "
+                          "removed_at=COALESCE(removed_at, excluded.removed_at)", (account_pk, vid, now, now))
+            else:
+                c.execute("DELETE FROM videos WHERE account_id=? AND id=?", (account_pk, vid))
+        c.execute("DELETE FROM playlists WHERE account_id=?", (account_pk,))
+        c.executemany(f"INSERT INTO playlists(account_id, id, position, {', '.join(PLAYLIST_FIELDS)}, items_json) "
+                      f"VALUES(?, ?, ?, {', '.join('?' * len(PLAYLIST_FIELDS))}, ?)",
+                      [(account_pk, p["id"], i, *(p.get(f) for f in PLAYLIST_FIELDS),
+                        json.dumps(p["items"], ensure_ascii=False)) for i, p in enumerate(lists)])
+        _add_sync(c, account_pk, started_at, calls, result=result)
+    return True
+
+
+def save_failed_sync(account_pk: int, started_at: float, calls: int, error: str, kind: str) -> None:
+    with connect() as c:
+        _add_sync(c, account_pk, started_at, calls, error=error, kind=kind)
+
+
+def _add_sync(c: sqlite3.Connection, account_pk: int, started_at: float, calls: int, result: dict | None = None,
+              error: str | None = None, kind: str | None = None) -> None:
+    c.execute("INSERT INTO syncs(account_id, started_at, finished_at, error, error_kind, calls, result_json) "
+              "VALUES(?,?,?,?,?,?,?)", (account_pk, started_at, time.time(), error, kind, calls,
+                                        json.dumps(result or {}, ensure_ascii=False)))
+    # the last one that worked always stays: it says when the app's copy is from
+    c.execute("DELETE FROM syncs WHERE account_id=:a AND id NOT IN "
+              "(SELECT id FROM syncs WHERE account_id=:a ORDER BY id DESC LIMIT :n) "
+              "AND id != COALESCE((SELECT MAX(id) FROM syncs WHERE account_id=:a AND error IS NULL), 0)",
+              {"a": account_pk, "n": KEEP_SYNCS})
+
+
+def syncs(account_pk: int, limit: int = KEEP_SYNCS) -> list[dict]:
+    with connect() as c:
+        rows = c.execute("SELECT * FROM syncs WHERE account_id=? ORDER BY id DESC LIMIT ?", (account_pk, limit)).fetchall()
+    out = [dict(r) for r in rows]
+    for r in out:
+        r["result"] = json.loads(r.pop("result_json") or "{}")
+    return out
+
+
+def synced_at(account_pk: int) -> float | None:
+    """When the last sync that worked finished."""
+    with connect() as c:
+        return c.execute("SELECT MAX(finished_at) t FROM syncs WHERE account_id=? AND error IS NULL",
+                         (account_pk,)).fetchone()["t"]
+
+
+def forget_videos(account_pk: int) -> None:
+    """Drop what was read from YouTube for a channel that is disconnected (the upload list stays)."""
+    with connect() as c:
+        c.execute("DELETE FROM videos WHERE account_id=?", (account_pk,))
+        c.execute("DELETE FROM playlists WHERE account_id=?", (account_pk,))
+        c.execute("DELETE FROM syncs WHERE account_id=?", (account_pk,))

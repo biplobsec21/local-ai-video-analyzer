@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from .. import config, db, from_downloads, media, transcribe
 from ..downloader import store as downloads
-from . import insight, store
+from . import hooks, insight, reel, store
 from .worker import TalkWorker
 
 log = logging.getLogger("analyzer.scholars")
@@ -21,7 +21,7 @@ worker = TalkWorker()
 
 MAX_FOLDER = 20000  # files taken from one folder
 # Measured on this app's models: seconds per talk, plus a share of its length
-PER_TALK, PER_SECOND = 16, 0.05
+PER_TALK, PER_SECOND = 24, 0.05
 
 
 def _talk_or_404(talk_id: int) -> dict:
@@ -65,7 +65,8 @@ def summary():
 
 @router.get("/options")
 def options():
-    return {"topics": list(insight.TOPICS), "languages": transcribe.LANGUAGE_NAMES}
+    return {"topics": list(insight.TOPICS), "languages": transcribe.LANGUAGE_NAMES, "hooks": list(hooks.KINDS),
+            "reel": {"most": reel.MAX_SECONDS, "long": hooks.LONG, "part": hooks.PART}}
 
 
 @router.get("/talks")
@@ -78,10 +79,10 @@ def list_talks(scholar: int = 0, topic: str = "", language: str = "", length: st
 
 
 @router.get("/quotes")
-def list_quotes(saved: bool = False, scholar: int = 0, topic: str = "", language: str = "", length: str = "", q: str = "",
+def list_quotes(saved: bool = False, hooks: bool = False, scholar: int = 0, topic: str = "", language: str = "", length: str = "", q: str = "",
                 page: int = 1, size: int = 40):
     size = max(1, min(size, 100))
-    rows, total = store.quotes(saved=saved, limit=size, offset=(max(1, page) - 1) * size, q=q, scholar=scholar,
+    rows, total = store.quotes(saved=saved, hooks=hooks, limit=size, offset=(max(1, page) - 1) * size, q=q, scholar=scholar,
                                topic=topic, language=language, length=length)
     return {"quotes": rows, "total": total}
 
@@ -101,7 +102,46 @@ def save_quote(quote_id: int, req: Saved):
 def get_talk(talk_id: int):
     t = _talk_or_404(talk_id)
     t["found"] = os.path.isfile(t["file_path"])
+    t["reels"] = reel.made_from(t)
     return t
+
+
+class ReelRequest(BaseModel):
+    """Seconds in the talk. Without start and end, the whole talk follows the hook."""
+    hook_start: float = Field(ge=0, allow_inf_nan=False)
+    hook_end: float = Field(gt=0, allow_inf_nan=False)
+    start: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    end: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    repeat: bool = True  # hear the hook again where it belongs
+    subtitles: bool = True
+
+
+@router.post("/talks/{talk_id}/reel")
+def make_reel(talk_id: int, req: ReelRequest):
+    """A draft in the Reel Generator that opens with the hook. Returns when the video is cut (a few seconds)."""
+    t = _talk_or_404(talk_id)
+    path = Path(t["file_path"])
+    if not path.is_file():
+        raise HTTPException(404, "File not found. Is the drive connected?")
+    if reel.reels.MIGRATION_ERROR:
+        raise HTTPException(503, reel.reels.MIGRATION_ERROR)
+    try:
+        duration = t["duration_sec"] or media.probe(path)["duration_sec"]
+        if not duration or not transcribe.has_audio(path):
+            raise HTTPException(400, "This video has no sound.")
+        hook = (req.hook_start, min(req.hook_end, duration))
+        body = (req.start or 0.0, min(req.end or duration, duration))
+        if not 0.5 <= hook[1] - hook[0] <= 30:
+            raise HTTPException(400, "A hook is half a second to 30 seconds long.")
+        if body[1] - body[0] < 1:
+            raise HTTPException(400, "The part after the hook has to end after it starts.")
+        parts = reel.plan(hook, body, req.repeat)
+        if sum(b - a for a, b in parts) > reel.MAX_SECONDS:
+            raise HTTPException(400, f"A reel can be up to {reel.MAX_SECONDS // 60} minutes. Choose a shorter part of the talk.")
+        return {"reel": reel.make(t, parts, req.subtitles)}
+    except (media.MediaError, OSError) as e:
+        log.warning("hook reel of %s: %s", t["file_name"], e)
+        raise HTTPException(500, f"The video could not be cut: {e}") from e
 
 
 class TalkChange(BaseModel):

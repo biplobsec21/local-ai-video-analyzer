@@ -83,10 +83,13 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 3px; padding
 .quote footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
 .quote footer .from { flex: 1 1 170px; min-width: 0; padding: 0; border: 0; background: none; text-align: start; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .quote footer .from:hover { color: var(--accent); }
+.quotes .quote footer .from { flex-basis: 100%; margin-bottom: 2px; }
 .drawer .quote footer .from { flex-basis: 0; }
 .drawer .quote { padding: 12px 14px 8px; background: var(--side); margin-bottom: 8px; }
 .drawer .quote p { font-size: 14.5px; }
 .drawer .quote .point { font-size: 12.5px; }
+.quote .kind { margin-bottom: 4px; color: var(--muted); font-size: 12.5px; line-height: 1.4; }
+.quote .kind b { color: var(--accent); font-weight: 650; }
 .save[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 .more { display: flex; justify-content: center; margin: 18px 0; }
 .note { color: var(--muted); font-size: 12.5px; max-width: 70ch; }
@@ -109,6 +112,25 @@ dialog::backdrop { background: rgb(10 14 12 / 38%); }
 .line.on { background: var(--accent-soft); }
 .line small { display: block; color: var(--muted); font-size: 12.5px; }
 .acts { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* ---------- a reel that opens with the hook ---------- */
+.maker { display: grid; gap: 12px; padding: 16px 18px; border: 1px solid var(--accent); border-radius: 14px; background: var(--panel); }
+.maker h3 { margin: 0; font-size: 15.5px; outline: none; }
+.maker fieldset { display: grid; gap: 8px; justify-items: start; margin: 0; padding: 0; border: 0; min-width: 0; }
+.maker legend { padding: 0 0 8px; font-size: 13px; font-weight: 600; }
+.mk-hook { padding: 10px 12px; border-radius: 9px; background: var(--soft); line-height: 1.5; }
+.mk-times { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13.5px; }
+.mk-times[hidden] { display: none; }
+#mk-part { margin-inline-start: 22px; }
+.mk-times input { width: 84px; height: 32px; margin-inline-start: 4px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); font-variant-numeric: tabular-nums; }
+.mk-note { color: var(--muted); font-size: 12.5px; }
+.mk-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+#mk-msg { flex: 1 1 140px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+#mk-msg.bad { color: var(--bad); }
+.made { display: grid; gap: 4px; }
+.made a { display: flex; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: 9px; background: var(--soft); color: var(--ink); text-decoration: none; }
+.made a:hover { background: var(--accent-soft); }
+.made small { flex: none; color: var(--muted); }
 
 /* ---------- dialogs ---------- */
 .box { width: min(440px, calc(100vw - 32px)); }
@@ -144,6 +166,11 @@ dialog::backdrop { background: rgb(10 14 12 / 38%); }
 .toast.show { opacity: 1; }
 .toast.bad { background: var(--bad); color: #fff; }
 
+@media (max-width: 480px) {
+  .bar .seg { width: 100%; }
+  .bar .seg button { flex: 1; padding: 0 6px; }
+  .bar .seg em { display: none; }
+}
 @media (max-width: 760px) {
   .quotes { columns: 1; }
   .talk { grid-template-columns: 76px minmax(0, 1fr); gap: 12px; padding: 12px; }

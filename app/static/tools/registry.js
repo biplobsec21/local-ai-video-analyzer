@@ -24,7 +24,7 @@ export const TOOLS = [
   {
     id: 'scholars',
     name: 'Scholars',
-    description: 'Talks by scholars, kept apart from your footage: each one filed by topic with a summary, key points and its best quotes.',
+    description: 'Talks by scholars, kept apart from your footage: each one filed by topic with a summary, key points, its best quotes and hooks to open a reel with.',
     icon: 'book',
   },
   {

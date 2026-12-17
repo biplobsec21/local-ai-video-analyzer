@@ -1,4 +1,5 @@
-/* Scholars: talks filed by what is said, with their quotes. Clicking a quote plays the video from that moment. */
+/* Scholars: talks filed by what is said, with their quotes and hooks. Clicking a quote plays the video from that moment;
+   a hook (or a quote) can open a reel, which is put together here and handed to the Reel Generator. */
 import { esc } from '../../shared/html.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -7,7 +8,7 @@ const API = '/api/scholars';
 
 const FILTERS = ['scholar', 'topic', 'language', 'length', 'status', 'sort'];
 const state = {
-  view: 'talks', // talks | quotes | saved
+  view: 'talks', // talks | quotes | hooks | saved
   q: '',
   f: { scholar: '', topic: '', language: '', length: '', status: '', sort: 'newest' },
   page: 1,
@@ -16,6 +17,7 @@ const state = {
   sum: null,
   options: null, // topics and languages
   open: null, // the talk in the panel
+  maker: null, // the reel being put together from it
   seen: null, // last change the list was drawn from
 };
 
@@ -83,6 +85,8 @@ async function refresh() {
   $('#add-btn').hidden = s.total === 0;
   $('#n-talks').textContent = num(s.total);
   $('#n-quotes').textContent = num(s.quotes);
+  $('#n-hooks').textContent = num(s.hooks);
+  $('[data-view="hooks"]').hidden = s.hooks === undefined; // the app was not restarted yet
   $('#n-saved').textContent = num(s.saved);
   renderNow(s);
   renderFilters(s);
@@ -92,7 +96,7 @@ async function refresh() {
     const o = state.open;
     if (o && ['queued', 'analyzing', 'pending'].includes(o.status)) {
       const t = await api(`/talks/${o.id}`).catch(() => null);
-      if (t && state.open && state.open.id === t.id && (t.status !== o.status || t.stage !== o.stage)) { state.open = t; renderTalk(); }
+      if (t && !state.maker && state.open && state.open.id === t.id && (t.status !== o.status || t.stage !== o.stage)) { state.open = t; renderTalk(); }
     }
   }
 }
@@ -105,20 +109,22 @@ function waitingTalks() {
 
 function renderNow(s) {
   const busy = s.counts.queued + s.counts.analyzing;
+  const old = s.without_hooks; // read before hooks were looked for
   const box = $('#now');
-  box.hidden = !busy;
-  if (!busy) return;
+  box.hidden = !busy && !old;
+  if (box.hidden) return;
   box.classList.toggle('paused', !!s.paused);
   $('#now-spin').hidden = !!s.paused && !s.current;
   const c = s.current;
   if (s.paused && !c) {
     $('#now-title').textContent = 'Paused';
-    $('#now-sub').textContent = s.paused.reason || `${plural(busy, 'talk')} waiting`;
+    $('#now-sub').textContent = s.paused.reason || `${plural(busy || old, 'talk')} waiting`;
   } else {
     const part = c && c.parts > 1 ? `, part ${c.part} of ${c.parts}` : '';
-    $('#now-title').textContent = c ? `${c.stage === 'reading' ? `Finding the main points${part}` : 'Listening'}: ${c.name}`
+    $('#now-title').textContent = c ? `${c.stage === 'hooks' ? 'Finding the hook' : c.stage === 'reading' ? `Finding the main points${part}` : 'Listening'}: ${c.name}`
       : s.cooling ? 'Resting before the next talk' : 'Starting the next talk';
-    $('#now-sub').textContent = s.paused ? 'Pauses after this talk' : `${plural(busy, 'talk')} left, ${takes(s.waiting.left)}`;
+    $('#now-sub').textContent = s.paused ? 'Pauses after this talk' : busy ? `${plural(busy, 'talk')} left, ${takes(s.waiting.left)}`
+      : `${plural(old, 'talk')} left`;
   }
   $('#now-toggle').textContent = s.paused ? 'Resume' : 'Pause';
   $('#now-cancel').hidden = !s.counts.queued;
@@ -157,7 +163,7 @@ function syncControls() {
   $('#analyze-all').hidden = !n;
   $('#analyze-all').textContent = `Analyze ${plural(n, 'talk')}`;
   $$('[data-view]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === state.view)));
-  $('#q').placeholder = quotes ? 'Search the quotes' : 'Search what was said';
+  $('#q').placeholder = state.view === 'hooks' ? 'Search the hooks' : quotes ? 'Search the quotes' : 'Search what was said';
 }
 
 /* ---------- the list ---------- */
@@ -171,6 +177,7 @@ async function load(keep = false) {
   Object.entries(state.f).forEach(([k, v]) => { if (v && !(quotes && (k === 'status' || k === 'sort'))) p.set(k, v); });
   if (state.q) p.set('q', state.q);
   if (state.view === 'saved') p.set('saved', 'true');
+  if (state.view === 'hooks') p.set('hooks', 'true');
   p.set('size', size);
   let rows = [];
   let total = 0;
@@ -191,10 +198,11 @@ async function load(keep = false) {
 function renderList() {
   const quotes = state.view !== 'talks';
   const filtered = !$('#f-clear').hidden;
-  $('#result').textContent = state.total ? `${plural(state.total, quotes ? 'quote' : 'talk')}${filtered ? ' found' : ''}` : '';
+  $('#result').textContent = state.total ? `${plural(state.total, state.view === 'hooks' ? 'hook' : quotes ? 'quote' : 'talk')}${filtered ? ' found' : ''}` : '';
   const none = filtered ? 'Nothing matches. Try other words or clear the filters.'
-    : state.view === 'saved' ? 'No saved quotes yet. Press Save on a quote to keep it here.'
-      : quotes ? 'Quotes appear here once talks are analyzed.' : 'No talks here.';
+    : state.view === 'saved' ? 'Nothing saved yet. Press Save on a quote or a hook to keep it here.'
+      : state.view === 'hooks' ? 'Hooks appear here once talks are analyzed.'
+        : quotes ? 'Quotes appear here once talks are analyzed.' : 'No talks here.';
   const html = !state.rows.length ? `<p class="none">${none}</p>`
     : quotes ? `<div class="quotes">${state.rows.map((q) => quoteHTML(q, true)).join('')}</div>`
       : `<div class="talks">${state.rows.map(talkHTML).join('')}</div>`;
@@ -231,13 +239,17 @@ function talkHTML(t) {
   </article>`;
 }
 
+const OPENING = 1.5; // seconds; a hook that starts before this opens the talk already
 function quoteHTML(q, from = false) {
+  const length = Math.round(q.end_sec - q.start_sec);
   return `<article class="quote" data-quote="${q.id}">
+    ${q.hook ? `<p class="kind"><b>${esc(words(q.hook))}</b> · ${length} seconds${q.start_sec < OPENING ? ' · opens the talk already' : ''}</p>` : ''}
     <p dir="auto">${marked(q.text, from ? state.q : '')}</p>
     ${q.point ? `<p class="point">${esc(q.point)}</p>` : ''}
     <footer>
       ${from ? `<button class="from" type="button" data-talk="${q.talk_id}">${esc(q.scholar)} · ${esc(words(q.topic))}</button>` : '<span class="from"></span>'}
       <button class="btn small" type="button" data-talk="${q.talk_id}" data-at="${q.start_sec}">Play ${clock(q.start_sec)}</button>
+      ${'hook' in q ? `<button class="btn small${q.hook ? ' primary' : ''}" type="button" data-make="${q.id}" data-in="${q.talk_id}" title="Make a reel that opens with this">Make reel</button>` : ''}
       <button class="btn small" type="button" data-copy>Copy</button>
       <button class="btn small save" type="button" data-save="${q.id}" aria-pressed="${!!q.saved_at}">${q.saved_at ? 'Saved' : 'Save'}</button>
     </footer>
@@ -250,6 +262,7 @@ const openTalk = tryIt(async (id, at) => {
   if (!state.open || state.open.id !== id) {
     const t = await api(`/talks/${id}`);
     state.open = t;
+    state.maker = null;
     renderTalk();
     player.hidden = !t.found;
     if (t.found) { player.poster = `${API}/talks/${id}/thumb`; player.src = `${API}/talks/${id}/stream`; } else player.removeAttribute('src');
@@ -260,6 +273,7 @@ const openTalk = tryIt(async (id, at) => {
 });
 
 function playFrom(sec) {
+  preview.stop();
   if (player.hidden) { toast('The video file was not found. Is the drive connected?', true); return; }
   const go = () => { player.currentTime = sec; player.play().catch(() => {}); };
   if (player.readyState) go(); else player.addEventListener('loadedmetadata', go, { once: true });
@@ -275,24 +289,207 @@ function renderTalk() {
   const busy = ['queued', 'analyzing'].includes(t.status);
   const url = /^https?:/.test(o.url || '') ? o.url : '';
   $('#talk-body').innerHTML = `
+    <div id="maker"></div>
     <div><p class="meta">${esc(meta)}${url ? ` · <a href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open the post</a>` : ''}</p>
       ${t.found ? '' : '<p class="state bad">The video file was not found. Is the drive connected?</p>'}
       ${note ? `<p class="state${t.status === 'failed' ? ' bad' : ''}">${esc(note)}</p>` : ''}
       ${t.summary ? `<p>${esc(t.summary)}</p>` : ''}</div>
     ${section('Key points', t.points.length ? `<ul>${t.points.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : '')}
+    ${section('Reels made from this talk', (t.reels || []).length ? `<div class="made">${t.reels.map((r) => `<a href="${reelURL(r.id)}">${esc(r.name)}
+      <small>${esc(new Date(r.created_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))}</small></a>`).join('')}</div>` : '')}
+    ${section('Hooks', (t.hooks || []).map((q) => quoteHTML(q)).join(''))}
     ${section('Quotes', t.quotes.map((q) => quoteHTML(q)).join(''))}
     ${section('Parts', t.parts.length ? `<div class="rows">${t.parts.map((p) => `<button class="line" type="button" data-seek="${p.start}">
       <span class="at">${clock(p.start)}</span><span>${esc(p.title)}<small>${esc(p.summary)}</small></span></button>`).join('')}</div>` : '')}
     ${section('What was said', t.segments.length ? `<div class="rows" id="lines">${t.segments.map((s) => `<button class="line" type="button" data-seek="${s.start}">
       <span class="at">${clock(s.start)}</span><span dir="auto">${esc(s.text)}</span></button>`).join('')}</div>` : '')}
     <div class="acts">
-      ${busy || t.status === 'copy' ? '' : `<button class="btn small" type="button" data-act="again">${t.status === 'done' ? 'Find quotes again' : 'Analyze'}</button>`}
+      ${busy || t.status === 'copy' ? '' : `<button class="btn small" type="button" data-act="again">${t.status === 'done' ? 'Find quotes and hooks again' : 'Analyze'}</button>`}
       ${t.segments.length && !busy ? '<button class="btn small" type="button" data-act="listen">Listen again</button>' : ''}
       <button class="btn small" type="button" data-act="footage">Move to footage</button>
       <button class="btn small danger" type="button" data-act="remove">Remove</button>
     </div>`;
   mark = -1;
+  renderMaker();
 }
+
+/* ---------- a reel that opens with the hook ---------- */
+const reelURL = (id) => `/reel-generator#/p/${id}`;
+const passages = () => (state.open ? [...(state.open.hooks || []), ...state.open.quotes] : []);
+const stamp = (sec) => { // 1:05.3, as the time fields show it
+  const tenths = Math.round(Math.max(0, sec) * 10);
+  return `${clock(Math.floor(tenths / 10))}.${tenths % 10}`;
+};
+function seconds(text) { // "1:05.3" or "65.3"; NaN when it isn't a time
+  const parts = String(text).trim().split(':');
+  if (parts.length > 3 || parts.some((p, i) => !(i === parts.length - 1 ? /^\d+([.,]\d+)?$/ : /^\d+$/).test(p))) return NaN;
+  return parts.reduce((sum, p) => sum * 60 + Number(p.replace(',', '.')), 0);
+}
+
+// A part of a long talk around a passage, from the start of a sentence to the end of one
+function partAround(q) {
+  const t = state.open;
+  const [before, after] = state.options.reel.part;
+  const ends = (s) => /[.!?؟۔।…]["'”’)]*$/.test(s.text);
+  const near = t.segments.filter((s, i) => s.start >= q.start_sec - before && s.start <= q.start_sec && (!i || ends(t.segments[i - 1])));
+  const last = t.segments.filter((s) => s.end <= q.end_sec + after && s.end >= q.end_sec && ends(s)).pop();
+  return [near.length ? near[0].start : q.start_sec, last ? last.end : Math.min(t.duration_sec, q.end_sec + after)];
+}
+
+const makeFrom = tryIt(async (id, talkId) => {
+  await openTalk(talkId);
+  const t = state.open;
+  const q = passages().find((x) => x.id === id);
+  if (!t || !q) return;
+  if (!t.found) { toast('The video file was not found. Is the drive connected?', true); return; }
+  player.pause();
+  const length = t.duration_sec || 0;
+  const { long, most } = state.options.reel;
+  state.maker = {
+    q,
+    hook: [q.start_sec, q.end_sec],
+    whole: length <= long,
+    canWhole: length > 0 && length + (q.end_sec - q.start_sec) <= most,
+    part: q.part_end ? [q.part_start, q.part_end] : partAround(q),
+    subtitles: localStorage.getItem('scholars.subtitles') === 'on', // these videos mostly have their own
+    busy: false,
+    made: 0,
+  };
+  // Right after itself the same line would only sound like a mistake
+  state.maker.repeat = q.start_sec - (state.maker.whole ? 0 : state.maker.part[0]) > 3;
+  renderMaker();
+  $('#talk-body').scrollTop = 0;
+  if ($('#mk-title')) $('#mk-title').focus();
+});
+
+// The stretches to play, in order (the server does the same: reel.plan)
+function makerPlan(m = state.maker) {
+  const body = m.whole ? [0, state.open.duration_sec] : m.part;
+  const [a, b] = m.hook;
+  if (m.repeat || b <= body[0] || a >= body[1]) return [m.hook, body];
+  return [m.hook, [body[0], a], [b, body[1]]].filter(([x, y]) => y - x >= 0.3);
+}
+
+function makerProblem(m) {
+  const [a, b] = m.hook;
+  if (![a, b, ...(m.whole ? [] : m.part)].every(Number.isFinite)) return 'Write times like 1:05 or 1:05.3.';
+  if (b - a < 0.5 || b - a > 30) return 'A hook is half a second to 30 seconds long.';
+  if (!m.whole && m.part[1] - m.part[0] < 1) return 'The part has to end after it starts.';
+  if (b > state.open.duration_sec + 0.1 || (!m.whole && m.part[1] > state.open.duration_sec + 0.1)) return `The talk ends at ${clock(state.open.duration_sec)}.`;
+  if (makerLength(m) > state.options.reel.most) return `A reel can be up to ${state.options.reel.most / 60} minutes. Choose a shorter part.`;
+  return '';
+}
+const makerLength = (m) => makerPlan(m).reduce((sum, [a, b]) => sum + b - a, 0);
+
+function renderMaker() {
+  const box = $('#maker');
+  const m = state.maker;
+  if (!box) return;
+  if (!m) { box.innerHTML = ''; box.hidden = true; return; }
+  box.hidden = false;
+  if (m.made) {
+    box.innerHTML = `<div class="maker"><h3 id="mk-title" tabindex="-1">The reel is in Reel Generator</h3>
+      <p class="muted">It is being transcribed now. Check it there, then export it.</p>
+      <div class="mk-foot"><button class="btn" type="button" data-mk="close">Done</button>
+        <a class="btn primary" href="${reelURL(m.made)}">Open the reel</a></div></div>`;
+    return;
+  }
+  const time = (key, i, label) => `<label>${label} <input type="text" inputmode="decimal" data-time="${key}.${i}" value="${stamp(m[key][i])}" spellcheck="false" autocomplete="off"></label>`;
+  box.innerHTML = `<div class="maker">
+    <h3 id="mk-title" tabindex="-1">Make a reel that opens with this</h3>
+    <p class="mk-hook" dir="auto">${esc(m.q.text)}</p>
+    <div class="mk-times">${time('hook', 0, 'Hook from')}${time('hook', 1, 'to')}</div>
+    <fieldset><legend>Then play</legend>
+      <label class="check"><input type="radio" name="mk-body" value="whole" ${m.whole ? 'checked' : ''} ${m.canWhole ? '' : 'disabled'}>
+        The whole talk, from the start (${clock(state.open.duration_sec)}${m.canWhole ? '' : ', too long for a reel'})</label>
+      <label class="check"><input type="radio" name="mk-body" value="part" ${m.whole ? '' : 'checked'}> A part of it</label>
+      <div id="mk-part" class="mk-times" ${m.whole ? 'hidden' : ''}>${time('part', 0, 'From')}${time('part', 1, 'to')}</div>
+    </fieldset>
+    <label class="check"><input type="checkbox" id="mk-repeat" ${m.repeat ? 'checked' : ''}> Play the hook again where it belongs in the talk</label>
+    <label class="check"><input type="checkbox" id="mk-subs" ${m.subtitles ? 'checked' : ''}> Add subtitles (leave off when the video has its own)</label>
+    <p class="mk-note">Check that the hook means the same on its own as it does in the talk.</p>
+    <div class="mk-foot"><span id="mk-msg" role="status"></span>
+      <button class="btn" type="button" data-mk="close">Cancel</button>
+      <button class="btn" type="button" data-mk="preview">Preview</button>
+      <button class="btn primary" type="button" data-mk="make">Make reel</button></div>
+  </div>`;
+  updateMaker();
+}
+
+function updateMaker() {
+  const m = state.maker;
+  if (!m || m.made || !$('#mk-msg')) return;
+  const problem = makerProblem(m);
+  const length = problem ? 0 : makerLength(m);
+  $('#mk-msg').textContent = m.busy ? 'Cutting the video…' : problem || `${clock(length)} long${length > 180 ? '. YouTube Shorts end at 3:00' : ''}`;
+  $('#mk-msg').classList.toggle('bad', !!problem && !m.busy);
+  $$('[data-mk="make"], [data-mk="preview"]').forEach((b) => { b.disabled = !!problem || m.busy; });
+  $('#mk-part').hidden = m.whole;
+}
+
+// Plays stretches of the talk one after the other, as the reel will
+const preview = {
+  parts: [],
+  run(parts) {
+    preview.stop();
+    preview.parts = parts.slice();
+    preview.next();
+  },
+  next() {
+    const [from] = preview.parts[0];
+    const go = () => { player.currentTime = from; player.play().catch(() => {}); preview.frame = requestAnimationFrame(preview.watch); };
+    if (player.readyState) go(); else player.addEventListener('loadedmetadata', go, { once: true });
+  },
+  watch() {
+    if (!preview.parts.length) return;
+    if (!player.seeking && player.currentTime >= preview.parts[0][1]) {
+      preview.parts.shift();
+      if (preview.parts.length) preview.next(); else player.pause();
+      return;
+    }
+    preview.frame = requestAnimationFrame(preview.watch);
+  },
+  stop() { cancelAnimationFrame(preview.frame); preview.parts = []; },
+};
+
+const makerAct = tryIt(async (what) => {
+  const m = state.maker;
+  if (what === 'close') { preview.stop(); player.pause(); state.maker = null; renderMaker(); return; }
+  if (what === 'preview') { preview.run(makerPlan(m)); return; }
+  const talk = state.open.id;
+  preview.stop();
+  player.pause();
+  m.busy = true;
+  updateMaker();
+  try {
+    const { reel } = await api(`/talks/${talk}/reel`, 'POST', {
+      hook_start: m.hook[0], hook_end: m.hook[1], start: m.whole ? null : m.part[0], end: m.whole ? null : m.part[1],
+      repeat: m.repeat, subtitles: m.subtitles,
+    });
+    m.made = reel;
+    const t = await api(`/talks/${talk}`);
+    if (state.open && state.open.id === talk) {
+      state.open = t;
+      renderTalk();
+      if (state.maker === m) { $('#talk-body').scrollTop = 0; $('#mk-title').focus(); }
+    } else toast('The reel is in Reel Generator');
+  } finally {
+    m.busy = false;
+    updateMaker();
+  }
+});
+
+$('#talk-body').addEventListener('input', (e) => {
+  const m = state.maker;
+  if (!m || !e.target.closest('#maker')) return;
+  const { target } = e;
+  if (target.dataset.time) { const [key, i] = target.dataset.time.split('.'); m[key][i] = seconds(target.value); }
+  else if (target.name === 'mk-body') m.whole = target.value === 'whole';
+  else if (target.id === 'mk-repeat') m.repeat = target.checked;
+  else if (target.id === 'mk-subs') { m.subtitles = target.checked; localStorage.setItem('scholars.subtitles', target.checked ? 'on' : 'off'); }
+  preview.stop();
+  updateMaker();
+});
 
 let mark = -1;
 player.addEventListener('timeupdate', () => {
@@ -308,10 +505,12 @@ player.addEventListener('timeupdate', () => {
 });
 
 $('#talk').addEventListener('close', () => {
+  preview.stop();
   player.pause();
   player.removeAttribute('src');
   player.load();
   state.open = null;
+  state.maker = null;
 });
 
 const act = tryIt(async (what) => {
@@ -341,7 +540,7 @@ const saveQuote = tryIt(async (btn) => {
   $$(`[data-save="${id}"]`).forEach((b) => { b.setAttribute('aria-pressed', String(on)); b.textContent = on ? 'Saved' : 'Save'; });
   const at = on ? Date.now() / 1000 : null;
   state.rows.forEach((r) => { if (r.id === id && state.view !== 'talks') r.saved_at = at; });
-  if (state.open) state.open.quotes.forEach((q) => { if (q.id === id) q.saved_at = at; });
+  passages().forEach((q) => { if (q.id === id) q.saved_at = at; });
   state.sum.saved += on ? 1 : -1;
   $('#n-saved').textContent = num(state.sum.saved);
   $('#list').dataset.html = '';
@@ -349,7 +548,7 @@ const saveQuote = tryIt(async (btn) => {
 
 const copyQuote = tryIt(async (btn) => {
   const id = Number(btn.closest('[data-quote]').dataset.quote);
-  const q = (state.open ? state.open.quotes : []).find((x) => x.id === id) || state.rows.find((x) => x.id === id);
+  const q = passages().find((x) => x.id === id) || state.rows.find((x) => x.id === id);
   await navigator.clipboard.writeText(`“${q.text}”\n— ${q.scholar || state.open.scholar}`);
   toast('Quote copied');
 });
@@ -477,6 +676,8 @@ document.addEventListener('click', (e) => {
   let b;
   if ((b = on('[data-save]'))) saveQuote(b);
   else if ((b = on('[data-copy]'))) copyQuote(b);
+  else if ((b = on('[data-make]'))) makeFrom(Number(b.dataset.make), Number(b.dataset.in));
+  else if ((b = on('[data-mk]'))) makerAct(b.dataset.mk);
   else if ((b = on('[data-talk]'))) openTalk(Number(b.dataset.talk), b.dataset.at === undefined ? undefined : Number(b.dataset.at));
   else if ((b = on('[data-seek]'))) playFrom(Number(b.dataset.seek));
   else if ((b = on('[data-act]'))) act(b.dataset.act);
@@ -537,7 +738,7 @@ document.addEventListener('keydown', (e) => {
   await refresh();
   if (new URLSearchParams(location.search).has('add')) { history.replaceState(null, '', location.pathname); openAdd(); }
   (function tick() {
-    const busy = state.sum && !state.sum.paused && state.sum.counts.queued + state.sum.counts.analyzing;
+    const busy = state.sum && !state.sum.paused && state.sum.counts.queued + state.sum.counts.analyzing + (state.sum.without_hooks || 0);
     setTimeout(async () => { if (!document.hidden) await refresh(); tick(); }, busy ? 3000 : 12000);
   }());
 }());

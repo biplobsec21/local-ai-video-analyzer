@@ -146,6 +146,7 @@ def to_txt(transcript: dict) -> str:
     return "".join(f"[{hms(s['start'])} --> {hms(s['end'])}] {s['text']}\n" for s in transcript.get("segments") or [])
 
 
-def run(audio: Path) -> dict:
-    """Transcribe a narration in full, with word timings (runs whisper; call it holding the model lock)."""
-    return from_whisper(whisper.transcribe(audio, max_seconds=0, words=True))
+def run(audio: Path, language: str | None = None) -> dict:
+    """Transcribe a narration in full, with word timings (runs whisper; call it holding the model lock).
+    language: what is spoken, when it is known already; None = detect it."""
+    return from_whisper(whisper.transcribe(audio, max_seconds=0, words=True, language=language))

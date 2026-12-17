@@ -99,7 +99,7 @@ class ReelWorker:
         store.update_job(job["id"], step="Listening")
         try:
             with gpu.model_lock:
-                result = tx.run(Path(project["audio_path"]))
+                result = tx.run(Path(project["audio_path"]), (job.get("params") or {}).get("language"))
         except transcribe.TranscribeError as e:
             store.finish_job(job["id"], "failed", str(e))
             self._set_stage(project["id"], "failed", str(e))

@@ -416,12 +416,19 @@ narration.
   and the words and times are copied from the transcript.
 - **Finding:** filter by scholar, topic, language or length, or search what was said. Clicking a quote plays the video from
   that moment. **Save** keeps a quote under Saved, also when the talk is analyzed again.
+- **Hooks:** up to four moments of each talk that could open a reel (a question, a warning, a surprising claim…), under
+  **Hooks** and in the talk. Like quotes they are copied from the transcript, then timed word by word so a cut doesn't clip
+  one. Talks analyzed before this existed get theirs first, without being analyzed again.
+- **Make reel** (on a hook or a quote) puts a new video together that **opens with the hook**, followed by the whole talk, or
+  by a part of it when the talk is over 3 minutes. Adjust the times, **Preview** it, and choose whether the hook is heard
+  again in its own place. The result is a draft in the Reel Generator that keeps its own video: add to it and export it
+  there. The talk's file is never changed. Check that a hook means the same on its own as it does in the talk.
 - The queue takes turns with the footage queue and the Reel Generator, follows the same **Heat & pace** settings, and pauses
   itself when the drive or Ollama is gone.
 
 Transcripts can get names, Arabic, verses and hadith wrong. Listen to a quote before posting it.
 
-The code is in `app/scholars/` (`store`, `worker`, `insight`, `routes`) and `app/static/tools/scholars/`.
+The code is in `app/scholars/` (`store`, `worker`, `insight`, `hooks`, `reel`, `routes`) and `app/static/tools/scholars/`.
 
 ### Download Any Content
 

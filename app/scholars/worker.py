@@ -1,4 +1,4 @@
-"""Works through queued talks one at a time: listen (whisper), then read what was said (Ollama).
+"""Works through queued talks one at a time: listen (whisper), then read what was said (Ollama) and find its hooks.
 
 It takes turns with the footage queue and the Reel Generator (gpu.model_lock), follows the same heat settings, and
 pauses itself when the drive or Ollama is gone instead of failing every talk."""
@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .. import analyzer, config, gpu, heat, media, transcribe
 from ..worker import COOL_START, AutoPause, Worker
-from . import insight, store
+from . import hooks, insight, store
 
 log = logging.getLogger("analyzer.scholars")
 
@@ -98,7 +98,11 @@ class TalkWorker:
 
     def _loop(self) -> None:
         while not self._stop.is_set():
-            job = None if self.paused is not None else store.claim_next()
+            paused = self.paused is not None
+            if not paused and (old := store.next_without_hooks()):  # quick, so before the queue
+                self._find_hooks(old)
+                continue
+            job = None if paused else store.claim_next()
             if not job:
                 self._keep_awake(False)
                 self._wake.wait(3)
@@ -144,6 +148,7 @@ class TalkWorker:
         started = time.perf_counter()
         try:
             segments = json.loads(job["segments_json"]) if job["segments_json"] is not None else None
+            speech = None
             duration = job["duration_sec"]
             if segments is None:
                 self._check_file(path)
@@ -171,6 +176,11 @@ class TalkWorker:
 
             with gpu.model_lock:
                 got = insight.analyze(segments, duration, on_part=part)
+                if got:
+                    if self.current:
+                        self.current["stage"] = "hooks"
+                    language = job["language"] if speech is None else speech.get("language")
+                    got["hooks"] = hooks.find(path, segments, got["quotes"], duration, language)
             store.save_insight(talk_id, got, config.TEXT_MODEL, int((time.perf_counter() - started) * 1000))
             log.info("read talk %s in %.0fs: %s", job["file_name"], time.perf_counter() - started, got["title"] if got else "nothing said")
         except (AutoPause, analyzer.EngineUnavailable) as e:
@@ -185,6 +195,28 @@ class TalkWorker:
         finally:
             self.current = None
         return True
+
+    def _find_hooks(self, talk: dict) -> None:
+        """The hooks of a talk that was read before they were looked for."""
+        self.current = {"id": talk["id"], "name": talk["title"], "scholar": talk["scholar"], "stage": "hooks",
+                        "started_at": time.time()}
+        path = Path(talk["file_path"])
+        found: list[dict] = []
+        try:
+            self._check_file(path)
+            quotes = [{"start": q["start_sec"], "end": q["end_sec"]} for q in (store.talk(talk["id"]) or {}).get("quotes", [])]
+            with gpu.model_lock:
+                found = hooks.find(path, json.loads(talk["segments_json"] or "[]"), quotes, talk["duration_sec"], talk["language"])
+        except (AutoPause, analyzer.EngineUnavailable) as e:
+            self.pause(str(e))
+            return
+        except (media.MediaError, analyzer.AnalysisError, OSError) as e:
+            log.warning("hooks of talk %s: %s", talk["file_name"], e)
+        except Exception:  # keep the queue alive whatever happens
+            log.exception("unexpected error finding the hooks of talk %s", talk["file_name"])
+        finally:
+            self.current = None
+        store.save_hooks(talk["id"], found)
 
     @staticmethod
     def _check_file(path: Path) -> None:

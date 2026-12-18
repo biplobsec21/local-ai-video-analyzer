@@ -148,6 +148,8 @@ function jobLine(p) {
   return job.status === 'running' ? '<div class="job"><div class="bar unknown"><span></span></div></div>' : '';
 }
 
+const SITE = { youtube: 'YouTube', facebook: 'Facebook', instagram: 'Instagram', tiktok: 'TikTok' }; // the map's platform → its name
+
 function card(p) {
   const st = STAGES[p.stage] || STAGES.waiting;
   const meta = [clock(p.duration, false)];
@@ -163,8 +165,11 @@ function card(p) {
   else if (p.has_seo) meta.push('<span class="seo-done" title="YouTube SEO written: open the reel and press SEO">SEO ✓</span>');
   const ups = (state.where[p.id] || []).filter((u) => u.status !== 'failed');
   if (ups.length) {
-    const where = [...new Set(ups.map((u) => `${u.account || u.platform}${u.status === 'done' ? '' : ' (uploading)'}`))];
-    meta.push(`<a class="seo-done" href="/platforms" title="Uploaded to: ${esc(where.join(', '))}. See where each reel is on Platforms.">On YouTube${ups.length > 1 ? ` ×${ups.length}` : ''}</a>`);
+    const site = (u) => SITE[u.platform] || 'YouTube';
+    const where = [...new Set(ups.map((u) => `${u.account || site(u)} (${site(u)})${u.status === 'done' ? '' : ', uploading'}`))];
+    const sites = [...new Set(ups.map(site))]; // YouTube first, then Facebook, as the map lists them
+    sites.sort((a, b) => Object.values(SITE).indexOf(a) - Object.values(SITE).indexOf(b));
+    meta.push(`<a class="seo-done" href="/platforms" title="Uploaded to: ${esc(where.join(', '))}. See where each reel is on Platforms.">On ${esc(sites.join(' & '))}${ups.length > 1 ? ` ×${ups.length}` : ''}</a>`);
   }
   if (p.original) meta.push('<span class="own-mark" title="This reel keeps its own video: no library footage is matched">Original video</span>');
   if (!note && p.speech === 'no_speech' && !p.clips) note = 'No speech found';

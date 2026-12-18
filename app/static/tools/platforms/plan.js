@@ -56,7 +56,7 @@ export async function upcomingSlots(account) {
   const same = plan.account?.id === account.id && plan.data;
   const aud = localStorage.getItem(`pfAudience:${account.id}`) || 'global';
   const data = same ? plan.data
-    : await api(`/schedule?tz=${encodeURIComponent(TZ)}&audience=${encodeURIComponent(aud)}&days=7&per_day=${perDay()}`);
+    : await api(planQuery(aud));
   const booked = (await api(`/youtube/accounts/${account.id}/scheduled`)).items;
   if (same) { plan.scheduled = booked; renderPlan(); }
   const now = Date.now() + 15 * 60 * 1000; // YouTube needs a little time first
@@ -72,6 +72,8 @@ const nf = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFracti
 const audKey = () => `pfAudience:${plan.account?.id ?? ''}`;
 const audience = () => localStorage.getItem(audKey()) || 'global';
 const perDay = () => Number(localStorage.getItem('pfPerDay')) || 4;
+const sameTimes = () => localStorage.getItem('pfSameTimes') === '1'; // the same times every day (the week's best)
+const planQuery = (aud) => `/schedule?tz=${encodeURIComponent(TZ)}&audience=${encodeURIComponent(aud)}&days=7&per_day=${perDay()}${sameTimes() ? '&same=true' : ''}`;
 // which part of the world a time is mainly for (from the regions it reaches best)
 const GROUP = { pk: 'South Asia', in: 'South Asia', bd: 'South Asia', sa: 'Middle East', ae: 'Middle East',
   eg: 'Middle East', tr: 'Middle East', ng: 'UK & Africa', uk: 'UK & Europe', eu: 'UK & Europe', us: 'USA',
@@ -105,7 +107,7 @@ export async function loadPlan(account, force = false) {
   if (!same) plan.data = null;
   renderPlan();
   try {
-    plan.data = await api(`/schedule?tz=${encodeURIComponent(TZ)}&audience=${encodeURIComponent(audience())}&days=7&per_day=${perDay()}`);
+    plan.data = await api(planQuery(audience()));
     plan.error = '';
     plan.loadedAt = Date.now();
     if (account) {
@@ -138,6 +140,8 @@ function renderPlan() {
       <h3>Best upload times · next 7 days</h3>
       <label class="plan-aud">Uploads a day
         <select id="plan-per">${[1, 2, 3, 4, 5, 6].map((n) => `<option ${n === perDay() ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      <label class="plan-aud plan-same" title="Post at the same times every day: the best over these 7 days together">
+        <input id="plan-same" type="checkbox" ${sameTimes() ? 'checked' : ''}> Same times every day</label>
       <label class="plan-aud">Audience
         <select id="plan-aud">${(p?.audiences || [{ id: 'global', name: 'Global (English)' }]).map((a) =>
           `<option value="${a.id}" ${a.id === audience() ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
@@ -156,11 +160,14 @@ function renderPlan() {
   el.innerHTML = `${head}
     <p class="muted plan-sub">Times are in your time zone (<b>${esc(p.timezone.replace(/_/g, ' '))}</b>), for a
       ${esc(p.audience.name)} audience. <b>Click a time</b> to see the occasion, what to post and what’s trending.
+      ${p.same ? `<span class="plan-same-note">Every day: <b>${esc(listTimes(p.days[0].slots.map((s) => s.time)))}</b>, the best over these 7 days together.</span>` : ''}
       ${plan.account ? `<span class="plan-count">${deps.icon('check')} <b>${inWeek} ${inWeek === 1 ? 'short is' : 'shorts are'}</b> already scheduled in these 7 days.</span>` : ''}</p>
     <div class="plan-days">${p.days.map((d, i) => dayRow(d, i)).join('')}</div>
     <p class="muted plan-note">${esc(p.calendar_note)} Upload times are a model of when viewers are active; after a
       few weeks, compare with YouTube Studio → Analytics → Audience → “When your viewers are on YouTube”.</p>`;
 }
+
+const listTimes = (t) => (t.length < 2 ? t.join('') : `${t.slice(0, -1).join(', ')} and ${t.at(-1)}`);
 
 function dayRow(d, i) {
   const occ = d.occasions.map((o) => `<span class="occ ${OCC_KIND[o.kind] || ''}" title="${esc(o.note)}">${esc(o.name)}</span>`);
@@ -446,6 +453,11 @@ export function bindPlan(d) {
   });
   document.addEventListener('change', (e) => {
     if (e.target.id === 'live-region') { plan.liveRegion = e.target.value; loadLive(plan.query); return; }
+    if (e.target.id === 'plan-same') {
+      localStorage.setItem('pfSameTimes', e.target.checked ? '1' : '0');
+      loadPlan(plan.account, true);
+      return;
+    }
     if (e.target.id === 'plan-per') {
       localStorage.setItem('pfPerDay', e.target.value);
       loadPlan(plan.account, true);

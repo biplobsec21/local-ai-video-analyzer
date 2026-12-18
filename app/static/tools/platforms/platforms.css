@@ -726,6 +726,9 @@ button.thumb-pic:hover { border-color: var(--accent); }
 .hc.sch::after { content: ""; position: absolute; left: 50%; top: -7px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--info); }
 
 /* what a day already has scheduled */
+.plan-same { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.plan-same input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.plan-same-note { display: block; margin-top: 2px; color: var(--ink-2); }
 .plan-count { display: inline-flex; align-items: center; gap: 5px; color: var(--info); }
 .plan-count .ic { width: 14px; height: 14px; }
 .pday-sched { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }

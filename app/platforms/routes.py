@@ -630,10 +630,11 @@ def preview(path: str):
 # ---------- upload planner ----------
 
 @router.get("/schedule")
-def upload_plan(tz: str = "UTC", audience: str = schedule.DEFAULT_AUDIENCE, days: int = 7, per_day: int = 4):
+def upload_plan(tz: str = "UTC", audience: str = schedule.DEFAULT_AUDIENCE, days: int = 7, per_day: int = 4,
+                same: bool = False):
     """The best upload times for the next days in the user's time zone (per_day of them a day), with occasions and
-    what to post."""
-    return schedule.plan(tz, audience, days, per_day=per_day)
+    what to post; with `same`, the same times every day (the best over the days together)."""
+    return schedule.plan(tz, audience, days, per_day=per_day, same=same)
 
 
 @router.get("/youtube/accounts/{account_pk}/scheduled")

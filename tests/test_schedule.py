@@ -105,6 +105,27 @@ class PlanTest(unittest.TestCase):
         west = [x["idea"]["topic"] for x in p["days"][0]["slots"] if x["west"]]
         self.assertIn("Who is Isa (Jesus) in the Quran?", west)
 
+    def test_same_times_every_day(self):
+        now = datetime(2026, 12, 18, 10, 0, tzinfo=DHAKA)
+        for per in (1, 2, 4, 6):
+            p = s.plan("Asia/Dhaka", "global", 7, now=now, per_day=per, same=True)
+            self.assertTrue(p["same"])
+            clocks = {tuple(x["time"] for x in d["slots"]) for d in p["days"]}
+            self.assertEqual(len(clocks), 1, per)  # one set of times, every day
+            (times,) = clocks
+            self.assertEqual(len(times), per)
+            for d in p["days"]:
+                self.assertEqual(sorted(x["rank"] for x in d["slots"]), list(range(1, per + 1)))
+                self.assertEqual([x["at"] for x in d["slots"]], sorted(x["at"] for x in d["slots"]))
+                self.assertTrue(all(x["idea"] and x["why"] for x in d["slots"]))
+        four = s.plan("Asia/Dhaka", "global", 7, now=now, per_day=4, same=True)
+        self.assertEqual([x["time"] for x in four["days"][0]["slots"]], ["12:00 AM", "7:00 AM", "4:00 PM", "8:00 PM"])
+        self.assertEqual([x["past"] for x in four["days"][0]["slots"]], [True, True, False, False])
+        self.assertFalse(any(x["past"] for x in four["days"][1]["slots"]))
+        self.assertFalse(s.plan("Asia/Dhaka", "global", 7, now=now)["same"])
+        # each day keeps its own score: the same time is stronger on some days
+        self.assertGreater(len({x["score"] for d in four["days"] for x in d["slots"] if x["rank"] == 1}), 1)
+
     def test_a_days_times_stay_put_all_day(self):
         def today(h, m=0):
             return s.plan("Asia/Dhaka", "global", 1, now=datetime(2026, 12, 18, h, m, tzinfo=DHAKA))["days"][0]["slots"]

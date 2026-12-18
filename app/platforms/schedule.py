@@ -580,10 +580,35 @@ def pick_slots(future: list[tuple], weights: dict[str, float], top: float, n: in
     return sorted(out, key=lambda s: s["at"])
 
 
+def same_times(scored: list[list[tuple]], weights: dict[str, float], top: float, n: int) -> list[int]:
+    """The half hours (0-47) that are best over all these days together, strongest first: one set of times to keep
+    every day, picked the way a day's are, from each half hour's average over the days."""
+    avg = []
+    for k in range(48):
+        cells = [row[k] for row in scored]
+        parts = {r: sum(c[2][r] for c in cells) / len(cells) for r in weights}
+        avg.append((cells[0][0], sum(c[1] for c in cells) / len(cells), parts))
+    picked = sorted(pick_slots(avg, weights, top, n), key=lambda s: s["rank"])
+    return [(lambda t: t.hour * 2 + t.minute // 30)(datetime.fromisoformat(s["at"])) for s in picked]
+
+
+def _slots_at(row: list[tuple], halves: list[int], weights: dict[str, float], top: float) -> list[dict]:
+    """A day's slots at these half hours (strongest first), each with that day's own score and reasons."""
+    out = []
+    covered: dict[str, float] = {}
+    for rank, k in enumerate(halves, 1):
+        when, score, parts = row[k]
+        s = _slot(when, score, parts, weights, top, "Best" if rank == 1 else f"#{rank}", vs=dict(covered) if rank > 1 else None)
+        s["rank"] = rank
+        out.append(s)
+        covered = {r: max(covered.get(r, 0.0), parts[r]) for r in parts}
+    return sorted(out, key=lambda s: s["at"])
+
+
 def plan(tz_name: str | None = None, audience: str = DEFAULT_AUDIENCE, days: int = 7, start: date | None = None,
-         now: datetime | None = None, per_day: int = 4) -> dict:
+         now: datetime | None = None, per_day: int = 4, same: bool = False) -> dict:
     """The next `days` days in the user's time zone: for each, its Hijri date, occasions, the best upload times, a
-    half-hour heat strip, and what to post."""
+    half-hour heat strip, and what to post. `same`: the same times every day, the best over the days together."""
     tz = zone(tz_name)
     if audience not in AUDIENCES:
         audience = DEFAULT_AUDIENCE
@@ -605,6 +630,7 @@ def plan(tz_name: str | None = None, audience: str = DEFAULT_AUDIENCE, days: int
             row.append((when, s, parts))
         scored.append(row)
     top = max(s for row in scored for _w, s, _p in row) or 1
+    fixed = same_times(scored, weights, top, per_day) if same else None
 
     out = []
     for k, row in enumerate(scored):
@@ -615,7 +641,7 @@ def plan(tz_name: str | None = None, audience: str = DEFAULT_AUDIENCE, days: int
         ideas = ideas_for(d, today, soon)
         # the whole day, today too: a day's times stay the same all day, and the ones gone by say so (picking from
         # what is left made the next one always "just after now", so it moved every half hour)
-        slots = pick_slots(row, weights, top, per_day)
+        slots = _slots_at(row, fixed, weights, top) if fixed else pick_slots(row, weights, top, per_day)
         for slot in slots:
             slot["past"] = datetime.fromisoformat(slot["at"]) <= now
         _give_ideas(slots, ideas, d)
@@ -642,6 +668,7 @@ def plan(tz_name: str | None = None, audience: str = DEFAULT_AUDIENCE, days: int
                                  sorted(weights.items(), key=lambda kv: -kv[1])]},
         "audiences": [{"id": k, "name": v[0]} for k, v in AUDIENCES.items()],
         "per_day": per_day,
+        "same": bool(fixed),
         "radar_regions": [{"id": r[0], "name": r[1]} for r in RADAR_REGIONS],
         "days": out,
         "calendar_note": "Hijri dates follow the Umm al-Qura calendar. Pakistan, India and Bangladesh often start "

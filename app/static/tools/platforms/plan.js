@@ -27,6 +27,7 @@ const plan = {
 export async function loadScheduled() {
   const a = plan.account;
   if (!a) return;
+  if (timesMode() === 'day') { loadPlan(a, true); return; } // the suggestions work around what is scheduled
   try {
     plan.scheduled = (await api(`/youtube/accounts/${a.id}/scheduled`)).items;
   } catch { plan.scheduled = []; }
@@ -56,7 +57,7 @@ export async function upcomingSlots(account) {
   const same = plan.account?.id === account.id && plan.data;
   const aud = localStorage.getItem(`pfAudience:${account.id}`) || 'global';
   const data = same ? plan.data
-    : await api(planQuery(aud));
+    : await api(planQuery(aud, account));
   const booked = (await api(`/youtube/accounts/${account.id}/scheduled`)).items;
   if (same) { plan.scheduled = booked; renderPlan(); }
   const now = Date.now() + 15 * 60 * 1000; // YouTube needs a little time first
@@ -72,8 +73,42 @@ const nf = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFracti
 const audKey = () => `pfAudience:${plan.account?.id ?? ''}`;
 const audience = () => localStorage.getItem(audKey()) || 'global';
 const perDay = () => Number(localStorage.getItem('pfPerDay')) || 4;
-const sameTimes = () => localStorage.getItem('pfSameTimes') === '1'; // the same times every day (the week's best)
-const planQuery = (aud) => `/schedule?tz=${encodeURIComponent(TZ)}&audience=${encodeURIComponent(aud)}&days=7&per_day=${perDay()}${sameTimes() ? '&same=true' : ''}`;
+/* How the times are chosen: day (each day's best, around what is already scheduled), same (the same times every
+   day: the week's best) or mine (your own times, every day). */
+const TIME_MODES = [['day', 'Best each day'], ['same', 'Same every day'], ['mine', 'My own times']];
+const timesMode = () => localStorage.getItem('pfTimesMode') || (localStorage.getItem('pfSameTimes') === '1' ? 'same' : 'day');
+const myTimes = () => (localStorage.getItem('pfMyTimes') || '').split(',').filter((t) => /^\d\d:\d\d$/.test(t)).sort();
+const saveMyTimes = (t) => localStorage.setItem('pfMyTimes', [...new Set(t)].filter(Boolean).sort().join(','));
+// the uploads a day the page counts with: your own times are as many as you set
+const dayCount = () => (timesMode() === 'mine' && myTimes().length ? myTimes().length : perDay());
+const planQuery = (aud, account) => {
+  const mode = timesMode();
+  const how = mode === 'same' ? '&same=true' : mode === 'mine' && myTimes().length ? `&times=${myTimes().join(',')}`
+    : account ? `&account=${account.id}` : '';
+  return `/schedule?tz=${encodeURIComponent(TZ)}&audience=${encodeURIComponent(aud)}&days=7&per_day=${perDay()}${how}`;
+};
+const clock24 = (hhmm) => { const [h, m] = hhmm.split(':').map(Number); return new Date(2000, 0, 1, h, m).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }); };
+/* Your own times to start from: the times your shorts are already scheduled at on two days or more (most used first),
+   then the best suggestions that aren't near them, up to your uploads a day. */
+function startingTimes() {
+  const n = perDay();
+  const count = new Map();
+  for (const u of plan.scheduled) {
+    const d = new Date(u.publish_at * 1000);
+    const k = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    count.set(k, (count.get(k) || 0) + 1);
+  }
+  const out = [...count.entries()].filter(([, c]) => c >= 2).sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, n);
+  const mins = (k) => { const [h, m] = k.split(':').map(Number); return h * 60 + m; };
+  const near = (a, b) => { const x = Math.abs(mins(a) - mins(b)); return Math.min(x, 1440 - x) < 120; };
+  const day = plan.data?.days.find((d) => !d.is_today) || plan.data?.days[0];
+  for (const s of [...(day?.slots || [])].sort((a, b) => a.rank - b.rank)) {
+    if (out.length >= n) break;
+    const k = s.at.slice(11, 16);
+    if (!out.some((o) => near(o, k))) out.push(k);
+  }
+  return out.length ? out : ['20:00'];
+}
 // which part of the world a time is mainly for (from the regions it reaches best)
 const GROUP = { pk: 'South Asia', in: 'South Asia', bd: 'South Asia', sa: 'Middle East', ae: 'Middle East',
   eg: 'Middle East', tr: 'Middle East', ng: 'UK & Africa', uk: 'UK & Europe', eu: 'UK & Europe', us: 'USA',
@@ -107,7 +142,7 @@ export async function loadPlan(account, force = false) {
   if (!same) plan.data = null;
   renderPlan();
   try {
-    plan.data = await api(planQuery(audience()));
+    plan.data = await api(planQuery(audience(), account));
     plan.error = '';
     plan.loadedAt = Date.now();
     if (account) {
@@ -138,10 +173,10 @@ function renderPlan() {
   const head = `<div class="card-title plan-title">
       <span class="plan-ic" aria-hidden="true">${deps.icon('clock')}</span>
       <h3>Best upload times · next 7 days</h3>
-      <label class="plan-aud">Uploads a day
-        <select id="plan-per">${[1, 2, 3, 4, 5, 6].map((n) => `<option ${n === perDay() ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-      <label class="plan-aud plan-same" title="Post at the same times every day: the best over these 7 days together">
-        <input id="plan-same" type="checkbox" ${sameTimes() ? 'checked' : ''}> Same times every day</label>
+      <label class="plan-aud">Times
+        <select id="plan-mode">${TIME_MODES.map(([k, n]) => `<option value="${k}" ${k === timesMode() ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      ${timesMode() === 'mine' ? '' : `<label class="plan-aud">Uploads a day
+        <select id="plan-per">${[1, 2, 3, 4, 5, 6].map((n) => `<option ${n === perDay() ? 'selected' : ''}>${n}</option>`).join('')}</select></label>`}
       <label class="plan-aud">Audience
         <select id="plan-aud">${(p?.audiences || [{ id: 'global', name: 'Global (English)' }]).map((a) =>
           `<option value="${a.id}" ${a.id === audience() ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
@@ -160,14 +195,47 @@ function renderPlan() {
   el.innerHTML = `${head}
     <p class="muted plan-sub">Times are in your time zone (<b>${esc(p.timezone.replace(/_/g, ' '))}</b>), for a
       ${esc(p.audience.name)} audience. <b>Click a time</b> to see the occasion, what to post and what’s trending.
-      ${p.same ? `<span class="plan-same-note">Every day: <b>${esc(listTimes(p.days[0].slots.map((s) => s.time)))}</b>, the best over these 7 days together.</span>` : ''}
+      ${modeNote(p)}
       ${plan.account ? `<span class="plan-count">${deps.icon('check')} <b>${inWeek} ${inWeek === 1 ? 'short is' : 'shorts are'}</b> already scheduled in these 7 days.</span>` : ''}</p>
+    ${p.mode === 'mine' ? myTimesEditor() : ''}
     <div class="plan-days">${p.days.map((d, i) => dayRow(d, i)).join('')}</div>
     <p class="muted plan-note">${esc(p.calendar_note)} Upload times are a model of when viewers are active; after a
       few weeks, compare with YouTube Studio → Analytics → Audience → “When your viewers are on YouTube”.</p>`;
 }
 
 const listTimes = (t) => (t.length < 2 ? t.join('') : `${t.slice(0, -1).join(', ')} and ${t.at(-1)}`);
+
+function modeNote(p) {
+  const times = `<b>${esc(listTimes(p.days[0].slots.map((s) => s.time)))}</b>`;
+  const text = p.mode === 'same' ? `Every day: ${times}, the best over these 7 days together.`
+    : p.mode === 'mine' ? `Your own times, every day: ${times}. Each shows how strong it is that day.`
+      : plan.account ? 'Each day’s best times, around the shorts already scheduled: those count as that day’s uploads.' : '';
+  return text ? `<span class="plan-same-note">${text}</span>` : '';
+}
+
+/* A new time in the middle of the longest gap between your times (on the half hour). */
+function freeTime(times) {
+  if (!times.length) return '20:00';
+  const m = times.map((t) => { const [h, mm] = t.split(':').map(Number); return h * 60 + mm; }).sort((a, b) => a - b);
+  let best = [0, m[0]];
+  m.forEach((x, i) => {
+    const next = i + 1 < m.length ? m[i + 1] : m[0] + 1440;
+    if (next - x > best[0]) best = [next - x, x];
+  });
+  const at = (Math.round((best[1] + best[0] / 2) / 30) * 30) % 1440;
+  return `${String(Math.floor(at / 60)).padStart(2, '0')}:${String(at % 60).padStart(2, '0')}`;
+}
+
+/* Your own times: change, take off or add one; saved on this Mac. */
+function myTimesEditor() {
+  const t = myTimes();
+  return `<div class="mytimes" role="group" aria-label="Your own upload times">
+      <span class="mytimes-head">${deps.icon('clock')} Your times</span>
+      ${t.map((k, i) => `<span class="mytime"><input type="time" value="${k}" data-mytime="${i}" step="300" aria-label="Upload time ${i + 1}">
+        <button type="button" class="mytime-del" data-mytime-del="${i}" aria-label="Take off ${esc(clock24(k))}" title="Take off">${deps.icon('x')}</button></span>`).join('')}
+      ${t.length < 12 ? `<button type="button" class="btn small" id="mytime-add">+ Add a time</button>` : ''}
+    </div>`;
+}
 
 function dayRow(d, i) {
   const occ = d.occasions.map((o) => `<span class="occ ${OCC_KIND[o.kind] || ''}" title="${esc(o.note)}">${esc(o.name)}</span>`);
@@ -180,10 +248,10 @@ function dayRow(d, i) {
     // a day's times stay put all day; the ones gone by are shown as passed
     return `<button class="pslot ${s.rank === 1 ? 'best' : ''} ${booked ? 'booked' : ''} ${s.past ? 'past' : ''}" type="button" data-pday="${i}" data-pslot="${k}"
         title="${esc([s.past ? 'This time has passed' : '', booked ? `Scheduled: ${booked.title}` : '', s.why, s.idea ? `Reel idea: ${s.idea.topic}` : ''].filter(Boolean).join('\n'))}">
-      <small>${s.rank === 1 ? '★ Best · ' : ''}${esc(groupOf(s))}${s.past ? ' · passed' : ''}</small><b>${esc(s.time)}</b>${night}
+      <small>${esc([s.rank === 1 ? '★ Best' : '', groupOf(s), s.past ? 'passed' : ''].filter(Boolean).join(' · '))}</small><b>${esc(s.time)}</b>${night}
       ${booked ? `<span class="pidea pbooked">${deps.icon('check')} ${esc(booked.title)}</span>`
         : s.idea ? `<span class="pidea">${esc(s.idea.topic)}</span>` : ''}<i class="pscore" style="--s:${s.score}%"></i></button>`;
-  }).join('') || '<span class="muted small">No good time left today</span>';
+  }).join('') || `<span class="muted small pfull">${scheduledOn(d.date).length >= dayCount() ? `${deps.icon('check')} All ${dayCount()} of this day’s uploads are scheduled` : 'No good time left'}</span>`;
   const mine = scheduledOn(d.date);
   const heat = d.heat.map((h, k) => {
     const from = Date.parse(h.at) / 1000;
@@ -206,7 +274,7 @@ function dayRow(d, i) {
 
 /* What a day already has: each short scheduled on it, at any time, with how it stands. */
 function schedRow(d, mine) {
-  const per = perDay();
+  const per = dayCount();
   const head = !mine.length ? '<b>Nothing scheduled</b>'
     : `<b>${mine.length} scheduled</b>${mine.length >= per ? ` <span class="full">· ${per} a day reached</span>`
       : ` <span>· ${per - mine.length} more for ${per} a day</span>`}`;
@@ -449,12 +517,32 @@ export function bindPlan(d) {
     else if (t.id === 'plan-close') $('#plan-pop').close();
     else if (t.id === 'plan-upload') { $('#plan-pop').close(); deps.schedule(plan.open.slot.at); }
     else if (t.id === 'plan-refresh') loadPlan(plan.account, true);
+    else if (t.dataset.mytimeDel !== undefined) {
+      const k = myTimes();
+      k.splice(Number(t.dataset.mytimeDel), 1);
+      saveMyTimes(k);
+      if (!k.length) localStorage.setItem('pfTimesMode', 'day'); // none left: back to the suggestions
+      loadPlan(plan.account, true);
+    } else if (t.id === 'mytime-add') {
+      const k = myTimes();
+      saveMyTimes([...k, freeTime(k)]);
+      loadPlan(plan.account, true);
+    }
     else if (t.id === 'live-refresh') loadLive(plan.query, true);
   });
   document.addEventListener('change', (e) => {
     if (e.target.id === 'live-region') { plan.liveRegion = e.target.value; loadLive(plan.query); return; }
-    if (e.target.id === 'plan-same') {
-      localStorage.setItem('pfSameTimes', e.target.checked ? '1' : '0');
+    if (e.target.id === 'plan-mode') {
+      localStorage.setItem('pfTimesMode', e.target.value);
+      if (e.target.value === 'mine' && !myTimes().length) saveMyTimes(startingTimes());
+      loadPlan(plan.account, true);
+      return;
+    }
+    if (e.target.dataset.mytime !== undefined) {
+      if (!/^\d\d:\d\d$/.test(e.target.value)) return; // still being typed
+      const k = myTimes();
+      k[Number(e.target.dataset.mytime)] = e.target.value;
+      saveMyTimes(k);
       loadPlan(plan.account, true);
       return;
     }

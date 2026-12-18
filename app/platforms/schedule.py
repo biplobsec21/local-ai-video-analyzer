@@ -529,7 +529,7 @@ def _slot(when: datetime, score: float, parts: dict[str, float], weights: dict[s
     if vs:  # a second time: say who it adds
         extra = sorted((x for x in regions if x["activity"] > vs[x["id"]] + 0.1),
                        key=lambda x: -x["weight"] * (x["activity"] - vs[x["id"]]))[:3]
-        why = ("Reaches viewers the best time misses: " + ", ".join(f"{x['name']} ({x['time']})" for x in extra)
+        why = ("Reaches viewers your other times miss: " + ", ".join(f"{x['name']} ({x['time']})" for x in extra)
                if extra else "A second push for the same viewers")
     else:
         lead = sorted((x for x in regions if x["band"] in ("peak", "busy")), key=lambda x: -x["activity"])[:3] \
@@ -554,23 +554,30 @@ def _give_ideas(slots: list[dict], ideas: list[dict], d: date) -> None:
             used.add(s["idea"]["topic"])
 
 
-def pick_slots(future: list[tuple], weights: dict[str, float], top: float, n: int) -> list[dict]:
+def pick_slots(future: list[tuple], weights: dict[str, float], top: float, n: int,
+               taken: list[tuple] = ()) -> list[dict]:
     """The best `n` upload times of a day, in time order. The first is the strongest time; each next one is the time
     that adds the most: viewers the earlier picks reach less (often the UK/US evening), plus its own strength, since
-    every new Short gets its own first push. Times are kept apart (4 h for 4 a day, less for more)."""
-    if not future:
+    every new Short gets its own first push. Times are kept apart (4 h for 4 a day, less for more).
+    `taken`: (when, score, parts) of the uploads already scheduled that day. They count as picked: the times given are
+    the other `n`, kept apart from them, for the viewers they don't reach."""
+    if not future or n <= 0:
         return []
-    gap = max(2.5, min(4.0, 20.0 / max(n, 1))) * 3600
-    best = max(future, key=lambda x: x[1])
-    picked = [(best, None)]
-    covered = dict(best[2])
+    gap = max(2.5, min(4.0, 20.0 / max(n + len(taken), 1))) * 3600
+    picked: list[tuple] = []
+    covered = {r: max((t[2][r] for t in taken), default=0.0) for r in weights}
     while len(picked) < n:
-        far = [x for x in future if all(abs((x[0] - p[0][0]).total_seconds()) >= gap for p in picked)]
+        busy = [p[0][0] for p in picked] + [t[0] for t in taken]
+        far = [x for x in future if all(abs((x[0] - b).total_seconds()) >= gap for b in busy)]
         if not far:
             break
-        gain = lambda x: sum(w * max(0.0, x[2][r] - covered[r]) for r, w in weights.items()) + 0.3 * x[1]  # noqa: E731
-        nxt = max(far, key=gain)
-        picked.append((nxt, dict(covered)))
+        if not busy:  # the day's strongest time first
+            nxt = max(far, key=lambda x: x[1])
+            picked.append((nxt, None))
+        else:
+            gain = lambda x: sum(w * max(0.0, x[2][r] - covered[r]) for r, w in weights.items()) + 0.3 * x[1]  # noqa: E731
+            nxt = max(far, key=gain)
+            picked.append((nxt, dict(covered)))
         covered = {r: max(covered[r], nxt[2][r]) for r in covered}
     out = []
     for rank, (x, vs) in enumerate(picked, 1):
@@ -594,10 +601,30 @@ def same_times(scored: list[list[tuple]], weights: dict[str, float], top: float,
 
 def _slots_at(row: list[tuple], halves: list[int], weights: dict[str, float], top: float) -> list[dict]:
     """A day's slots at these half hours (strongest first), each with that day's own score and reasons."""
+    return _slots_for([row[k] for k in halves], weights, top)
+
+
+def parse_times(text: str) -> list[tuple[int, int]]:
+    """Times of day written "HH:MM" (24-hour), comma-separated: sorted, each once, at most 12."""
+    out = set()
+    for part in (p.strip() for p in text.split(",")):
+        if not part:
+            continue
+        try:
+            t = datetime.strptime(part, "%H:%M")
+        except ValueError:
+            raise ValueError(f"{part!r} isn't a time (HH:MM).") from None
+        out.add((t.hour, t.minute))
+    if len(out) > 12:
+        raise ValueError("At most 12 times a day.")
+    return sorted(out)
+
+
+def _slots_for(cells: list[tuple], weights: dict[str, float], top: float) -> list[dict]:
+    """Slots at these (when, score, parts), ranked in the order given, in time order."""
     out = []
     covered: dict[str, float] = {}
-    for rank, k in enumerate(halves, 1):
-        when, score, parts = row[k]
+    for rank, (when, score, parts) in enumerate(cells, 1):
         s = _slot(when, score, parts, weights, top, "Best" if rank == 1 else f"#{rank}", vs=dict(covered) if rank > 1 else None)
         s["rank"] = rank
         out.append(s)
@@ -606,9 +633,14 @@ def _slots_at(row: list[tuple], halves: list[int], weights: dict[str, float], to
 
 
 def plan(tz_name: str | None = None, audience: str = DEFAULT_AUDIENCE, days: int = 7, start: date | None = None,
-         now: datetime | None = None, per_day: int = 4, same: bool = False) -> dict:
+         now: datetime | None = None, per_day: int = 4, same: bool = False, mine: list[tuple[int, int]] | None = None,
+         taken: list[float] | None = None) -> dict:
     """The next `days` days in the user's time zone: for each, its Hijri date, occasions, the best upload times, a
-    half-hour heat strip, and what to post. `same`: the same times every day, the best over the days together."""
+    half-hour heat strip, and what to post. How the times are chosen:
+    - each day's own best (the default), around `taken`: the times (epoch s) of uploads already scheduled, which
+      count as that day's uploads;
+    - `same`: the same times every day, the best over the days together;
+    - `mine`: the user's own times (hour, minute), every day, each with that day's score."""
     tz = zone(tz_name)
     if audience not in AUDIENCES:
         audience = DEFAULT_AUDIENCE
@@ -630,7 +662,11 @@ def plan(tz_name: str | None = None, audience: str = DEFAULT_AUDIENCE, days: int
             row.append((when, s, parts))
         scored.append(row)
     top = max(s for row in scored for _w, s, _p in row) or 1
-    fixed = same_times(scored, weights, top, per_day) if same else None
+    fixed = same_times(scored, weights, top, per_day) if same and not mine else None
+    booked: dict[date, list[tuple]] = {}
+    for t in (taken or []) if not (fixed or mine) else []:
+        when = datetime.fromtimestamp(t, tz).replace(second=0, microsecond=0)
+        booked.setdefault(when.date(), []).append((when, *_window_score(when, weights)))
 
     out = []
     for k, row in enumerate(scored):
@@ -641,7 +677,14 @@ def plan(tz_name: str | None = None, audience: str = DEFAULT_AUDIENCE, days: int
         ideas = ideas_for(d, today, soon)
         # the whole day, today too: a day's times stay the same all day, and the ones gone by say so (picking from
         # what is left made the next one always "just after now", so it moved every half hour)
-        slots = _slots_at(row, fixed, weights, top) if fixed else pick_slots(row, weights, top, per_day)
+        if mine:
+            cells = [(w, *_window_score(w, weights)) for w in (datetime.combine(d, time(h, m), tz) for h, m in mine)]
+            slots = _slots_for(sorted(cells, key=lambda c: -c[1]), weights, top)
+        elif fixed:
+            slots = _slots_at(row, fixed, weights, top)
+        else:
+            have = booked.get(d, [])
+            slots = pick_slots(row, weights, top, per_day - len(have), have)
         for slot in slots:
             slot["past"] = datetime.fromisoformat(slot["at"]) <= now
         _give_ideas(slots, ideas, d)
@@ -669,6 +712,8 @@ def plan(tz_name: str | None = None, audience: str = DEFAULT_AUDIENCE, days: int
         "audiences": [{"id": k, "name": v[0]} for k, v in AUDIENCES.items()],
         "per_day": per_day,
         "same": bool(fixed),
+        "mode": "mine" if mine else "same" if fixed else "day",
+        "mine": [f"{h:02d}:{m:02d}" for h, m in mine or []],
         "radar_regions": [{"id": r[0], "name": r[1]} for r in RADAR_REGIONS],
         "days": out,
         "calendar_note": "Hijri dates follow the Umm al-Qura calendar. Pakistan, India and Bangladesh often start "

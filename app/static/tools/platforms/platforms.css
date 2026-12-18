@@ -668,7 +668,8 @@ button.thumb-pic:hover { border-color: var(--accent); }
 .map-soon { margin-top: 12px; }
 
 /* ---------- upload planner (plan.js) ---------- */
-.plan .plan-title { flex-wrap: wrap; margin-bottom: 4px; }
+.plan .plan-title { flex-wrap: wrap; margin-bottom: 4px; row-gap: 10px; }
+.plan .plan-title h3 { flex: 1 0 auto; white-space: nowrap; } /* the menus go to the next line before the title squeezes */
 .plan-ic { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); }
 .plan-ic .ic { width: 16px; height: 16px; }
 .plan-aud { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
@@ -726,9 +727,18 @@ button.thumb-pic:hover { border-color: var(--accent); }
 .hc.sch::after { content: ""; position: absolute; left: 50%; top: -7px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--info); }
 
 /* what a day already has scheduled */
-.plan-same { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-.plan-same input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .plan-same-note { display: block; margin-top: 2px; color: var(--ink-2); }
+.mytimes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; padding: 10px 12px; border-radius: 12px; background: var(--soft); }
+.mytimes-head { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 650; color: var(--ink-2); margin-right: 4px; }
+.mytimes-head .ic { width: 14px; height: 14px; }
+.mytime { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.mytime input { height: 30px; border: 0; padding: 0 4px 0 10px; background: none; color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.mytime input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 6px; }
+.mytime-del { display: grid; place-items: center; width: 26px; height: 30px; border: 0; background: none; color: var(--muted); cursor: pointer; border-radius: 0 9px 9px 0; }
+.mytime-del:hover { color: var(--bad); background: var(--bad-soft); }
+.mytime-del .ic { width: 13px; height: 13px; }
+.pfull { display: inline-flex; align-items: center; gap: 6px; color: var(--info); font-weight: 600; }
+.pfull .ic { width: 14px; height: 14px; }
 .plan-count { display: inline-flex; align-items: center; gap: 5px; color: var(--info); }
 .plan-count .ic { width: 14px; height: 14px; }
 .pday-sched { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }

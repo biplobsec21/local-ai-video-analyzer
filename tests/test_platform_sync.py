@@ -8,7 +8,9 @@ import os
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 os.environ.setdefault("ANALYZER_DATA_DIR", tempfile.mkdtemp(prefix="sync-tests-"))  # never the real library
 
@@ -330,6 +332,24 @@ class SyncTest(unittest.TestCase):
                          [("Moved", sync.timestamp("2030-01-01T00:00:00Z")),
                           ("From Studio", sync.timestamp("2030-02-01T00:00:00Z"))])
         self.assertEqual([(i["video_id"], i["state"]) for i in items], [("moved", "scheduled"), ("studio", "scheduled")])
+
+    def test_planner_works_around_the_channels_scheduled_shorts(self):
+        soon = time.time() + 2 * 86400
+        self.sent("a", publish_at=soon)
+        self.put(video("a", "A", "private", publishAt=datetime.fromtimestamp(soon, ZoneInfo("UTC")).strftime("%Y-%m-%dT%H:%M:%SZ")))
+        self.sync()
+        free = routes.upload_plan("UTC", per_day=1)
+        around = routes.upload_plan("UTC", per_day=1, account=self.pk)
+        day = datetime.fromtimestamp(soon, ZoneInfo("UTC")).date().isoformat()
+        slots = lambda p: next(d["slots"] for d in p["days"] if d["date"] == day)  # noqa: E731
+        self.assertEqual(len(slots(free)), 1)
+        self.assertEqual(slots(around), [])  # its one upload is the scheduled one
+        self.assertEqual(len(slots(routes.upload_plan("UTC", per_day=1, account=999999))), 1)  # no such channel
+        mine = routes.upload_plan("UTC", times="08:00,21:30", account=self.pk)
+        self.assertEqual([x["time"] for x in slots(mine)], ["8:00 AM", "9:30 PM"])
+        with self.assertRaises(HTTPException) as e:
+            routes.upload_plan("UTC", times="8 o'clock")
+        self.assertEqual(e.exception.status_code, 400)
 
     def test_scheduled_list_says_how_each_stands(self):
         past, soon = time.time() - 3600, time.time() + 7200

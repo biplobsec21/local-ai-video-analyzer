@@ -1025,9 +1025,12 @@ YouTube** and channel settings, and below it are five views (each has its own ad
   which playlists it is in.
 - **Best times**: when to post, and what is planned. Click a time for the reason and **Schedule an upload**, which
   opens the upload panel with that time filled in. A day's times are worked out for the whole day and stay the same
-  all day; today's that have gone by are greyed as passed. **Same times every day** keeps one set of times for the
-  whole week instead, the best over the 7 days together (each day still shows its own score); the upload panel's
-  planned times follow it. Each day also lists every short already scheduled on it, at any
+  all day; today's that have gone by are greyed as passed. **Times** picks how they are chosen: **Best each day**
+  (the default) works around the shorts already scheduled, which count as that day's uploads, and suggests the rest
+  at least a few hours away from them; **Same every day** keeps one set of times for the whole week, the best over the
+  7 days together; **My own times** are the times you type, every day (it starts from the times your shorts are
+  already scheduled at). Each day still shows how strong each time is that day, and the upload panel's planned times
+  follow the choice. Each day also lists every short already scheduled on it, at any
   time (from here or from YouTube Studio, as of the last sync), with how many more make your uploads a day; they are
   marked on the day's strip too, and one that went live, is still private past its time, or failed to upload says so.
   Click one for its details.

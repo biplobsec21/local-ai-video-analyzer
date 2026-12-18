@@ -631,10 +631,21 @@ def preview(path: str):
 
 @router.get("/schedule")
 def upload_plan(tz: str = "UTC", audience: str = schedule.DEFAULT_AUDIENCE, days: int = 7, per_day: int = 4,
-                same: bool = False):
+                same: bool = False, times: str = "", account: int | None = None):
     """The best upload times for the next days in the user's time zone (per_day of them a day), with occasions and
-    what to post; with `same`, the same times every day (the best over the days together)."""
-    return schedule.plan(tz, audience, days, per_day=per_day, same=same)
+    what to post. With `same`, the same times every day (the best over the days together); with `times` ("HH:MM,..."),
+    the user's own times every day; otherwise each day's best around what `account` already has scheduled."""
+    try:
+        mine = schedule.parse_times(times) if times.strip() else None
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    taken = None
+    if account is not None and not same and not mine:
+        try:
+            taken = [i["publish_at"] for i in scheduled(account)["items"]]
+        except HTTPException:
+            taken = None  # not a channel (any more): plan as for an empty day
+    return schedule.plan(tz, audience, days, per_day=per_day, same=same, mine=mine, taken=taken)
 
 
 @router.get("/youtube/accounts/{account_pk}/scheduled")

@@ -126,6 +126,41 @@ class PlanTest(unittest.TestCase):
         # each day keeps its own score: the same time is stronger on some days
         self.assertGreater(len({x["score"] for d in four["days"] for x in d["slots"] if x["rank"] == 1}), 1)
 
+    def test_times_work_around_what_is_scheduled(self):
+        now = datetime(2026, 12, 18, 10, 0, tzinfo=DHAKA)
+        taken = [datetime(2026, 12, 19 + k, h, 0, tzinfo=DHAKA).timestamp() for k in range(3) for h in (1, 6)]
+        p = s.plan("Asia/Dhaka", "global", 7, now=now, per_day=4, taken=taken)
+        for d in p["days"][1:4]:  # 1 AM and 6 AM are taken: 2 more, at least 4 hours from them
+            self.assertEqual(len(d["slots"]), 2, d["label"])
+            for x in d["slots"]:
+                at = datetime.fromisoformat(x["at"])
+                for h in (1, 6):
+                    self.assertGreaterEqual(abs((at - at.replace(hour=h, minute=0)).total_seconds()), 4 * 3600)
+        self.assertEqual(len(p["days"][4]["slots"]), 4)  # nothing scheduled that day
+        self.assertEqual(sorted(x["rank"] for x in p["days"][1]["slots"]), [1, 2])
+        full = s.plan("Asia/Dhaka", "global", 7, now=now, per_day=2, taken=taken)
+        self.assertEqual(full["days"][1]["slots"], [])  # its 2 are scheduled
+        same = s.plan("Asia/Dhaka", "global", 7, now=now, per_day=4, taken=taken, same=True)
+        self.assertEqual(len(same["days"][1]["slots"]), 4)  # fixed times stay fixed
+
+    def test_your_own_times(self):
+        now = datetime(2026, 12, 18, 10, 0, tzinfo=DHAKA)
+        mine = s.parse_times("23:30, 01:00,06:00,20:00,01:00")
+        self.assertEqual(mine, [(1, 0), (6, 0), (20, 0), (23, 30)])
+        p = s.plan("Asia/Dhaka", "global", 7, now=now, per_day=2, mine=mine, taken=[now.timestamp() + 3600])
+        self.assertEqual((p["mode"], p["mine"]), ("mine", ["01:00", "06:00", "20:00", "23:30"]))
+        for d in p["days"]:
+            self.assertEqual([x["time"] for x in d["slots"]], ["1:00 AM", "6:00 AM", "8:00 PM", "11:30 PM"])
+            self.assertEqual(sorted(x["rank"] for x in d["slots"]), [1, 2, 3, 4])
+            best = min(d["slots"], key=lambda x: x["rank"])
+            self.assertEqual(best["score"], max(x["score"] for x in d["slots"]))
+        self.assertEqual([x["past"] for x in p["days"][0]["slots"]], [True, True, False, False])
+        self.assertEqual(s.parse_times("07:05")[0], (7, 5))  # any minute, not only half hours
+        self.assertEqual(s.plan("Asia/Dhaka", "global", 1, now=now, mine=[(7, 5)])["days"][0]["slots"][0]["time"], "7:05 AM")
+        for bad in ("25:00", "7pm", "12:60", ",".join(f"{h:02d}:00" for h in range(13))):
+            with self.assertRaises(ValueError, msg=bad):
+                s.parse_times(bad)
+
     def test_a_days_times_stay_put_all_day(self):
         def today(h, m=0):
             return s.plan("Asia/Dhaka", "global", 1, now=datetime(2026, 12, 18, h, m, tzinfo=DHAKA))["days"][0]["slots"]

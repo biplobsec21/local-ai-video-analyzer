@@ -639,7 +639,9 @@ def upload_plan(tz: str = "UTC", audience: str = schedule.DEFAULT_AUDIENCE, days
 @router.get("/youtube/accounts/{account_pk}/scheduled")
 def scheduled(account_pk: int):
     """What is scheduled to go public on this channel, to mark the planner's times that are taken: the uploads from
-    here, and the videos scheduled in YouTube Studio that the last sync found."""
+    here, and the videos scheduled in YouTube Studio that the last sync found. `state` says how each stands now:
+    scheduled, public (its time came), late (its time came but YouTube kept it private), processing, or queued,
+    uploading, failed (an upload from here that isn't on YouTube yet)."""
     import time as _time
     _account(account_pk)
     since = _time.time() - 86400
@@ -651,12 +653,19 @@ def scheduled(account_pk: int):
             continue
         # its time may have been changed in YouTube Studio
         when = (yt_sync.timestamp(v["publish_at"]) if v else None) or u["publish_at"]
-        items.append({"id": u["id"], "title": (v or {}).get("title") or u["title"], "publish_at": when,
-                      "status": u["status"]})
+        if u["status"] != "done":
+            state = u["status"]
+        elif not v:
+            state = "scheduled"  # not synced since: as it was sent
+        else:
+            state = "late" if yt_sync.is_late(v, u) else yt_sync.state_of(v)
+        items.append({"id": u["id"], "video_id": u["video_id"] if v else None, "title": (v or {}).get("title") or u["title"],
+                      "publish_at": when, "status": u["status"], "state": state})
     for v in real.values():
         when = yt_sync.timestamp(v["publish_at"])
         if when and when > since and yt_sync.state_of(v) == "scheduled":
-            items.append({"id": None, "title": v["title"], "publish_at": when, "status": "done"})
+            items.append({"id": None, "video_id": v["id"], "title": v["title"], "publish_at": when, "status": "done",
+                          "state": "scheduled"})
     return {"items": sorted(items, key=lambda i: i["publish_at"])}
 
 

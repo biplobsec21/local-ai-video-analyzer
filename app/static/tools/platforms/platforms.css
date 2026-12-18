@@ -678,12 +678,13 @@ button.thumb-pic:hover { border-color: var(--accent); }
 .small { font-size: 12.5px; }
 .plan-days { display: grid; gap: 6px; }
 .pday {
-  display: grid; grid-template-columns: 110px minmax(0, 1fr) minmax(180px, 216px); grid-template-areas: "date slots heat" "date occ heat";
+  display: grid; grid-template-columns: 110px minmax(0, 1fr) minmax(180px, 216px); grid-template-areas: "date slots heat" "date sched heat" "date occ heat";
   gap: 8px 16px; align-items: center; padding: 10px 12px; border-radius: 12px; border: 1px solid transparent;
 }
 .pday-date { grid-area: date; align-self: start; padding-top: 6px; }
 .pday-slots { grid-area: slots; }
 .pday-occ { grid-area: occ; }
+.pday-sched { grid-area: sched; }
 .heat-wrap { grid-area: heat; }
 .pday:hover { background: var(--soft); }
 .pday.today { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); background: color-mix(in srgb, var(--accent-soft) 45%, transparent); }
@@ -721,6 +722,32 @@ button.thumb-pic:hover { border-color: var(--accent); }
 }
 .hc:hover { outline: 2px solid var(--ink); outline-offset: 0; z-index: 1; }
 .hc:disabled { cursor: default; opacity: .3; }
+.hc.sch { position: relative; box-shadow: inset 0 -3px 0 var(--info); opacity: 1; }
+.hc.sch::after { content: ""; position: absolute; left: 50%; top: -7px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--info); }
+
+/* what a day already has scheduled */
+.plan-count { display: inline-flex; align-items: center; gap: 5px; color: var(--info); }
+.plan-count .ic { width: 14px; height: 14px; }
+.pday-sched { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.psch-head { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); margin-right: 2px; }
+.psch-head .ic { width: 13px; height: 13px; }
+.psch-head b { font-weight: 650; color: var(--ink-2); }
+.psch-head .full { color: var(--info); font-weight: 600; }
+.psch {
+  display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; min-width: 0; padding: 3px 10px; border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--info) 30%, var(--line)); background: var(--info-soft); color: var(--ink);
+  font: inherit; font-size: 12px; text-align: left;
+}
+button.psch { cursor: pointer; }
+button.psch:hover { border-color: var(--info); }
+.psch time { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--info); white-space: nowrap; }
+.psch time small { font-weight: 500; color: var(--muted); }
+.psch-title { min-width: 0; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.psch em { font-style: normal; font-size: 11px; font-weight: 650; color: var(--muted); white-space: nowrap; }
+.psch em.ok { color: var(--accent); } .psch em.bad { color: var(--bad, #c0392b); }
+.psch.public { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 30%, var(--line)); }
+.psch.public time { color: var(--accent); }
+.psch.late, .psch.failed { background: var(--bad-soft, var(--warn-soft)); border-color: color-mix(in srgb, var(--bad, #c0392b) 35%, var(--line)); }
 .heat-axis { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); }
 
 .pop { width: min(860px, 100vw); background: var(--panel); }
@@ -800,7 +827,7 @@ button.thumb-pic:hover { border-color: var(--accent); }
 .sources a { color: var(--accent); }
 .stale { color: var(--warn); font-weight: 600; }
 @media (max-width: 1100px) {
-  .pday { grid-template-columns: 100px minmax(0, 1fr); grid-template-areas: "date slots" "date occ" "heat heat"; }
+  .pday { grid-template-columns: 100px minmax(0, 1fr); grid-template-areas: "date slots" "date sched" "date occ" "heat heat"; }
 }
 .occ-west { background: var(--info-soft); color: var(--info); }
 .main-idea { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
@@ -846,6 +873,9 @@ button.thumb-pic:hover { border-color: var(--accent); }
 .when-pick { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; color: var(--accent); }
 .when-pick .ic { width: 15px; height: 15px; }
 .pslot.booked { border-style: dashed; }
+.pslot.past { opacity: .55; background: var(--soft); border-color: var(--line); }
+.pslot.past:hover { opacity: .8; transform: none; box-shadow: none; }
+.pslot.past .pscore { display: none; }
 .pbooked { color: var(--accent); font-weight: 600; }
 .pbooked .ic { width: 12px; height: 12px; vertical-align: -2px; }
 .booked-note { display: flex; align-items: center; gap: 8px; margin: 12px 0 0 !important; padding: 8px 12px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); font-size: 13px; }
@@ -854,7 +884,8 @@ button.thumb-pic:hover { border-color: var(--accent); }
 
 /* the planner and the trends at phone width */
 @media (max-width: 760px) {
-  .pday { grid-template-columns: minmax(0, 1fr); grid-template-areas: "date" "slots" "occ" "heat"; padding: 12px; }
+  .pday { grid-template-columns: minmax(0, 1fr); grid-template-areas: "date" "slots" "sched" "occ" "heat"; padding: 12px; }
+  .psch-title { max-width: 190px; }
   .pday-date { padding-top: 0; }
   .occ { white-space: normal; }
   .pop-head { flex-wrap: wrap; padding: 16px 18px 14px; }

@@ -105,11 +105,20 @@ class PlanTest(unittest.TestCase):
         west = [x["idea"]["topic"] for x in p["days"][0]["slots"] if x["west"]]
         self.assertIn("Who is Isa (Jesus) in the Quran?", west)
 
-    def test_past_times_are_skipped_today(self):
-        p = s.plan("Asia/Dhaka", "global", 1, now=datetime(2026, 12, 14, 21, 0, tzinfo=DHAKA))
-        for slot in p["days"][0]["slots"]:
-            self.assertGreater(datetime.fromisoformat(slot["at"]), datetime(2026, 12, 14, 21, 0, tzinfo=DHAKA))
+    def test_a_days_times_stay_put_all_day(self):
+        def today(h, m=0):
+            return s.plan("Asia/Dhaka", "global", 1, now=datetime(2026, 12, 18, h, m, tzinfo=DHAKA))["days"][0]["slots"]
+        start = [x["at"] for x in today(0)]
+        self.assertEqual(len(start), 4)
+        for h, m in ((8, 0), (9, 45), (11, 0), (21, 0)):
+            self.assertEqual([x["at"] for x in today(h, m)], start, f"{h}:{m:02}")
+        self.assertEqual([x["past"] for x in today(21)], [True, True, True, True])
+        morning = datetime(2026, 12, 18, 9, 45, tzinfo=DHAKA)
+        self.assertEqual([x["past"] for x in today(9, 45)], [datetime.fromisoformat(a) <= morning for a in start])
+        self.assertIn(False, [x["past"] for x in today(9, 45)])
+        p = s.plan("Asia/Dhaka", "global", 2, now=datetime(2026, 12, 18, 21, 0, tzinfo=DHAKA))
         self.assertTrue(p["days"][0]["heat"][0]["past"])
+        self.assertFalse(any(x["past"] for x in p["days"][1]["slots"]))
 
     def test_ramadan_moves_time_after_iftar(self):
         p = s.plan("Asia/Karachi", "south_asia", 1, start=date(2027, 2, 15),

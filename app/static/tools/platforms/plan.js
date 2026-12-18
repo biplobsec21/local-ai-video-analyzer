@@ -19,7 +19,7 @@ const plan = {
   live: {}, // query -> { items, words, checked_at } | { error }
   query: '',
   liveRegion: 'en', // whose trending list the popup shows (a trend-radar region id)
-  scheduled: [], // this channel's uploads scheduled to go public: { id, title, publish_at (epoch s), status }
+  scheduled: [], // this channel's uploads scheduled to go public: { id, video_id, title, publish_at (epoch s), status, state }
 };
 
 /* ---------- scheduled uploads ----------
@@ -37,6 +37,17 @@ const bookedAt = (iso) => {
   const t = Date.parse(iso) / 1000;
   return plan.scheduled.find((u) => Math.abs(u.publish_at - t) <= 20 * 60) || null;
 };
+
+/* Every short scheduled on a day (this Mac's date), at whatever time: what the day already has. */
+const dateOf = (sec) => {
+  const d = new Date(sec * 1000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+const scheduledOn = (date) => plan.scheduled.filter((u) => dateOf(u.publish_at) === date);
+const clockOf = (sec) => new Date(sec * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }) // as the times above;
+// how a scheduled short stands, when it isn't simply waiting for its time: [label, class]
+const SCHED_STATE = { public: ['Live', 'ok'], late: ['Still private', 'bad'], processing: ['Processing', ''],
+  queued: ['Waiting to upload', ''], uploading: ['Uploading', ''], failed: ['Upload failed', 'bad'] };
 
 /* The planned times still ahead for a channel, for the upload panel's "Scheduled" choice. Reads that channel's own
    audience and scheduled uploads without changing what the planner card shows. */
@@ -140,9 +151,12 @@ function renderPlan() {
     el.innerHTML = `${head}<div class="plan-days">${'<div class="pday skel"><p></p><p></p></div>'.repeat(7)}</div>`;
     return;
   }
+  const week = new Set(p.days.map((d) => d.date));
+  const inWeek = plan.scheduled.filter((u) => week.has(dateOf(u.publish_at))).length;
   el.innerHTML = `${head}
     <p class="muted plan-sub">Times are in your time zone (<b>${esc(p.timezone.replace(/_/g, ' '))}</b>), for a
-      ${esc(p.audience.name)} audience. <b>Click a time</b> to see the occasion, what to post and what’s trending.</p>
+      ${esc(p.audience.name)} audience. <b>Click a time</b> to see the occasion, what to post and what’s trending.
+      ${plan.account ? `<span class="plan-count">${deps.icon('check')} <b>${inWeek} ${inWeek === 1 ? 'short is' : 'shorts are'}</b> already scheduled in these 7 days.</span>` : ''}</p>
     <div class="plan-days">${p.days.map((d, i) => dayRow(d, i)).join('')}</div>
     <p class="muted plan-note">${esc(p.calendar_note)} Upload times are a model of when viewers are active; after a
       few weeks, compare with YouTube Studio → Analytics → Audience → “When your viewers are on YouTube”.</p>`;
@@ -156,23 +170,49 @@ function dayRow(d, i) {
     const booked = bookedAt(s.at);
     // 12:00–3:59 AM is the night before, which is how people think of it
     const night = new Date(s.at).getHours() < 4 ? `<small class="night">night of ${esc(prevDayName(d))}</small>` : '';
-    return `<button class="pslot ${s.rank === 1 ? 'best' : ''} ${booked ? 'booked' : ''}" type="button" data-pday="${i}" data-pslot="${k}"
-        title="${esc([booked ? `Scheduled: ${booked.title}` : '', s.why, s.idea ? `Reel idea: ${s.idea.topic}` : ''].filter(Boolean).join('\n'))}">
-      <small>${s.rank === 1 ? '★ Best · ' : ''}${esc(groupOf(s))}</small><b>${esc(s.time)}</b>${night}
+    // a day's times stay put all day; the ones gone by are shown as passed
+    return `<button class="pslot ${s.rank === 1 ? 'best' : ''} ${booked ? 'booked' : ''} ${s.past ? 'past' : ''}" type="button" data-pday="${i}" data-pslot="${k}"
+        title="${esc([s.past ? 'This time has passed' : '', booked ? `Scheduled: ${booked.title}` : '', s.why, s.idea ? `Reel idea: ${s.idea.topic}` : ''].filter(Boolean).join('\n'))}">
+      <small>${s.rank === 1 ? '★ Best · ' : ''}${esc(groupOf(s))}${s.past ? ' · passed' : ''}</small><b>${esc(s.time)}</b>${night}
       ${booked ? `<span class="pidea pbooked">${deps.icon('check')} ${esc(booked.title)}</span>`
         : s.idea ? `<span class="pidea">${esc(s.idea.topic)}</span>` : ''}<i class="pscore" style="--s:${s.score}%"></i></button>`;
   }).join('') || '<span class="muted small">No good time left today</span>';
-  const heat = d.heat.map((h, k) => `<button type="button" class="hc" data-pday="${i}" data-heat="${k}"
-      style="--s:${h.score}" ${h.past ? 'disabled' : ''} title="${esc(h.time)} · ${h.score}"
-      aria-label="${esc(d.label)} ${esc(h.time)}, score ${h.score}"></button>`).join('');
+  const mine = scheduledOn(d.date);
+  const heat = d.heat.map((h, k) => {
+    const from = Date.parse(h.at) / 1000;
+    const here = mine.filter((u) => u.publish_at >= from && u.publish_at < from + 1800);
+    const what = here.length ? ` · scheduled: ${here.map((u) => u.title).join(', ')}` : '';
+    return `<button type="button" class="hc ${here.length ? 'sch' : ''}" data-pday="${i}" data-heat="${k}"
+      style="--s:${h.score}" ${h.past ? 'disabled' : ''} title="${esc(h.time)} · ${h.score}${esc(what)}"
+      aria-label="${esc(d.label)} ${esc(h.time)}, score ${h.score}${esc(what)}"></button>`;
+  }).join('');
   return `<div class="pday ${d.is_today ? 'today' : ''}">
     <div class="pday-date"><b>${d.is_today ? 'Today' : esc(d.label.split(' ')[0])} <span>${esc(d.label.split(' ').slice(1).join(' '))}</span></b>
       <small>${esc(d.hijri)}</small></div>
     <div class="pday-slots">${slots}</div>
+    ${plan.account ? schedRow(d, mine) : ''}
     <div class="pday-occ">${occ.join('') || `<span class="muted small">${esc(d.theme?.title || '')}</span>`}</div>
     <div class="heat-wrap"><div class="heat" role="group" aria-label="Every half hour of ${esc(d.label)}">${heat}</div>
       <div class="heat-axis" aria-hidden="true"><span>12 AM</span><span>6 AM</span><span>12 PM</span><span>6 PM</span><span>12 AM</span></div></div>
   </div>`;
+}
+
+/* What a day already has: each short scheduled on it, at any time, with how it stands. */
+function schedRow(d, mine) {
+  const per = perDay();
+  const head = !mine.length ? '<b>Nothing scheduled</b>'
+    : `<b>${mine.length} scheduled</b>${mine.length >= per ? ` <span class="full">· ${per} a day reached</span>`
+      : ` <span>· ${per - mine.length} more for ${per} a day</span>`}`;
+  const chips = mine.sort((a, b) => a.publish_at - b.publish_at).map((u) => {
+    const [label, cls] = SCHED_STATE[u.state] || ['', ''];
+    const night = new Date(u.publish_at * 1000).getHours() < 4 ? ` <small>night of ${esc(prevDayName(d))}</small>` : '';
+    const inner = `<time>${esc(clockOf(u.publish_at))}${night}</time><span class="psch-title">${esc(u.title)}</span>${
+      label ? `<em class="${cls}">${esc(label)}</em>` : ''}`;
+    const tip = `${clockOf(u.publish_at)} · ${u.title}${label ? ` · ${label}` : ''}`;
+    return u.video_id ? `<button type="button" class="psch ${esc(u.state || '')}" data-video="${esc(u.video_id)}" title="${esc(tip)}">${inner}</button>`
+      : `<span class="psch ${esc(u.state || '')}" title="${esc(tip)}">${inner}</span>`;
+  }).join('');
+  return `<div class="pday-sched"><span class="psch-head">${deps.icon('clock')} ${head}</span>${chips}</div>`;
 }
 
 /* ---------- the popup ---------- */

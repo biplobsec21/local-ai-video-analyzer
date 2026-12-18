@@ -610,11 +610,14 @@ def plan(tz_name: str | None = None, audience: str = DEFAULT_AUDIENCE, days: int
     for k, row in enumerate(scored):
         d = first + timedelta(days=k)
         h = to_hijri(d)
-        future = [x for x in row if x[0] > now] if d == now.date() else row
         today = occasions_on(d)
         soon = upcoming(d)
         ideas = ideas_for(d, today, soon)
-        slots = pick_slots(future, weights, top, per_day)
+        # the whole day, today too: a day's times stay the same all day, and the ones gone by say so (picking from
+        # what is left made the next one always "just after now", so it moved every half hour)
+        slots = pick_slots(row, weights, top, per_day)
+        for slot in slots:
+            slot["past"] = datetime.fromisoformat(slot["at"]) <= now
         _give_ideas(slots, ideas, d)
         out.append({
             "date": d.isoformat(),

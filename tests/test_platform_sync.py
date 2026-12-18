@@ -329,6 +329,23 @@ class SyncTest(unittest.TestCase):
         self.assertEqual([(i["title"], i["publish_at"]) for i in items],
                          [("Moved", sync.timestamp("2030-01-01T00:00:00Z")),
                           ("From Studio", sync.timestamp("2030-02-01T00:00:00Z"))])
+        self.assertEqual([(i["video_id"], i["state"]) for i in items], [("moved", "scheduled"), ("studio", "scheduled")])
+
+    def test_scheduled_list_says_how_each_stands(self):
+        past, soon = time.time() - 3600, time.time() + 7200
+        self.sent("live", publish_at=past)
+        self.sent("stuck", publish_at=past)
+        self.put(video("live", "Live", "public"), video("stuck", "Stuck", "private"))
+        self.sync()
+        self.sent("new", publish_at=soon)  # not synced since it was sent
+        failed = store.add_upload(self.pk, {"file_path": "/x.mp4", "file_name": "x.mp4", "file_size": 1, "title": "Failed",
+                                            "privacy": "private", "publish_at": soon + 60})
+        store.update_upload(failed, status="failed", error="No internet")
+        got = {i["title"]: (i["state"], i["video_id"]) for i in routes.scheduled(self.pk)["items"]}
+        self.assertEqual(got["Live"], ("public", "live"))
+        self.assertEqual(got["Stuck"], ("late", "stuck"))
+        self.assertEqual(got["Failed"], ("failed", None))
+        self.assertEqual(got["T"], ("scheduled", None))
 
     def test_map_shows_the_real_state(self):
         self.sent("a", privacy="private", project_id=5)

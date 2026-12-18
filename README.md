@@ -1024,7 +1024,11 @@ YouTube** and channel settings, and below it are five views (each has its own ad
 - **Playlists**: the channel's playlists, private ones too. Click one for its videos in order; a video's details say
   which playlists it is in.
 - **Best times**: when to post, and what is planned. Click a time for the reason and **Schedule an upload**, which
-  opens the upload panel with that time filled in.
+  opens the upload panel with that time filled in. A day's times are worked out for the whole day and stay the same
+  all day; today's that have gone by are greyed as passed. Each day also lists every short already scheduled on it, at any
+  time (from here or from YouTube Studio, as of the last sync), with how many more make your uploads a day; they are
+  marked on the day's strip too, and one that went live, is still private past its time, or failed to upload says so.
+  Click one for its details.
 - **Trends**: what is trending on YouTube. It loads only when you open it, because its searches use the day's quota.
 - **Reels**: where each reel is (see below).
 

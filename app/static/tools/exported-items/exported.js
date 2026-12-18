@@ -3,7 +3,7 @@
    things: uploading is done on the Platforms page. */
 import { esc } from '../../shared/html.js';
 import { $, ago, api, ask, bindSide, bytes, count, ext, icon, openExternal, openSide, paint, plural, renderSide, secs, send,
-  sideKind, toast, when } from '../platforms/util.js';
+  sideKind, svg, toast, when } from '../platforms/util.js';
 
 const ROOT = '/api/exported-items';
 const PAGE = 60; // rows shown at first
@@ -13,6 +13,7 @@ const state = {
   items: null, // null = loading
   channels: [],
   folders: [],
+  series: [], // folders with a list of their shorts (index.csv): [{folder, file, zone, rows}]
   scan: null,
   syncing: false,
   limit: null,
@@ -22,6 +23,8 @@ const state = {
   show: ASK.get('show') || 'all',
   channel: Number(ASK.get('channel')) || 0, // 0 = any
   playlist: ASK.get('playlist') || '',
+  theme: ASK.get('theme') || '', // in a series
+  view: localStorage.getItem('exSeriesView') || 'plan', // a series as: plan | calendar | files
   sort: localStorage.getItem('exSort') || 'newest',
   q: '',
   shown: PAGE,
@@ -60,13 +63,149 @@ const folderName = (path) => state.folders.find((f) => f.path === path)?.name.sp
 
 function found(it) {
   const q = state.q.trim().toLowerCase();
-  return !q || [it.name, it.checksum, it.reel?.name, ...it.files.map((f) => f.name), ...it.uploads.map((u) => u.title)].some((t) => t?.toLowerCase().includes(q));
+  const r = rowOf.get(it.checksum);
+  return !q || [it.name, it.checksum, it.reel?.name, r?.title, r?.theme, ...it.files.map((f) => f.name), ...it.uploads.map((u) => u.title)].some((t) => t?.toLowerCase().includes(q));
+}
+
+/* ---------- a series: a folder with a list of its shorts (app/series.py) ---------- */
+const byChecksum = new Map(); // checksum -> item
+const rowOf = new Map(); // checksum -> its line in a series list
+function index() {
+  byChecksum.clear();
+  rowOf.clear();
+  for (const it of state.items || []) byChecksum.set(it.checksum, it);
+  for (const s of state.series) for (const r of s.rows) if (r.checksum) rowOf.set(r.checksum, r);
+}
+const seriesHere = () => state.series.find((s) => s.folder === state.folder) || null;
+const isSeries = (path) => state.series.some((s) => s.folder === path);
+const calendarIcon = () => svg('<rect x="4" y="5.5" width="16" height="14.5" rx="2.5"/><path d="M4 10.5h16M8.5 3.5v4M15.5 3.5v4"/>');
+const RS = { // how a planned short stands: [name, tone, icon]
+  up: ['Uploaded', 'ok', 'check'], sched: ['Scheduled', 'info', 'clock'], going: ['Uploading', 'info', 'up'],
+  late: ['Late', 'warn', 'warn'], todo: ['Planned', '', 'clock'], missing: ['Video not found', 'bad', 'x'],
+};
+function rowState(r) {
+  const it = r.checksum && byChecksum.get(r.checksum);
+  if (!it || it.gone) return 'missing';
+  const mine = ups(it).filter(isThere);
+  if (mine.some((u) => ['public', 'private', 'unlisted'].includes(u.state))) return 'up';
+  if (mine.some((u) => u.state === 'scheduled')) return 'sched';
+  if (mine.length) return 'going';
+  return r.at && r.at * 1000 < Date.now() ? 'late' : 'todo';
+}
+const DAY = 86400000;
+const midnight = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
+const dayKey = (at) => (at ? String(midnight(at * 1000)) : 'none');
+function dayName(at) {
+  const ms = at * 1000;
+  const away = Math.round((midnight(ms) - midnight(Date.now())) / DAY);
+  const date = new Date(ms).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  return ({ '-1': 'Yesterday', 0: 'Today', 1: 'Tomorrow' })[away] ? `${({ '-1': 'Yesterday', 0: 'Today', 1: 'Tomorrow' })[away]} · ${date}` : date;
+}
+const clock = (at) => new Date(at * 1000).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+const shortDate = (at) => new Date(at * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+const seriesPic = (r) => (r.thumbnail ? `<img src="${ROOT}/series-picture?path=${encodeURIComponent(r.thumbnail)}" alt="" loading="lazy">`
+  : r.checksum ? `<img src="${ROOT}/${r.checksum}/picture.jpg" alt="" loading="lazy">` : icon('img'));
+const rowPill = (r) => { const [n, tone, ic] = RS[r.st]; return `<span class="pill ${tone}">${icon(ic)}${n}</span>`; };
+const rowUpload = (r) => (r.item && !isOn(r.item) && !r.item.gone
+  ? `<a class="btn small xup" href="${uploadUrl(r.item)}" data-upload="${state.channel || ''}" aria-label="Upload ${esc(r.title)}">${icon('up')} Upload</a>` : '');
+
+function seriesRows(s) {
+  const show = SHOW.find(([k]) => k === state.show)?.[2] || (() => true);
+  const q = state.q.trim().toLowerCase();
+  return s.rows.map((r) => ({ ...r, item: r.checksum ? byChecksum.get(r.checksum) : null, st: rowState(r) }))
+    .filter((r) => (r.item ? show(r.item) && inPlaylist(r.item) : state.show === 'all' && !state.playlist)
+      && (!state.theme || r.theme === state.theme)
+      && (!q || [r.title, r.theme, String(r.number), r.video.split('/').pop()].some((t) => t?.toLowerCase().includes(q))));
+}
+
+function renderSeries(s) {
+  const el = $('#series');
+  if (!s) { paint(el, ''); return; }
+  const all = s.rows.map((r) => ({ ...r, st: rowState(r) }));
+  const n = (k) => all.filter((r) => r.st === k).length;
+  const done = n('up') + n('sched'); // on YouTube, as the folders count it
+  const next = all.find((r) => r.st === 'late') || all.find((r) => r.st === 'todo');
+  const dated = all.filter((r) => r.at);
+  const span = dated.length ? ` · ${shortDate(dated[0].at)} – ${shortDate(dated[dated.length - 1].at)}` : '';
+  const parts = [['up', 'live'], ['sched', 'scheduled'], ['going', 'uploading'], ['late', 'late'], ['missing', 'not found']];
+  const themes = Object.entries(all.reduce((m, r) => (r.theme ? { ...m, [r.theme]: (m[r.theme] || 0) + 1 } : m), {})).sort((a, b) => b[1] - a[1]);
+  const view = (k, label, ic) => `<button type="button" data-view="${k}" data-k="vw-${k}" aria-pressed="${state.view === k}">${ic}${label}</button>`;
+  paint(el, `<div class="shead">
+      <div class="shead-top">
+        <div class="grow"><h2>${esc(s.folder.split('/').pop())}</h2>
+          <p class="muted">${plural(all.length, 'short')}${esc(span)} · from ${esc(s.file)}</p></div>
+        <div class="vswitch" role="group" aria-label="Show the series as">${view('plan', 'Plan', icon('list'))}${view('calendar', 'Calendar', calendarIcon())}${view('files', 'Files', icon('folder'))}</div>
+      </div>
+      <div class="sbar" role="img" aria-label="${done} of ${all.length} uploaded">${parts.map(([k]) => (n(k) ? `<i class="st-${k}" style="width:${(n(k) / all.length) * 100}%"></i>` : '')).join('')}</div>
+      <div class="sstats"><span><b>${done}</b> of ${all.length} uploaded</span>${parts.filter(([k]) => n(k)).map(([k, w]) => `<span class="key st-${k}"><i></i>${n(k)} ${w}</span>`).join('')}
+        <span class="key"><i></i>${all.length - done - n('going') - n('missing')} to go</span></div>
+      ${next ? `<div class="snext"><span class="snext-pic">${seriesPic(next)}</span><span class="grow"><small class="${next.st === 'late' ? 'warn-text' : 'muted'}">${next.st === 'late' ? 'Late: was planned for' : 'Next up'} ${next.at ? esc(dayName(next.at)) + ', ' + esc(clock(next.at)) : ''}</small>
+        <b>${next.number}. ${esc(next.title)}</b></span>${rowUpload({ ...next, item: byChecksum.get(next.checksum) })}</div>` : done === all.length ? `<p class="sdone">${icon('check')} Every short of this series is uploaded.</p>` : ''}
+      ${themes.length > 1 ? `<div class="themes" role="group" aria-label="Theme"><button type="button" class="chip-btn" data-theme="" data-k="th-" aria-pressed="${!state.theme}">All themes</button>${themes.map(([t, c]) => `<button type="button" class="chip-btn" data-theme="${esc(t)}" data-k="th-${esc(t)}" aria-pressed="${state.theme === t}">${esc(t)} <em>${c}</em></button>`).join('')}</div>` : ''}
+    </div>`);
+}
+
+function planView(rows) {
+  const groups = [];
+  for (const r of rows) {
+    const k = dayKey(r.at);
+    if (groups.at(-1)?.k !== k) groups.push({ k, at: r.at, rows: [] });
+    groups.at(-1).rows.push(r);
+  }
+  const today = dayKey(Date.now() / 1000);
+  return `<div class="sp-list">${groups.map((g) => `<section class="sp-day ${g.k === today ? 'is-today' : ''}"><h3>${g.at ? esc(dayName(g.at)) : 'No date'}</h3>
+    <ul>${g.rows.map((r) => `<li class="prow st-${r.st}"><button type="button" class="pmain" ${r.item ? `data-item="${esc(r.item.checksum)}"` : 'disabled'} data-k="pr-${r.number}">
+      <span class="pnum">${r.number}</span><span class="ppic">${seriesPic(r)}</span>
+      <span class="ptext"><b>${esc(r.title)}</b><small>${[r.at ? esc(clock(r.at)) : '', r.theme ? `<span class="theme">${esc(r.theme)}</span>` : '', r.seconds || r.item?.duration ? secs(r.seconds || r.item.duration) : '', esc(r.video.split('/').pop())].filter(Boolean).join('<span class="dot-sep"> · </span>')}</small></span>
+      ${rowPill(r)}</button>${rowUpload(r)}</li>`).join('')}</ul></section>`).join('')}</div>`;
+}
+
+function calendarView(rows) {
+  const dated = rows.filter((r) => r.at);
+  const byDay = new Map();
+  for (const r of dated) byDay.set(dayKey(r.at), [...(byDay.get(dayKey(r.at)) || []), r]);
+  const months = [];
+  if (dated.length) {
+    const first = new Date(Math.min(...dated.map((r) => r.at)) * 1000);
+    const last = new Date(Math.max(...dated.map((r) => r.at)) * 1000);
+    for (let d = new Date(first.getFullYear(), first.getMonth(), 1); d <= last; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) months.push(d);
+  }
+  const monday = new Date(2024, 0, 1); // a Monday
+  const weekdays = [...Array(7)].map((_, i) => new Date(monday.getTime() + i * DAY).toLocaleDateString(undefined, { weekday: 'short' }));
+  const today = midnight(Date.now());
+  const weekOf = (ms) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7)).getTime(); };
+  const firstWeek = dated.length ? weekOf(Math.min(...dated.map((r) => r.at)) * 1000) : 0;
+  const lastWeek = dated.length ? weekOf(Math.max(...dated.map((r) => r.at)) * 1000) : 0;
+  const month = (m) => {
+    const days = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate();
+    // only the weeks of the series: none before its first day or after its last
+    let from = 1;
+    while (from <= days && weekOf(new Date(m.getFullYear(), m.getMonth(), from).getTime()) < firstWeek) from++;
+    let to = days;
+    while (to >= from && weekOf(new Date(m.getFullYear(), m.getMonth(), to).getTime()) > lastWeek) to--;
+    const cells = [...Array((new Date(m.getFullYear(), m.getMonth(), from).getDay() + 6) % 7)].map(() => '<div class="cday blank-day" aria-hidden="true"></div>');
+    for (let d = from; d <= to; d++) {
+      const ms = new Date(m.getFullYear(), m.getMonth(), d).getTime();
+      const evs = byDay.get(String(ms)) || [];
+      cells.push(`<div class="cday ${ms === today ? 'is-today' : ''} ${ms < today ? 'past' : ''} ${evs.length ? '' : 'is-empty'}">
+        <span class="cnum"><span aria-hidden="true">${d}</span><span class="cfull">${esc(new Date(ms).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }))}</span></span>
+        ${evs.map((r) => `<button type="button" class="cev st-${r.st}" ${r.item ? `data-item="${esc(r.item.checksum)}"` : 'disabled'} data-k="ce-${r.number}" title="${esc(`${r.number}. ${r.title} · ${clock(r.at)} · ${RS[r.st][0]}`)}">
+          <i aria-hidden="true"></i><span class="ctime">${esc(clock(r.at))}</span><b>${r.number}. ${esc(r.title)}</b><span class="sr"> · ${RS[r.st][0]}</span></button>`).join('')}</div>`);
+    }
+    return `<section class="cmonth"><h3>${esc(m.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }))}</h3>
+      <div class="cgrid">${weekdays.map((w) => `<span class="cwd" aria-hidden="true">${esc(w)}</span>`).join('')}${cells.join('')}</div></section>`;
+  };
+  const undated = rows.filter((r) => !r.at);
+  return `<div class="cal">${months.map(month).join('')}
+    <p class="ckey">${['up', 'sched', 'late', 'todo'].map((k) => `<span class="key st-${k}"><i></i>${RS[k][0]}</span>`).join('')}</p>
+    ${undated.length ? `<p class="muted small">${plural(undated.length, 'short')} without a date: see them in the plan.</p>` : ''}</div>`;
 }
 const inPlaylist = (it) => !state.playlist || ups(it).some((u) => u.playlists?.some((p) => p.id === state.playlist));
 
 /* ---------- drawing ---------- */
 function render() {
   const all = state.items || [];
+  index();
   if (state.folder && state.items && !state.scan && !state.folders.some((f) => f.path === state.folder)) state.folder = ''; // it was taken off
   renderFresh();
   renderFolders(all);
@@ -74,7 +213,7 @@ function render() {
   renderList(all);
   renderSide();
   const at = new URLSearchParams();
-  for (const k of ['folder', 'channel', 'playlist']) if (state[k]) at.set(k, state[k]);
+  for (const k of ['folder', 'channel', 'playlist', 'theme']) if (state[k]) at.set(k, state[k]);
   if (state.show !== 'all') at.set('show', state.show);
   const want = `${location.pathname}${at.size ? `?${at}` : ''}`;
   if (want !== location.pathname + location.search) history.replaceState(null, '', want);
@@ -103,7 +242,7 @@ function renderFolders(all) {
     return { ...f, depth: depth.get(f.path), total: inside.length, on: inside.filter(isOn).length };
   }).filter((f) => f.total || f.root);
   const row = (path, name, on, total, d, title, away) => `<li><button type="button" class="folder" data-folder="${esc(path)}" data-k="fo-${esc(path)}" aria-pressed="${state.folder === path}"
-      style="--d:${Math.min(d, 4)}" title="${esc(title)}">${icon(path ? 'folder' : 'list')}<span class="fo-text"><b>${esc(name)}</b>
+      style="--d:${Math.min(d, 4)}" title="${esc(isSeries(path) ? `${title}\nA series: shown as a plan and a calendar` : title)}">${isSeries(path) ? calendarIcon() : icon(path ? 'folder' : 'list')}<span class="fo-text"><b>${esc(name)}</b>
       <small>${away ? 'Drive not connected' : `${on} of ${total} uploaded`}</small></span>
       <span class="fo-bar" aria-hidden="true"><i style="width:${total ? (on / total) * 100 : 0}%"></i></span></button></li>`;
   $('#folders').hidden = !state.items;
@@ -130,6 +269,7 @@ function renderBar(all) {
   $('#playlist').hidden = !lists.length;
   paint($('#sort'), Object.entries(SORT).map(([k, [n]]) => `<option value="${k}">${n}</option>`).join(''));
   $('#sort').value = state.sort;
+  $('#sort').hidden = Boolean(seriesHere()) && state.view !== 'files'; // a plan keeps its own order
   $('#bar').classList.toggle('wait', !state.items);
 }
 
@@ -158,19 +298,26 @@ function rowView(it) {
   const mine = ups(it);
   const note = it.older.length && !isOn(it) ? `An older version of this file is on ${chanName(it.older[0].account_id)}`
     : it.siblings.length && !isOn(it) ? `Another export of this reel is on ${chanName(it.siblings[0].account_id)}` : '';
-  const bits = [folderName(it.files[0].folder), it.duration ? secs(it.duration) : '', bytes(it.size), ago(it.at)].filter(Boolean);
+  const r = rowOf.get(it.checksum);
+  const bits = [r ? `No. ${r.number}` : '', folderName(it.files[0].folder), it.duration ? secs(it.duration) : '', bytes(it.size), ago(it.at)].filter(Boolean);
   return `<li class="xrow"><button type="button" class="xmain" data-item="${esc(it.checksum)}" data-k="it-${esc(it.checksum)}">
       <span class="xpic">${picture(it)}${mark(it)}</span>
-      <span class="vtext"><b>${esc(it.name)}</b><small>${bits.map(esc).join(' · ')}</small>
+      <span class="vtext"><b>${esc(r?.title || it.name)}</b><small>${bits.map(esc).join(' · ')}</small>
         <span class="xsum">${shortSum(it.checksum) ? `<code title="Checksum">${shortSum(it.checksum)}</code>` : ''}${it.files.length > 1 ? `<small>${it.files.length} copies</small>` : ''}${it.gone ? '<small class="bad">File moved or deleted</small>' : ''}</span></span>
       <span class="xwhere">${mine.length ? mine.map(whereLine).join('') : `<span class="none">${state.channel ? `Not on ${esc(chanName(state.channel))}` : 'Not uploaded yet'}</span>`}
         ${note ? `<small class="warn-text">${icon('warn')}${esc(note)}</small>` : ''}</span></button>
     ${!isOn(it) && !it.gone ? `<a class="btn small xup" href="${uploadUrl(it)}" data-upload="${state.channel || ''}" aria-label="Upload ${esc(it.name)}">${icon('up')} Upload</a>` : ''}</li>`;
 }
-const uploadUrl = (it) => `/platforms?file=${encodeURIComponent(it.files[0].path)}`;
+// in a series, the upload is scheduled for its planned time (when that is still ahead)
+function uploadUrl(it) {
+  const at = rowOf.get(it.checksum)?.at;
+  const later = at && at * 1000 > Date.now() + 15 * 60000 ? `&at=${encodeURIComponent(new Date(at * 1000).toISOString())}` : '';
+  return `/platforms?file=${encodeURIComponent(it.files[0].path)}${later}`;
+}
 
 function renderList(all) {
   const el = $('#list');
+  if (!state.items || !all.length) paint($('#series'), '');
   if (!state.items) {
     paint(el, state.error ? `<div class="blank">${icon('warn')}<h3>Couldn’t load the videos</h3><p>${esc(state.error)}</p><button id="again" class="btn" type="button">Try again</button></div>`
       : `<div class="vlist skel-list" aria-label="Loading videos">${'<div class="vrow skel"><span class="vpic"></span><span class="vtext"><i></i><i></i></span></div>'.repeat(6)}</div>`);
@@ -179,6 +326,14 @@ function renderList(all) {
   if (!all.length) {
     paint(el, state.scan ? '<div class="blank"><span class="spin"></span><h3>Looking for finished videos</h3><p>The first time takes a moment.</p></div>'
       : `<div class="blank">${icon('folder')}<h3>No finished videos yet</h3><p>Export a reel, or add the folder your finished videos are in.</p><button class="btn primary" type="button" data-add>Add folder</button></div>`);
+    return;
+  }
+  const s = seriesHere();
+  renderSeries(s);
+  if (s && state.view !== 'files') {
+    const rows = seriesRows(s);
+    paint(el, rows.length ? (state.view === 'calendar' ? calendarView(rows) : planView(rows))
+      : '<div class="blank small-blank"><p>No short matches.</p><button id="clear" class="btn small" type="button">Show all videos</button></div>');
     return;
   }
   const list = all.filter((it) => (!state.folder || inFolder(it, state.folder)) && inPlaylist(it)).filter(SHOW.find(([k]) => k === state.show)?.[2] || (() => true))
@@ -212,7 +367,10 @@ sideKind('item', (sum) => {
   const shown = state.channels.filter((c) => c.status === 'connected' || it.uploads.some((u) => u.account_id === c.id))
     .sort((a, b) => it.uploads.some((u) => u.account_id === b.id) - it.uploads.some((u) => u.account_id === a.id));
   const real = shortSum(it.checksum);
-  return { title: it.name, body: `
+  const r = rowOf.get(it.checksum);
+  const rs = r && { ...r, st: rowState(r) };
+  return { title: r?.title || it.name, body: `
+    ${rs ? `<p class="splan">${calendarIcon()}<span>No. ${r.number}${r.theme ? ` · ${esc(r.theme)}` : ''} · ${r.at ? `planned for <b>${esc(when(r.at * 1000))}</b>` : 'no date planned'}</span>${rowPill(rs)}</p>` : ''}
     ${it.gone ? `<p class="callout bad">${icon('warn')}<span>The file was moved to a folder that isn’t listed, or deleted. Add its folder to find it again: it is recognised by its checksum.</span></p>`
     : `<video class="xvideo" controls preload="none" playsinline poster="${ROOT}/${it.checksum}/picture.jpg" src="${ROOT}/${it.checksum}/video"></video>`}
     ${it.older.length ? `<p class="callout warn">${icon('warn')}<span>This file was made again after an upload. ${esc(chanName(it.older[0].account_id))} has the older version, “${esc(it.older[0].title)}”.</span></p>` : ''}
@@ -283,7 +441,7 @@ async function removeFolder() {
 
 /* ---------- events ---------- */
 const set = (change) => { Object.assign(state, { shown: PAGE, ...change }); render(); };
-function clear() { $('#q').value = ''; set({ folder: '', show: 'all', channel: 0, playlist: '', q: '' }); }
+function clear() { $('#q').value = ''; set({ folder: '', show: 'all', channel: 0, playlist: '', q: '', theme: '' }); }
 
 document.addEventListener('click', async (e) => {
   const link = e.target.closest('a');
@@ -293,7 +451,9 @@ document.addEventListener('click', async (e) => {
   const t = e.target.closest('button');
   if (!t) return;
   const d = t.dataset;
-  if (d.folder !== undefined) set({ folder: d.folder });
+  if (d.folder !== undefined) set({ folder: d.folder, theme: '' });
+  else if (d.view) { localStorage.setItem('exSeriesView', d.view); set({ view: d.view }); }
+  else if (d.theme !== undefined) set({ theme: d.theme });
   else if (d.show) set({ show: d.show });
   else if (d.item) openSide('item', d.item);
   else if (d.dir) browse(d.dir);
@@ -316,7 +476,7 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('input', (e) => { if (e.target.id === 'q') set({ q: e.target.value }); });
 document.addEventListener('change', (e) => {
   const v = e.target.value;
-  if (e.target.id === 'folder-pick') set({ folder: v });
+  if (e.target.id === 'folder-pick') set({ folder: v, theme: '' });
   else if (e.target.id === 'channel') set({ channel: Number(v), playlist: '' });
   else if (e.target.id === 'playlist') set({ playlist: v });
   else if (e.target.id === 'sort') { localStorage.setItem('exSort', v); set({ sort: v }); }

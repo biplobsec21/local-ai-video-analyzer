@@ -991,6 +991,17 @@ chosen (and the channel, when one is picked).
   matched to a file, because YouTube doesn't give a checksum, so its file says "Not uploaded yet".
 - **Filters.** Folder (with how many of its videos are uploaded), state, channel, playlist, and a search by name, title
   or checksum. They are kept in the address.
+- **A series.** A folder with a list of its shorts (`index.csv`, or `plan.csv`, `series.csv`, `posting-plan.csv`) has a
+  calendar icon and opens as a series: how many are uploaded, scheduled and late, the next one to post with its Upload
+  button, the themes to filter by, and three views. **Plan** is the shorts day by day in their order, with your
+  thumbnails, titles and times; **Calendar** is the weeks of the series with each day's shorts, coloured by how they
+  stand (a list of the days on a narrow screen); **Files** is the usual list, with the titles from the list. A short is
+  *Late* when its time has passed and it isn't uploaded. **Upload** opens Platforms with the title, description, tags,
+  hashtags and thumbnail of its line (when the video isn't a reel with its own SEO) and schedules it for its planned time.
+  The list needs a column for the video file and the title; `No`, `Theme`, `Suggested date`, `Time (Bangladesh)` (the
+  place in brackets is its time zone; without one, the Mac's), `Thumbnail file`, `Length (s)`, `Description`, `Tags` and
+  `Hashtags` are used when they are there. It is read again when it changes and never written (`app/series.py`,
+  `tests/test_series.py`).
 
 `data/exported.db` holds `folders` (added or taken off) and `files` (path, size, time changed, checksum, length and
 size of the picture); the pictures are in `data/exported-thumbs/`. `app/exported/` has the scanner, the matching and the

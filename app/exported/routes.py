@@ -1,5 +1,6 @@
 """HTTP API for Exported Items, under /api/exported-items. It never changes a video, here or on YouTube."""
 
+import hashlib
 import subprocess
 import threading
 from pathlib import Path
@@ -8,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from .. import media
+from .. import media, series
 from ..platforms.routes import syncer
 from . import items, store
 from .scanner import MAX_FILES, Scanner, too_wide
@@ -82,6 +83,23 @@ def picture(checksum: str):
         with _grabbing:
             if not out.is_file() and not media.grab(path, (known[0]["duration"] or 0) * 0.3, out, 480):
                 raise HTTPException(404, "No picture of this video.")
+    return FileResponse(out, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+
+
+@router.get("/series-picture")
+def series_picture(path: str):
+    """A smaller copy of a thumbnail named in a series list (series.py): only those are shown."""
+    p = Path(path)
+    plan = series.plan(p.parent)
+    if not plan or not any(r["thumbnail"] == path for r in plan["rows"]) or not p.is_file():
+        raise HTTPException(404, "That picture isn't in a series list.")
+    st = p.stat()
+    out = store.THUMBS_DIR / f"series-{hashlib.sha1(f'{path} {st.st_mtime_ns} {st.st_size}'.encode()).hexdigest()}.jpg"
+    if not out.is_file():
+        store.THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+        with _grabbing:
+            if not out.is_file() and not media.grab(p, 0, out, 480):
+                return FileResponse(p)
     return FileResponse(out, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
 
 

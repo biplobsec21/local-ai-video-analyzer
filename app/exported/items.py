@@ -5,6 +5,7 @@ import logging
 import unicodedata
 from pathlib import Path
 
+from .. import series as series_list
 from ..platforms import store as platform_store
 from ..platforms import sync as platform_sync
 from ..reelgen import store as reel_store
@@ -116,5 +117,26 @@ def listing() -> dict:
                  "thumbnail": a["thumbnail"], "status": a["status"], "synced_at": platform_store.synced_at(a["id"]),
                  "playlists": [{"id": p["id"], "title": p["title"]} for p in platform_store.playlists(a["id"]) or []]}
                 for a in platform_store.accounts()]
-    return {"items": sorted(items.values(), key=lambda i: -i["at"]), "channels": channels,
-            "folders": _folders(roots, files)}
+    folders = _folders(roots, files)
+    return {"items": sorted(items.values(), key=lambda i: -i["at"]), "channels": channels, "folders": folders,
+            "series": _series(folders, path_item)}
+
+
+def _series(folders: list[dict], path_item: dict[str, dict]) -> list[dict]:
+    """The folders with a list of their shorts (series.py), each line with the video it is about."""
+    out = []
+    for f in folders:
+        try:
+            plan = series_list.plan(Path(f["path"]))
+        except Exception:  # a list that can't be read must not hide the videos
+            log.exception("could not read the list in %s", f["path"])
+            continue
+        if not plan:
+            continue
+        rows = []
+        for r in plan["rows"]:
+            it = path_item.get(_key(r["video"]))
+            rows.append({k: r[k] for k in ("number", "title", "theme", "at", "date", "time", "seconds", "video")}
+                        | {"checksum": it["checksum"] if it else None, "thumbnail": r["thumbnail"]})
+        out.append({"folder": f["path"], "file": Path(plan["file"]).name, "zone": plan["zone"], "rows": rows})
+    return out

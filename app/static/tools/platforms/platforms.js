@@ -999,13 +999,16 @@ async function loadReels() {
     state.reels = (await api('/reels')).items;
   } catch { state.reels = []; }
   renderMap();
-  const want = new URLSearchParams(location.search).get('file');
+  const asked = new URLSearchParams(location.search);
+  const want = asked.get('file');
   if (want) {
     history.replaceState(null, '', location.pathname + location.hash);
     const r = state.reels.find((x) => x.file_path === want);
     if (r) chooseReel(r.id);
     else chooseFile({ path: want, name: base(want) });
-    if (state.account?.status === 'connected') openUpload();
+    // at: when a series plans it (Exported Items), to schedule it then; not one that is (nearly) past
+    const at = asked.get('at') && Date.parse(asked.get('at')) > Date.now() + 15 * 60000 ? asked.get('at') : '';
+    if (state.account?.status === 'connected') openUpload(at);
   } else if ($('#upload')?.open && !state.form.file) renderVideoPane();
 }
 

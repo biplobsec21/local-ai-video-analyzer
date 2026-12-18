@@ -7,6 +7,7 @@ A finished video that wasn't made in the Reel Generator has no SEO in reels.db, 
     01-no-hardship-lasts-thumbnail.jpg
 
 or, in a folder with one video (and other versions of it), upload.txt and thumbnail-vertical.jpg / thumbnail-wide.jpg.
+A folder of shorts with a list of them (index.csv, series.py) gives each its line of that list instead.
 They are kept in `file_details` (platforms.db) with the video's checksum, so a video that was moved or copied without
 them still has its details. The files stay the ones to edit: they are read again when they changed.
 """
@@ -18,7 +19,7 @@ import time
 import unicodedata
 from pathlib import Path
 
-from .. import config, media
+from .. import config, media, series
 from . import store
 
 log = logging.getLogger("platforms.details")
@@ -171,6 +172,11 @@ def read(video: Path, checksum: str | None) -> dict | None:
     What was read before stays when the files are gone."""
     was = store.get_details(str(video))
     text, picture = files_for(video)
+    row = None if text else series.row_for(video)  # its line in the folder's list of a series (series.py)
+    if row:
+        text = Path(row["file"])
+        thumb = Path(row["thumbnail"]) if row["thumbnail"] else None
+        picture = picture or (thumb if thumb and thumb.suffix.lower() in PICTURES and thumb.is_file() else None)
     if not text and not picture:
         return was
     now = {"text_path": str(text) if text else None, "text_mtime": _mtime(text),
@@ -178,8 +184,8 @@ def read(video: Path, checksum: str | None) -> dict | None:
            "checksum": checksum or (was or {}).get("checksum")}
     if was and all(was[k] == v for k, v in now.items()):
         return was
-    said = None
-    if text:
+    said = series.upload_text(row) if row else None
+    if text and not row:
         try:
             if text.stat().st_size <= MAX_TEXT:
                 said = parse(text.read_bytes().decode("utf-8-sig", errors="replace"))

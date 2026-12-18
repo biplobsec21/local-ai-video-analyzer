@@ -1,16 +1,20 @@
 """Platforms' own database (platforms.db in the data folder): connected accounts and every upload.
 
-accounts   one connected channel or page per platform: its id, @handle, title, picture and follower count
+accounts   one connected YouTube channel or Facebook Page: its id, @handle, title, picture and follower count
 uploads    one file sent to an account: what was sent (title, description, tags, privacy), how far it got, the
            platform's address for the unfinished upload (so it can carry on after a restart) and the video id; the
            reel it is (Reel Generator project id) and the custom thumbnail sent with it
-videos     every video of a channel as YouTube had it at the last sync (sync.py): title, visibility, views, ...
+videos     every video of a channel or Page as the platform had it at the last sync (sync.py): title, visibility,
+           views, ...; for Facebook also whether it is a reel, its address and its text
+account_stats  one row a day per account: followers, videos and views after that day's last sync (growth over time)
+video_stats    one row a day per video: its views, likes and comments after that day's last sync, kept KEEP_STAT_DAYS
+               (what each video gained lately)
 file_details  title, description, tags and thumbnail written by hand next to a video that isn't a reel (details.py)
 syncs      the last syncs of each channel: when, what changed, or why it failed
 settings   key/value: the channel address the user expects to connect, per platform
 
-Login secrets (the OAuth client and the refresh token) are never stored here: they live in the macOS Keychain
-(keychain.py).
+Login secrets (the OAuth client, the refresh token, the Meta app secret and Page tokens) are never stored here: they
+live in the macOS Keychain (keychain.py).
 """
 
 import json
@@ -26,15 +30,17 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
     id            INTEGER PRIMARY KEY,
     platform      TEXT NOT NULL,
-    account_id    TEXT NOT NULL,           -- YouTube: the channel id (UC…)
+    account_id    TEXT NOT NULL,           -- YouTube: the channel id (UC…); Facebook: the Page id
     handle        TEXT,                    -- @name
     title         TEXT,
     thumbnail     TEXT,
     followers     INTEGER,
     video_count   INTEGER,
     views         INTEGER,
-    uploads_list  TEXT,                    -- YouTube: the channel's uploads playlist
-    email         TEXT,                    -- the Google account that signed in for this channel
+    uploads_list  TEXT,                    -- YouTube: the channel's uploads playlist; Facebook: the Page's address
+    email         TEXT,                    -- who signed in: the Google account, or the Facebook person's name
+    category      TEXT,                    -- Facebook: the Page's category (e.g. "Religious organization")
+    cover         TEXT,                    -- Facebook: the Page's cover photo (an address that Meta changes now and then)
     signed_in_at  REAL,                    -- the last sign-in (unknown for channels connected before this was kept)
     sign_in_ends  REAL,                    -- when Google ends that sign-in (apps in "Testing": 7 days); NULL = no end
     status        TEXT NOT NULL DEFAULT 'connected',  -- connected | expired (sign in again)
@@ -88,10 +94,32 @@ CREATE TABLE IF NOT EXISTS videos (
     likes         INTEGER,
     comments      INTEGER,
     duration      INTEGER,                  -- seconds
-    synced_at     REAL NOT NULL,            -- when YouTube last said this
+    kind          TEXT,                     -- Facebook: reel | video; NULL for YouTube
+    url           TEXT,                     -- its address, when the platform gives one (Facebook)
+    description   TEXT,                     -- Facebook: the post's text (reels rarely have a title)
+    synced_at     REAL NOT NULL,            -- when the platform last said this
     removed_at    REAL,                     -- when a sync first found it gone from YouTube (kept for uploads from here)
     PRIMARY KEY (account_id, id)
 );
+CREATE INDEX IF NOT EXISTS idx_videos_published ON videos(account_id, published_at);
+CREATE TABLE IF NOT EXISTS account_stats (
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    day         TEXT NOT NULL,              -- this Mac's date, YYYY-MM-DD
+    followers   INTEGER,
+    video_count INTEGER,
+    views       INTEGER,                    -- YouTube: the channel's views; Facebook: its videos' views added up
+    PRIMARY KEY (account_id, day)
+);
+CREATE TABLE IF NOT EXISTS video_stats (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    video_id   TEXT NOT NULL,               -- videos.id
+    day        TEXT NOT NULL,               -- this Mac's date, YYYY-MM-DD
+    views      INTEGER,
+    likes      INTEGER,
+    comments   INTEGER,
+    PRIMARY KEY (account_id, video_id, day)
+);
+CREATE INDEX IF NOT EXISTS idx_video_stats_day ON video_stats(account_id, day);
 CREATE TABLE IF NOT EXISTS playlists (
     account_id   INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     id           TEXT NOT NULL,             -- the platform's playlist id
@@ -130,7 +158,7 @@ CREATE TABLE IF NOT EXISTS syncs (
     finished_at REAL NOT NULL,
     error       TEXT,                       -- NULL: it worked
     error_kind  TEXT,                       -- sign_in | quota | offline | other
-    calls       INTEGER NOT NULL DEFAULT 0, -- requests to YouTube (1 quota unit each)
+    calls       INTEGER NOT NULL DEFAULT 0, -- requests to the platform (YouTube: 1 quota unit each)
     result_json TEXT NOT NULL DEFAULT '{}'  -- what changed (sync.compare)
 );
 CREATE INDEX IF NOT EXISTS idx_syncs_account ON syncs(account_id, id);
@@ -168,9 +196,13 @@ def init() -> None:
         c.executescript(SCHEMA)
         have = {r["name"] for r in c.execute("PRAGMA table_info(accounts)")}
         for col, kind in (("email", "TEXT"), ("signed_in_at", "REAL"), ("sign_in_ends", "REAL"),
-                          ("views", "INTEGER")):
+                          ("views", "INTEGER"), ("category", "TEXT"), ("cover", "TEXT")):
             if col not in have:
                 c.execute(f"ALTER TABLE accounts ADD COLUMN {col} {kind}")
+        have = {r["name"] for r in c.execute("PRAGMA table_info(videos)")}
+        for col in ("kind", "url", "description"):
+            if col not in have:
+                c.execute(f"ALTER TABLE videos ADD COLUMN {col} TEXT")
         have = {r["name"] for r in c.execute("PRAGMA table_info(uploads)")}
         for col, kind in (("project_id", "INTEGER"), ("thumbnail_path", "TEXT"), ("thumbnail_status", "TEXT"),
                           ("thumbnail_error", "TEXT"), ("thumbnail_next", "REAL"),
@@ -388,9 +420,14 @@ def delete_upload(upload_id: int) -> bool:
 # ---------- what YouTube has (sync.py) ----------
 
 VIDEO_FIELDS = ("title", "published_at", "thumbnail", "privacy", "publish_at", "upload_status", "problem", "views",
-                "likes", "comments", "duration")
+                "likes", "comments", "duration", "kind", "url", "description")
 PLAYLIST_FIELDS = ("title", "description", "thumbnail", "published_at", "privacy", "count")
 KEEP_SYNCS = 20
+KEEP_STAT_DAYS = 120  # daily numbers of each video; the account's own are kept for good (one row a day)
+
+
+def today() -> str:
+    return time.strftime("%Y-%m-%d")
 
 
 def videos(account_pk: int | None = None) -> list[dict]:
@@ -428,17 +465,27 @@ def sent_videos(account_pk: int) -> dict[str, dict]:
 
 def save_sync(account_pk: int, channel: dict, found: list[dict], gone: list[str], keep: set[str],
               lists: list[dict], started_at: float, calls: int, result: dict) -> bool:
-    """Write a finished sync in one go: the channel, its videos, the ones gone from YouTube (`keep`: those uploaded
-    from here stay, marked as removed; others are dropped), its playlists and what changed. False if the channel was
-    disconnected meanwhile; nothing is written then."""
-    now = time.time()
+    """Write a finished sync in one go: the channel, its videos, the ones gone from the platform (`keep`: those
+    uploaded from here stay, marked as removed; others are dropped), its playlists, today's numbers and what changed.
+    False if the channel was disconnected meanwhile; nothing is written then."""
+    now, day = time.time(), today()
     with connect() as c:
         cur = c.execute("UPDATE accounts SET handle=?, title=?, thumbnail=?, followers=?, video_count=?, views=?, "
-                        "uploads_list=?, checked_at=? WHERE id=? AND status!='disconnected'",
+                        "uploads_list=?, category=COALESCE(?, category), cover=COALESCE(?, cover), checked_at=? "
+                        "WHERE id=? AND status!='disconnected'",
                         (channel["handle"], channel["title"], channel["thumbnail"], channel["followers"],
-                         channel["video_count"], channel["views"], channel["uploads_list"], now, account_pk))
+                         channel["video_count"], channel["views"], channel["uploads_list"], channel.get("category"),
+                         channel.get("cover"), now, account_pk))
         if not cur.rowcount:
             return False
+        c.execute("INSERT OR REPLACE INTO account_stats(account_id, day, followers, video_count, views) VALUES(?,?,?,?,?)",
+                  (account_pk, day, channel["followers"], channel["video_count"], channel["views"]))
+        c.executemany("INSERT OR REPLACE INTO video_stats(account_id, video_id, day, views, likes, comments) "
+                      "VALUES(?,?,?,?,?,?)",
+                      [(account_pk, v["id"], day, v.get("views"), v.get("likes"), v.get("comments")) for v in found
+                       if v.get("views") is not None])
+        c.execute("DELETE FROM video_stats WHERE account_id=? AND day < date(?, ?)",
+                  (account_pk, day, f"-{KEEP_STAT_DAYS} days"))
         names = ", ".join(VIDEO_FIELDS)
         c.executemany(f"INSERT OR REPLACE INTO videos(account_id, id, {names}, synced_at) "
                       f"VALUES(?, ?, {', '.join('?' * len(VIDEO_FIELDS))}, ?)",
@@ -450,6 +497,7 @@ def save_sync(account_pk: int, channel: dict, found: list[dict], gone: list[str]
                           "removed_at=COALESCE(removed_at, excluded.removed_at)", (account_pk, vid, now, now))
             else:
                 c.execute("DELETE FROM videos WHERE account_id=? AND id=?", (account_pk, vid))
+                c.execute("DELETE FROM video_stats WHERE account_id=? AND video_id=?", (account_pk, vid))
         c.execute("DELETE FROM playlists WHERE account_id=?", (account_pk,))
         c.executemany(f"INSERT INTO playlists(account_id, id, position, {', '.join(PLAYLIST_FIELDS)}, items_json) "
                       f"VALUES(?, ?, ?, {', '.join('?' * len(PLAYLIST_FIELDS))}, ?)",
@@ -492,9 +540,47 @@ def synced_at(account_pk: int) -> float | None:
                          (account_pk,)).fetchone()["t"]
 
 
+def stats(account_pk: int, days: int = 90, window: int = 7) -> dict:
+    """The account's daily numbers for the last `days` days (oldest first), and what each video gained in the last
+    `window` days: its views now less its views on the last day before the window. A video published within the
+    window gained all its views in it; one first seen in it, but older, gained what was seen since."""
+    day = today()
+    with connect() as c:
+        rows = c.execute("SELECT day, followers, video_count, views FROM account_stats WHERE account_id=? "
+                         "AND day > date(?, ?) ORDER BY day", (account_pk, day, f"-{days} days")).fetchall()
+        since = c.execute("SELECT date(?, ?) d", (day, f"-{window} days")).fetchone()["d"]
+        now = {r["video_id"]: dict(r) for r in c.execute(
+            "SELECT s.video_id, s.views, s.likes, s.comments, s.day FROM video_stats s JOIN "
+            "(SELECT video_id, MAX(day) day FROM video_stats WHERE account_id=:a GROUP BY video_id) m "
+            "ON m.video_id=s.video_id AND m.day=s.day WHERE s.account_id=:a", {"a": account_pk})}
+        base = {r["video_id"]: dict(r) for r in c.execute(
+            "SELECT s.video_id, s.views, s.day FROM video_stats s JOIN "
+            "(SELECT video_id, MAX(day) day FROM video_stats WHERE account_id=:a AND day<=:s GROUP BY video_id) m "
+            "ON m.video_id=s.video_id AND m.day=s.day WHERE s.account_id=:a", {"a": account_pk, "s": since})}
+        first = {r["video_id"]: dict(r) for r in c.execute(
+            "SELECT s.video_id, s.views, s.day FROM video_stats s JOIN "
+            "(SELECT video_id, MIN(day) day FROM video_stats WHERE account_id=:a AND day>:s GROUP BY video_id) m "
+            "ON m.video_id=s.video_id AND m.day=s.day WHERE s.account_id=:a", {"a": account_pk, "s": since})}
+        published = {r["id"]: r["published_at"] for r in c.execute(
+            "SELECT id, published_at FROM videos WHERE account_id=?", (account_pk,))}
+    gained = {}
+    for vid, n in now.items():
+        b = base.get(vid)
+        if b:
+            gained[vid] = max(0, (n["views"] or 0) - (b["views"] or 0))
+        elif (published.get(vid) or "")[:10] > since:
+            gained[vid] = n["views"] or 0
+        elif first.get(vid) and first[vid]["day"] < n["day"]:
+            gained[vid] = max(0, (n["views"] or 0) - (first[vid]["views"] or 0))
+    measured = bool(base) or any(r["day"] <= since for r in rows)
+    return {"days": [dict(r) for r in rows], "since": since, "window": window, "gained": gained, "measured": measured}
+
+
 def forget_videos(account_pk: int) -> None:
-    """Drop what was read from YouTube for a channel that is disconnected (the upload list stays)."""
+    """Drop what was read from the platform for a channel or Page that is disconnected (the upload list stays)."""
     with connect() as c:
         c.execute("DELETE FROM videos WHERE account_id=?", (account_pk,))
+        c.execute("DELETE FROM video_stats WHERE account_id=?", (account_pk,))
+        c.execute("DELETE FROM account_stats WHERE account_id=?", (account_pk,))
         c.execute("DELETE FROM playlists WHERE account_id=?", (account_pk,))
         c.execute("DELETE FROM syncs WHERE account_id=?", (account_pk,))

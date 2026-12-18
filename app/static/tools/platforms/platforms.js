@@ -8,6 +8,7 @@ import { esc } from '../../shared/html.js';
 import { openThumbEditor } from '../../shared/thumb-editor.js';
 import { bindLibrary, lateCount, libraryView, playlistsView, openLibrary, renderLibrary, serverIsOld, setAccount, setUploads, showFilter,
   startSync, stateName, syncLine, syncState } from './library.js';
+import { bindFacebook, leaveFacebook, renderFacebook, setFacebook } from './facebook.js';
 import { bindPlan, bindRadar, loadPlan, loadRadar, loadScheduled, planAccount, planCard, radarCard, upcomingSlots } from './plan.js';
 import { $, API, I, ago, api, ask, bindSide, bytes, closeSide, count, ext, glyph, icon, openExternal, openSide, paint, plural,
   renderSide, secs, send, sideKind, svg, toast, when } from './util.js';
@@ -15,7 +16,11 @@ import { $, API, I, ago, api, ask, bindSide, bytes, closeSide, count, ext, glyph
 const VIEWS = [['videos', 'Videos'], ['playlists', 'Playlists'], ['times', 'Best times'], ['trends', 'Trends'], ['reels', 'Reels']];
 const viewFromHash = () => VIEWS.find(([v]) => v === location.hash.slice(1))?.[0] || 'videos';
 
+// which platform is shown: ?site=facebook, else the last one picked
+const siteAsked = new URLSearchParams(location.search).get('site');
+if (['youtube', 'facebook'].includes(siteAsked)) localStorage.setItem('pfSite', siteAsked);
 const state = {
+  site: ['youtube', 'facebook'].includes(siteAsked) ? siteAsked : localStorage.getItem('pfSite') === 'facebook' ? 'facebook' : 'youtube',
   data: null,
   view: viewFromHash(),
   accounts: [], // every connected YouTube channel
@@ -53,6 +58,9 @@ const base = (p) => p.split('/').pop();
 
 /* ---------- YouTube panel ---------- */
 function renderPanel() {
+  if (!state.data) return;
+  if (state.site === 'facebook') { state.drawn = 'facebook'; renderFacebook(); return; }
+  $('#panel').setAttribute('aria-label', 'YouTube');
   const yt = state.data?.platforms.find((p) => p.id === 'youtube');
   if (!yt) return;
   const view = !yt.client ? 'setup' : !state.account ? 'connect' : 'connected';
@@ -935,6 +943,7 @@ async function load() {
       <button id="yt-reload" class="btn" type="button">Try again</button></div>`;
     return;
   }
+  setFacebook(state.data.platforms.find((p) => p.id === 'facebook'));
   const yt = state.data.platforms.find((p) => p.id === 'youtube');
   const before = state.account?.id;
   state.accounts = yt.accounts;
@@ -962,10 +971,30 @@ async function load() {
   }
 }
 
+/* The platforms line: YouTube and Facebook are picked here; the others are coming. */
 function renderPlatforms() {
-  const expired = state.accounts.some((a) => a.status !== 'connected');
-  paint($('#platforms'), state.data.platforms.map((p) => `<li class="${p.soon ? 'soon' : 'on'}" data-site="${p.id}">${glyph(p.id)}<span>${esc(p.name)}</span>${
-    p.soon ? '<small>Soon</small>' : state.accounts.length ? `<i class="dot ${expired ? 'warn' : 'ok'}"></i>` : ''}</li>`).join(''));
+  paint($('#platforms'), state.data.platforms.map((p) => {
+    if (p.soon) return `<li class="soon" data-site="${p.id}">${glyph(p.id)}<span>${esc(p.name)}</span><small>Soon</small></li>`;
+    const list = p.accounts || [];
+    const dot = list.length ? `<i class="dot ${list.some((a) => a.status !== 'connected') ? 'warn' : 'ok'}"></i>` : '';
+    const on = state.site === p.id;
+    return `<li class="on" data-site="${p.id}"><button type="button" class="site-pick" data-site-pick="${p.id}" data-k="site-${p.id}" aria-pressed="${on}"
+      title="${esc(`${p.name}: ${list.length ? plural(list.length, p.id === 'facebook' ? 'Page' : 'channel') : 'nothing connected'}`)}">${glyph(p.id)}<span>${esc(p.name)}</span>${dot}</button></li>`;
+  }).join(''));
+}
+
+function pickSite(site) {
+  if (site === state.site) return;
+  closeSide();
+  if (state.site === 'facebook') leaveFacebook();
+  state.site = site;
+  localStorage.setItem('pfSite', site);
+  const url = new URL(location.href);
+  url.searchParams.delete('site');
+  history.replaceState(null, '', url.pathname + url.search + location.hash);
+  state.drawn = '';
+  renderPlatforms();
+  renderPanel();
 }
 
 async function loadUploads() {
@@ -1117,6 +1146,7 @@ function bind() {
     if (a) { e.preventDefault(); openExternal(a.href); return; }
     const t = e.target.closest('button');
     if (!t) return;
+    if (t.dataset.sitePick) { pickSite(t.dataset.sitePick); return; }
     if (t.dataset.view) { goTo(t.dataset.view); return; }
     if (t.dataset.side) { openSide(t.dataset.side); return; }
     if (t.dataset.mapReel) { openUpload(); chooseReel(t.dataset.mapReel); return; }
@@ -1253,6 +1283,13 @@ bindLibrary({
     }
     renderHero();
     if (last && !last.error) { loadMap(); loadScheduled(); slotsCache = { account: null, items: [] }; }
+  },
+});
+bindFacebook({
+  // a Page synced: its numbers in the platforms line
+  onPages: (pages) => {
+    const p = state.data?.platforms.find((x) => x.id === 'facebook');
+    if (p) { p.accounts = pages; renderPlatforms(); }
   },
 });
 load().then(tick);

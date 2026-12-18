@@ -49,7 +49,8 @@ class SettingsPage(unittest.TestCase):
         calls = [("GET", "/api/platforms")]
         calls += [(m, "/api/platforms" + p) for p, m in re.findall(r"send\(`?'?([^'`,]+)[`']?, '(\w+)'", JS)]
         calls += [("GET", "/api/platforms" + p) for p in re.findall(r"api\(`(/youtube[^`]+)`\)", JS)]
-        self.assertGreaterEqual(len(calls), 6)
+        calls = [(m, p.replace("${platform}", site)) for m, p in calls for site in (("youtube", "facebook") if "${platform}" in p else ("",))]
+        self.assertGreaterEqual(len(calls), 12)
         for method, path in calls:
             path = re.sub(r"\$\{[^}]+\}", "{account_pk}", path)
             self.assertIn((method, path), routes, f"{method} {path}")

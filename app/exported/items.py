@@ -116,7 +116,7 @@ def listing() -> dict:
     channels = [{"id": a["id"], "platform": a["platform"], "title": a["title"], "handle": a["handle"],
                  "thumbnail": a["thumbnail"], "status": a["status"], "synced_at": platform_store.synced_at(a["id"]),
                  "playlists": [{"id": p["id"], "title": p["title"]} for p in platform_store.playlists(a["id"]) or []]}
-                for a in platform_store.accounts()]
+                for a in platform_store.accounts("youtube")]  # the only platform that takes uploads so far
     folders = _folders(roots, files)
     return {"items": sorted(items.values(), key=lambda i: -i["at"]), "channels": channels, "folders": folders,
             "series": _series(folders, path_item)}

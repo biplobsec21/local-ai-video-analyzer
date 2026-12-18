@@ -301,8 +301,24 @@ it signed in with, when that sign-in ends and when it was last synced, and lets 
 - See, replace or remove the **Google app** (the OAuth client file) every sign-in goes through. Its secret stays in the
   Mac's Keychain and is never shown.
 
-Facebook, Instagram and TikTok have cards that say what connecting them will do and what each needs; they are being
-added one at a time. The first YouTube set-up, with its step-by-step guide, is on the Platforms page.
+**Facebook** connects your Pages through your own Meta app (made at developers.facebook.com, with Facebook Login and
+the permissions `pages_show_list`, `pages_read_engagement` and `pages_manage_posts`):
+
+1. The return address the Facebook card shows (`http://localhost:8765/api/platforms/facebook/callback` for the usual
+   port) needs nothing while the Meta app is in Development mode: Meta allows `localhost` addresses by itself then.
+   Otherwise add it in the app's **Facebook Login → Settings → Valid OAuth Redirect URIs**.
+2. Paste the **App ID** and **App Secret** (App settings → Basic) into the card and press **Save and check**: Facebook
+   is asked whether they are right before they are kept, in the Keychain. An app that uses *Facebook Login for
+   Business* also takes its configuration ID.
+3. Press **Add Pages**. Facebook's login opens in your browser; on **Edit access** tick the Pages to connect. Every Page
+   shared there is listed with its picture and followers. Each keeps its own Page token, which doesn't end on a date
+   (Facebook ends it if the password changes or the role or app access is removed: the Page then says *Sign in
+   again*). **Refresh** reads a Page again; **Remove** forgets it, and removing the last Page also tells Facebook to
+   take away the app's access.
+
+Connected Pages show on the Platforms page under **Facebook**; posting reels to them from there is the next step.
+Instagram and TikTok have cards that say what
+connecting them will need. The first YouTube set-up, with its step-by-step guide, is on the Platforms page.
 
 **In `.env`.** Copy [`.env.example`](.env.example) to `.env` and change what you need. The most useful ones:
 
@@ -392,7 +408,7 @@ home page are both built from one list.
 | `/download` | Download Any Content: Facebook and Instagram reels, TikTok and YouTube videos and Pinterest pins into folders you choose |
 | `/reel-generator` | Reel Generator: a narration plus footage from your analyzed library, with animated subtitles, exported as an MP4 |
 | `/exported-items` | Exported Items: every finished video on this Mac by folder, with the channels and playlists it is on |
-| `/platforms` | Platforms: connect your YouTube channel (Facebook, TikTok and Instagram coming), upload videos and reels to it and sync with it |
+| `/platforms` | Platforms: your YouTube channels (upload, sync, plan) and Facebook Pages (reels, videos and how they do); TikTok and Instagram coming |
 | `/image-generation` | Image Generation library: pictures and YouTube thumbnails made with ComfyUI on this Mac, from a prompt, reference pictures or a style |
 
 ```
@@ -1023,8 +1039,21 @@ API under `/api/exported-items`; the tests are `tests/test_exported.py`.
 
 ### Platforms
 
-Connect your channels, upload to them from this Mac and follow what is on them. YouTube works now; Facebook, TikTok
-and Instagram are listed as coming soon.
+Connect your channels, upload to them from this Mac and follow what is on them. YouTube works now; Facebook Pages
+connect in Settings and are shown here (posting to them comes next); TikTok and Instagram are listed as coming soon.
+**YouTube** and **Facebook** at the top right switch between the two (`/platforms?site=facebook` opens Facebook).
+
+**Facebook.** Your Pages are in a row at the top: the main Page first (it also opens first), then the most followed.
+**Make main** is in a Page's settings here and on its row in Settings. A Page's card shows its cover, category,
+followers, reels, videos and views, with **Sync with Facebook** (it only reads) and the Page's settings (its sign-in,
+links to the Page, Business Suite and Insights). It syncs by itself when opened after 6 hours. Two views:
+
+- **Videos & reels**: every reel and video on the Page with its state (*Published*, *Not posted*, *Scheduled*,
+  *Processing*, *Failed*), views, likes and comments, and the views it gained this week. Filter, search (press `/`)
+  and sort (newest, most views, most views this week, most likes…); click one for its details and text.
+- **Performance**: followers, views in the last 7 days, average views of a reel, and likes and comments; a chart of
+  followers or views over time (hover for a day's number, or show it as a table); the most watched this week; and
+  reels against videos. The app keeps one set of numbers a day, at each sync, so the chart fills in day by day.
 
 **The page.** Your channels are in a row at the top; click one to switch. Its card has **New upload**, **Sync with
 YouTube** and channel settings, and below it are five views (each has its own address, for example
@@ -1162,7 +1191,10 @@ file sent: title, description, tags, privacy, progress, the YouTube video id, `r
 `reels.db` exports, `project_id` (the reel), the thumbnail sent and its state, and `hidden` for uploads taken off
 the list), `videos` and `playlists` (the last synced copy of each channel's), `file_details` (what was written by hand
 next to a video), `syncs` (the last 20 syncs of each channel and
-what changed) and `settings` (the channel address you expect). `app/platforms/sync.py` does the syncing. Sources: YouTube Data API
+what changed), `account_stats` (one row a day per channel or Page: followers, videos and views),
+`video_stats` (one row a day per video: views, likes and comments, kept 120 days) and `settings` (the channel
+address you expect). Facebook Pages are `accounts` too (`platform` = `facebook`, with their `category` and `cover`),
+and their videos are in `videos` with `kind` (reel or video), `url` and `description`. `app/platforms/sync.py` does the syncing. Sources: YouTube Data API
 [thumbnails.set](https://developers.google.com/youtube/v3/docs/thumbnails/set) and YouTube Help
 [Add video thumbnails](https://support.google.com/youtube/answer/72431).
 

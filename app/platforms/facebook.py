@@ -1,0 +1,405 @@
+"""Facebook Pages through Meta's Graph API: connect your own Meta app, sign in, and keep a lasting token per Page.
+
+Sign-in is Facebook Login's manual flow. The user makes (or already has) an app at developers.facebook.com and adds its
+App ID and App Secret on the Settings page; they go to the Keychain (keychain.py), never to a database, a log or the
+page. "Add Pages" opens Facebook's login dialog in the system browser, and Facebook sends the browser back to this app
+on localhost with a one-time code, checked against a random state. The code becomes a short user token, that becomes
+a long-lived (60-day) user token, and /me/accounts turns it into one Page token per Page the person shared. Page
+tokens made from a long-lived user token don't expire on a date (Meta ends them when the password changes, the person
+loses their role on the Page, or the app's access is removed), so each Page stays connected without signing in again.
+
+A sync (sync.py) reads each Page's details and its videos and reels (videos_page, reel_ids); it only reads.
+
+Every call sends its token in the Authorization header and the App Secret in a POST body, so neither is in an address
+that could be logged; addresses to graph.facebook.com are logged without their query (see __init__.py).
+"""
+
+import hashlib
+import hmac
+import logging
+import re
+import secrets
+import threading
+import time
+from datetime import datetime, timezone
+from urllib.parse import urlencode
+
+import httpx
+
+from . import keychain, store
+
+log = logging.getLogger("platforms.facebook")
+
+PLATFORM = "facebook"
+VERSION = "v27.0"
+DIALOG_URL = f"https://www.facebook.com/{VERSION}/dialog/oauth"
+GRAPH = f"https://graph.facebook.com/{VERSION}"
+APP_KEY = "facebook-app"
+CALLBACK_PATH = "/api/platforms/facebook/callback"
+# Pages the person manages (pages_show_list), their numbers and picture (pages_read_engagement), and posting to them
+# (pages_manage_posts: posts, videos and reels)
+SCOPES = ("pages_show_list", "pages_read_engagement", "pages_manage_posts")
+PAGE_FIELDS = "id,name,username,link,picture.type(large){url},followers_count,fan_count,tasks,access_token"
+DETAIL_FIELDS = "id,name,username,link,picture.type(large){url},followers_count,fan_count,category,cover{source}"
+VIDEO_FIELDS = ("id,title,description,created_time,length,permalink_url,picture,thumbnails{uri,is_preferred},published,"
+                "scheduled_publish_time,status,views,likes.summary(true).limit(0),comments.summary(true).limit(0)")
+PAGE_SIZE = 100
+RATE_LIMIT = (4, 17, 32, 613, 80001)  # Meta's "too many calls" codes
+MAIN_KEY = "facebook_main"  # settings: the id of the Page that Platforms lists and opens first
+SIGN_IN_TTL = 15 * 60
+APP_ID = re.compile(r"^\d{5,20}$")
+CONFIG_ID = re.compile(r"^\d{5,20}$")
+APP_SECRET = re.compile(r"^[0-9a-f]{32}$")
+
+# Tests swap this for an httpx.MockTransport so nothing reaches Meta.
+transport: httpx.BaseTransport | None = None
+
+_lock = threading.Lock()
+_pending: dict[str, dict] = {}  # state -> {redirect, at}
+
+
+class FacebookError(Exception):
+    def __init__(self, message: str, status: int = 0, code: int | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status = status
+        self.code = code
+
+
+class NeedsSignIn(FacebookError):
+    """Meta ended the Page's token (password changed, role removed, app access removed…)."""
+
+
+def _http() -> httpx.Client:
+    return httpx.Client(transport=transport, timeout=httpx.Timeout(60, connect=20), follow_redirects=False)
+
+
+# ---------- the Meta app ----------
+
+def save_app(app_id: str, app_secret: str, config_id: str = "") -> dict:
+    """Check the App ID and secret with Meta (an app token is asked for), then keep them. config_id is for apps that
+    use "Facebook Login for Business": its configuration ID replaces the list of permissions."""
+    app_id, app_secret, config_id = app_id.strip(), app_secret.strip(), config_id.strip()
+    if not APP_ID.match(app_id):
+        raise FacebookError("The App ID is the number at the top of your app's page on developers.facebook.com.")
+    if not APP_SECRET.match(app_secret):
+        raise FacebookError("The App Secret is 32 letters and digits: in your app, App settings → Basic → App secret → Show.")
+    if config_id and not CONFIG_ID.match(config_id):
+        raise FacebookError("The configuration ID is a number: Facebook Login for Business → Configurations.")
+    with _http() as h:
+        try:
+            r = h.post(f"{GRAPH}/oauth/access_token",
+                       data={"client_id": app_id, "client_secret": app_secret, "grant_type": "client_credentials"})
+        except httpx.TransportError as e:
+            raise FacebookError("Couldn't reach Facebook. Check the internet connection, then try again.") from e
+        tok = _json(r)
+        if r.status_code != 200 or "access_token" not in tok:
+            raise FacebookError("Facebook didn't accept this App ID and App Secret. Copy both again from App settings → "
+                                "Basic, and check the secret wasn't reset.", r.status_code, _code(tok))
+        app_token = tok["access_token"]
+        proof = _proof(app_token, {"app_secret": app_secret})
+        r = h.get(f"{GRAPH}/{app_id}", params={"fields": "name", "appsecret_proof": proof},
+                  headers={"Authorization": f"Bearer {app_token}"})
+    name = _json(r).get("name") if r.status_code == 200 else None
+    keychain.put(APP_KEY, {"app_id": app_id, "app_secret": app_secret, "config_id": config_id or None, "name": name})
+    return app_info()
+
+
+def _app() -> dict:
+    a = keychain.get(APP_KEY)
+    if not a:
+        raise FacebookError("Add your Meta app first: its App ID and App Secret.")
+    return a
+
+
+def app_info() -> dict | None:
+    """What the page may know about the app: never the secret."""
+    a = keychain.get(APP_KEY)
+    if not a:
+        return None
+    return {"app_id": a["app_id"], "name": a.get("name") or "", "config_id": a.get("config_id") or None}
+
+
+def delete_app() -> None:
+    keychain.delete(APP_KEY)
+
+
+def _proof(token: str, app: dict) -> str:
+    """appsecret_proof: needed when the app has "Require App Secret" on, harmless when it doesn't."""
+    return hmac.new(app["app_secret"].encode(), token.encode(), hashlib.sha256).hexdigest()
+
+
+# ---------- sign in ----------
+
+def start_sign_in(redirect_uri: str) -> str:
+    """The Facebook address to open in the browser."""
+    app = _app()
+    state = secrets.token_urlsafe(24)
+    now = time.time()
+    with _lock:
+        for k in [k for k, v in _pending.items() if now - v["at"] > SIGN_IN_TTL]:
+            del _pending[k]
+        _pending[state] = {"redirect": redirect_uri, "at": now}
+    params = {"client_id": app["app_id"], "redirect_uri": redirect_uri, "state": state, "response_type": "code"}
+    if app.get("config_id"):
+        params.update(config_id=app["config_id"], override_default_response_type="true")
+    else:
+        params["scope"] = ",".join(SCOPES)
+    return f"{DIALOG_URL}?{urlencode(params)}"
+
+
+def finish_sign_in(state: str, code: str) -> list[dict]:
+    """Swap the one-time code for a lasting token per Page and keep them. Returns the Pages connected."""
+    with _lock:
+        pending = _pending.pop(state or "", None)
+    if not pending or time.time() - pending["at"] > SIGN_IN_TTL:
+        raise FacebookError("This sign-in link is old or wasn't started here. Press Add Pages again in Settings.")
+    if not code:
+        raise FacebookError("Facebook didn't send a sign-in code. Press Add Pages again.")
+    app = _app()
+    short = _token_call({"client_id": app["app_id"], "client_secret": app["app_secret"],
+                         "redirect_uri": pending["redirect"], "code": code}, "Facebook refused the sign-in")
+    user_token = _token_call({"client_id": app["app_id"], "client_secret": app["app_secret"],
+                              "grant_type": "fb_exchange_token", "fb_exchange_token": short},
+                             "Facebook didn't give a lasting sign-in")
+    me = _call("GET", "me", user_token, app, {"fields": "id,name"})
+    granted = {p.get("permission") for p in _call("GET", "me/permissions", user_token, app).get("data", [])
+               if p.get("status") == "granted"}
+    missing = [s for s in SCOPES if s not in granted]
+    if missing and not app.get("config_id"):
+        raise FacebookError("Facebook wasn't allowed everything this app needs (" + ", ".join(missing) + "). Press "
+                            "Add Pages again, choose Edit access on Facebook's page and leave every permission on.")
+    pages, after = [], None
+    while True:
+        params = {"fields": PAGE_FIELDS, "limit": 100, **({"after": after} if after else {})}
+        data = _call("GET", "me/accounts", user_token, app, params)
+        pages += data.get("data") or []
+        after = ((data.get("paging") or {}).get("cursors") or {}).get("after") if (data.get("paging") or {}).get("next") else None
+        if not after:
+            break
+    pages = [p for p in pages if p.get("access_token")]
+    if not pages:
+        raise FacebookError("No Facebook Page came back. On Facebook's page, choose Edit access and tick the Pages to "
+                            "connect. A Page in a Meta business portfolio needs you to have full control of it there.")
+    done = []
+    for p in pages:
+        keychain.put(_token_key(p["id"]), {"page_token": p["access_token"], "user_id": me.get("id")})
+        info = _page_info(p)
+        info["email"] = me.get("name")  # who signed in for this Page, shown next to it
+        pk = store.save_account(PLATFORM, info)
+        store.set_sign_in(pk, None)  # a Page token from a long-lived user token has no end date
+        done.append(store.get_account(pk))
+    return done
+
+
+def _token_key(page_id: str) -> str:
+    return f"facebook-page-{page_id}"
+
+
+def _token_call(data: dict, lead: str) -> str:
+    try:
+        with _http() as h:
+            r = h.post(f"{GRAPH}/oauth/access_token", data=data)
+    except httpx.TransportError as e:
+        raise FacebookError("Couldn't reach Facebook. Check the internet connection, then try again.") from e
+    tok = _json(r)
+    if r.status_code != 200 or "access_token" not in tok:
+        raise FacebookError(_message(tok, lead), r.status_code, _code(tok))
+    return tok["access_token"]
+
+
+def page_token(account: dict) -> str:
+    saved = keychain.get(_token_key(account["account_id"]))
+    if not saved:
+        store.set_account_status(account["id"], "expired", "Sign in again: the saved login is missing.")
+        raise NeedsSignIn("Sign in to Facebook again: the saved login is missing.")
+    return saved["page_token"]
+
+
+def _call(method: str, path: str, token: str, app: dict, params: dict | None = None,
+          account: dict | None = None) -> dict:
+    """One Graph API call; a token Meta ended marks the Page "Sign in again"."""
+    try:
+        with _http() as h:
+            r = h.request(method, f"{GRAPH}/{path}", params={**(params or {}), "appsecret_proof": _proof(token, app)},
+                          headers={"Authorization": f"Bearer {token}"})
+    except httpx.TransportError as e:
+        raise FacebookError("Couldn't reach Facebook. Check the internet connection, then try again.") from e
+    data = _json(r)
+    if r.status_code == 200:
+        return data
+    code = _code(data)
+    if code in (190, 102, 463, 467) or r.status_code == 401:
+        note = "Facebook ended this Page's sign-in (a changed password, a removed role or removed app access). Sign in again."
+        if account:
+            store.set_account_status(account["id"], "expired", note)
+        raise NeedsSignIn(note, r.status_code, code)
+    raise FacebookError(_message(data, "Facebook said no"), r.status_code, code)
+
+
+def _page_info(p: dict) -> dict:
+    pic = ((p.get("picture") or {}).get("data") or {}).get("url")
+    followers = p.get("followers_count")
+    return {
+        "account_id": p["id"],
+        "handle": f"@{p['username']}" if p.get("username") else None,
+        "title": p.get("name"),
+        "thumbnail": pic,
+        "followers": followers if isinstance(followers, int) else p.get("fan_count"),
+        "uploads_list": p.get("link"),  # the Page's address on Facebook
+    }
+
+
+# ---------- the main Page ----------
+
+def main_page() -> str | None:
+    return store.get_setting(MAIN_KEY)
+
+
+def set_main(page_id: str | None) -> None:
+    store.set_setting(MAIN_KEY, page_id or None)
+
+
+# ---------- reading a Page (sync.py) ----------
+
+def page_details(account: dict, token: str) -> dict:
+    """The Page as Facebook has it now, in the shape store.save_sync takes."""
+    p = _call("GET", account["account_id"], token, _app(), {"fields": DETAIL_FIELDS}, account)
+    return {**_page_info(p), "category": p.get("category"), "cover": (p.get("cover") or {}).get("source")}
+
+
+def reel_ids(account: dict, token: str, after: str | None = None) -> tuple[set[str], str | None]:
+    """One page of the Page's reels, ids only (the videos list has them too, but doesn't say which are reels)."""
+    d = _call("GET", f"{account['account_id']}/video_reels", token, _app(),
+              {"fields": "id", "limit": PAGE_SIZE, **({"after": after} if after else {})}, account)
+    return {str(v["id"]) for v in d.get("data", []) if v.get("id")}, _next(d)
+
+
+def videos_page(account: dict, token: str, reels: set[str], after: str | None = None) -> tuple[list[dict], str | None]:
+    """One page of the Page's videos (reels included), newest first, in the shape store.save_sync takes."""
+    d = _call("GET", f"{account['account_id']}/videos", token, _app(),
+              {"fields": VIDEO_FIELDS, "limit": PAGE_SIZE, **({"after": after} if after else {})}, account)
+    return [video_of(v, reels) for v in d.get("data", []) if v.get("id")], _next(d)
+
+
+def _next(d: dict) -> str | None:
+    paging = d.get("paging") or {}
+    return (paging.get("cursors") or {}).get("after") if paging.get("next") else None
+
+
+def _iso(value) -> str | None:
+    """Facebook's time ("2026-12-17T18:00:04+0000" or seconds) as ISO UTC with Z, like YouTube's."""
+    if value in (None, "", 0):
+        return None
+    try:
+        if isinstance(value, (int, float)) or str(value).isdigit():
+            when = datetime.fromtimestamp(int(value), timezone.utc)
+        else:
+            text = str(value)
+            if len(text) > 5 and text[-5] in "+-" and text[-4:].isdigit():
+                text = f"{text[:-2]}:{text[-2:]}"
+            when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (ValueError, OverflowError, OSError):
+        return None
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _total(edge) -> int | None:
+    n = ((edge or {}).get("summary") or {}).get("total_count")
+    return n if isinstance(n, int) else None
+
+
+def video_of(v: dict, reels: set[str]) -> dict:
+    """One video as the videos table keeps it. States map onto YouTube's words so the same comparing works:
+    published → public; not published → private; scheduled → private with publish_at; still uploading or processing →
+    upload_status "uploaded"; failed → "failed" with Facebook's reason."""
+    st = v.get("status") or {}
+    phase = st.get("publishing_phase") or {}
+    video_status = st.get("video_status")
+    published = bool(v.get("published"))
+    scheduled = None if published else (_iso(v.get("scheduled_publish_time"))
+                                        or (_iso(phase.get("publish_time")) if phase.get("publish_status") == "scheduled" else None))
+    errors = [e.get("message") for k in ("uploading_phase", "processing_phase", "publishing_phase")
+              for e in ((st.get(k) or {}).get("errors") or []) if isinstance(e, dict) and e.get("message")]
+    if video_status in ("error", "upload_failed", "expired"):
+        upload = "failed"
+    elif video_status in ("processing", "uploading", "upload_complete"):
+        upload = "uploaded"
+    else:
+        upload = "processed"
+    text = (v.get("description") or "").strip()
+    title = (v.get("title") or "").strip() or (text.splitlines()[0][:100].strip() if text else "") or None
+    link = v.get("permalink_url") or ""
+    thumbs = ((v.get("thumbnails") or {}).get("data")) or []
+    pic = next((t.get("uri") for t in thumbs if t.get("is_preferred") and t.get("uri")), None) or v.get("picture")
+    length = v.get("length")
+    return {
+        "id": str(v["id"]),
+        "title": title,
+        "description": text or None,
+        "published_at": (_iso(phase.get("publish_time")) if published else None) or _iso(v.get("created_time")),
+        "thumbnail": pic,
+        "privacy": "public" if published else "private",
+        "publish_at": scheduled,
+        "upload_status": upload,
+        "problem": errors[0] if errors else ("Facebook ended this video." if video_status == "expired" else None),
+        "views": v.get("views") if isinstance(v.get("views"), int) else None,
+        "likes": _total(v.get("likes")),
+        "comments": _total(v.get("comments")),
+        "duration": round(length) if isinstance(length, (int, float)) else None,
+        "kind": "reel" if str(v["id"]) in reels or link.startswith("/reel/") or "/reel/" in link else "video",
+        "url": f"https://www.facebook.com{link}" if link.startswith("/") else (link or None),
+    }
+
+
+def refresh_page(account: dict) -> dict:
+    """Read the Page again (name, picture, followers) and save it."""
+    data = _call("GET", account["account_id"], page_token(account), _app(),
+                 {"fields": PAGE_FIELDS.replace(",tasks,access_token", "")}, account)
+    info = _page_info(data)
+    store.save_account(PLATFORM, info)
+    return store.get_account(account["id"])
+
+
+def disconnect(account: dict) -> None:
+    """Forget the Page's token. When it was the last Page that person connected, also tell Facebook to remove the app's
+    access for them (with the app's own token, so it works even after the user token ran out)."""
+    saved = keychain.get(_token_key(account["account_id"])) or {}
+    keychain.delete(_token_key(account["account_id"]))
+    store.set_account_status(account["id"], "disconnected")
+    user_id = saved.get("user_id")
+    if not user_id:
+        return
+    others = [a for a in store.accounts(PLATFORM) if a["status"] != "disconnected"
+              and (keychain.get(_token_key(a["account_id"])) or {}).get("user_id") == user_id]
+    if others:
+        return
+    try:
+        app = _app()
+        _call("DELETE", f"{user_id}/permissions", f"{app['app_id']}|{app['app_secret']}", app)
+    except FacebookError as e:
+        log.warning("could not tell Facebook to remove the app's access (%s); forgotten here anyway", e.message)
+
+
+# ---------- helpers ----------
+
+def _code(data: dict) -> int | None:
+    err = data.get("error")
+    return err.get("code") if isinstance(err, dict) and isinstance(err.get("code"), int) else None
+
+
+def _message(data: dict, lead: str) -> str:
+    err = data.get("error") if isinstance(data.get("error"), dict) else {}
+    msg = err.get("error_user_msg") or err.get("message") or ""
+    if "redirect_uri" in msg:
+        return (f"{lead}: Facebook doesn't allow this app's return address. In your Meta app, Facebook Login → "
+                "Settings → Valid OAuth Redirect URIs, add the address shown in Settings here, then try again.")
+    return f"{lead} ({msg or 'no reason given'})."
+
+
+def _json(r: httpx.Response) -> dict:
+    try:
+        data = r.json()
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}

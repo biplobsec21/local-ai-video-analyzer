@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from .. import config, media
 from ..folders import places
 from ..reelgen import store as reel_store
-from . import details, schedule, store, youtube
+from . import details, facebook, schedule, store, youtube
 from . import sync as yt_sync
 from .worker import UploadWorker
 
@@ -27,14 +27,14 @@ worker = UploadWorker()
 syncer = yt_sync.SyncRunner()
 
 COMING = [
-    {"id": "facebook", "name": "Facebook", "soon": True},
     {"id": "tiktok", "name": "TikTok", "soon": True},
     {"id": "instagram", "name": "Instagram", "soon": True},
 ]
 MAX_FILE = 256 * 1024**3  # YouTube's limit
 # pages the Platforms page may open in the system browser (the desktop app's window can't open web links itself)
 OPEN_HOSTS = {"console.cloud.google.com", "support.google.com", "www.youtube.com", "studio.youtube.com",
-              "myaccount.google.com", "developers.google.com"}
+              "myaccount.google.com", "developers.google.com",
+              "developers.facebook.com", "www.facebook.com", "business.facebook.com"}
 # and the pages the upload planner's trend notes cite
 OPEN_HOSTS |= {urlsplit(s["url"]).hostname for s in schedule.TRENDS["sources"] + schedule.TRENDS["west"]["sources"]}
 
@@ -70,7 +70,7 @@ def _with_progress(up: dict) -> dict:
 # ---------- overview ----------
 
 @router.get("")
-def overview():
+def overview(request: Request):
     # every connected channel; the main one (the address set on the page) first, then the newest
     accounts = [_public(a) for a in store.accounts(youtube.PLATFORM) if a["status"] != "disconnected"]
     accounts.sort(key=lambda a: not a["matches"])
@@ -78,6 +78,9 @@ def overview():
         "platforms": [
             {"id": "youtube", "name": "YouTube", "client": youtube.client_info(), "expected": youtube.expected(),
              "accounts": accounts},
+            # Pages are connected in Settings and shown here; posting to them comes next ("posting": False)
+            {"id": "facebook", "name": "Facebook", "posting": False, "app": facebook.app_info(),
+             "redirect_uri": _fb_redirect(request), "accounts": _fb_pages()},
             *COMING,
         ],
         "uploading": worker.current["id"] if worker.current else None,
@@ -184,6 +187,167 @@ def callback(state: str = "", code: str = "", error: str = ""):
     who = a.get("handle") or a.get("title") or "your channel"
     return _page(f"Connected {who}", "You can close this tab and go back to the app. To add another channel, press "
                  "Add channel there and choose it in Google's list.", True)
+
+
+# ---------- Facebook ----------
+
+def _fb_redirect(request: Request) -> str:
+    """Where Facebook sends the browser back. localhost, not 127.0.0.1: Meta lets an app in Development mode use
+    localhost addresses, and it is the address to add to the app's Valid OAuth Redirect URIs."""
+    port = (request.scope.get("server") or ("127.0.0.1", 8765))[1]
+    return f"http://localhost:{port}{facebook.CALLBACK_PATH}"
+
+
+def _fb_public(a: dict, main: str | None = None) -> dict:
+    main = facebook.main_page() if main is None else main
+    return {**a, "main": a["account_id"] == main, "synced_at": store.synced_at(a["id"]),
+            "url": a.get("uploads_list") or f"https://www.facebook.com/{a['account_id']}"}
+
+
+def _fb_pages() -> list[dict]:
+    """The connected Pages: the main one first, then the most followed."""
+    main = facebook.main_page() or ""
+    pages = [_fb_public(a, main) for a in store.accounts(facebook.PLATFORM) if a["status"] != "disconnected"]
+    return sorted(pages, key=lambda a: (not a["main"], -(a["followers"] or 0)))
+
+
+def _fb_account(account_pk: int) -> dict:
+    a = store.get_account(account_pk)
+    if not a or a["platform"] != facebook.PLATFORM or a["status"] == "disconnected":
+        raise HTTPException(404, "That Page isn't connected here.")
+    return a
+
+
+def _fb_fail(e: facebook.FacebookError) -> NoReturn:
+    raise HTTPException(401 if isinstance(e, facebook.NeedsSignIn) else 400, e.message) from e
+
+
+class FacebookAppBody(BaseModel):
+    app_id: str = Field(max_length=40)
+    app_secret: str = Field(max_length=80)
+    config_id: str = Field(default="", max_length=40)
+
+
+@router.post("/facebook/app")
+def facebook_app(body: FacebookAppBody):
+    try:
+        return {"app": facebook.save_app(body.app_id, body.app_secret, body.config_id)}
+    except facebook.FacebookError as e:
+        _fb_fail(e)
+    except OSError as e:
+        raise HTTPException(500, str(e)) from e
+
+
+@router.delete("/facebook/app")
+def facebook_app_delete():
+    facebook.delete_app()
+    return {"app": None}
+
+
+@router.post("/facebook/connect")
+def facebook_connect(request: Request):
+    """Open Facebook's login dialog in the system browser; Facebook sends it back to /facebook/callback."""
+    try:
+        url = facebook.start_sign_in(_fb_redirect(request))
+    except facebook.FacebookError as e:
+        _fb_fail(e)
+    opened = False
+    if os.environ.get("PLATFORMS_OPEN_BROWSER", "1") != "0":
+        opened = subprocess.run(["open", url], check=False, timeout=15).returncode == 0
+    return {"url": url, "opened": opened}
+
+
+@router.get("/facebook/callback", include_in_schema=False)
+def facebook_callback(state: str = "", code: str = "", error: str = "", error_reason: str = ""):
+    if error:
+        why = "You cancelled on Facebook's page." if error_reason == "user_denied" or error == "access_denied" \
+            else f"Facebook said: {error_reason or error}."
+        return _page("Not connected", f"{why} Go back to the app and press Add Pages to try again.", False)
+    try:
+        pages = facebook.finish_sign_in(state, code)
+    except facebook.FacebookError as e:
+        return _page("Not connected", e.message, False)
+    except OSError as e:
+        return _page("Not connected", str(e), False)
+    names = [p.get("title") or "a Page" for p in pages]
+    who = names[0] if len(names) == 1 else f"{len(names)} Pages"
+    return _page(f"Connected {who}", "You can close this tab and go back to the app. To add or remove Pages later, "
+                 "press Add Pages in Settings and choose Edit access on Facebook's page.", True)
+
+
+@router.post("/facebook/accounts/{account_pk}/refresh")
+def facebook_refresh(account_pk: int):
+    a = _fb_account(account_pk)
+    try:
+        return {"account": facebook.refresh_page(a)}
+    except facebook.FacebookError as e:
+        _fb_fail(e)
+
+
+@router.post("/facebook/accounts/{account_pk}/disconnect")
+def facebook_disconnect(account_pk: int):
+    facebook.disconnect(_fb_account(account_pk))
+    store.forget_videos(account_pk)
+    return {"ok": True}
+
+
+class FacebookMainBody(BaseModel):
+    account_pk: int | None = None  # None: no main Page (the most followed opens first)
+
+
+@router.put("/facebook/main")
+def facebook_main(body: FacebookMainBody):
+    """Which Page Platforms lists and opens first. Kept by its Facebook id, so it stays main after signing in again."""
+    page = _fb_account(body.account_pk)["account_id"] if body.account_pk is not None else None
+    facebook.set_main(page)
+    return {"main": page, "accounts": _fb_pages()}
+
+
+@router.post("/facebook/accounts/{account_pk}/sync")
+def facebook_sync(account_pk: int):
+    """Read this Page's details and videos from Facebook again, in the background. Nothing on Facebook changes."""
+    a = _fb_account(account_pk)
+    if a["status"] != "connected":
+        raise HTTPException(409, a.get("status_note") or "Sign in to this Page again first.")
+    syncer.start([account_pk])
+    return {"running": syncer.progress(account_pk)}
+
+
+@router.post("/facebook/sync")
+def facebook_sync_all():
+    pks = [a["id"] for a in store.accounts(facebook.PLATFORM) if a["status"] == "connected"]
+    if not pks:
+        raise HTTPException(409, "No Page is connected. Add Pages in Settings first.")
+    syncer.start(pks)
+    return {"accounts": pks}
+
+
+@router.get("/facebook/accounts/{account_pk}/sync")
+def facebook_sync_status(account_pk: int):
+    a = _fb_account(account_pk)
+    running = syncer.progress(account_pk)  # asked first: once it is gone, its result is saved
+    return {"running": running, "synced_at": store.synced_at(account_pk), "account": _fb_public(a),
+            "history": store.syncs(account_pk, 6)}
+
+
+@router.get("/facebook/accounts/{account_pk}/library")
+def facebook_library(account_pk: int):
+    """The Page's videos and reels (newest first) as Facebook had them at the last sync. No call to Facebook."""
+    a = _fb_account(account_pk)
+    page = f"https://business.facebook.com/latest/posts/published_posts?asset_id={a['account_id']}"
+    return {"synced_at": store.synced_at(account_pk),
+            "items": [{**v, "state": yt_sync.state_of(v),
+                       "url": v["url"] or f"https://www.facebook.com/{v['id']}", "studio_url": page}
+                      for v in store.videos(account_pk)]}
+
+
+@router.get("/accounts/{account_pk}/stats")
+def account_stats(account_pk: int, days: int = 90, window: int = 7):
+    """Daily followers, videos and views of a channel or Page, and what each video gained lately (store.stats)."""
+    a = store.get_account(account_pk)
+    if not a or a["status"] == "disconnected":
+        raise HTTPException(404, "That account isn't connected here.")
+    return store.stats(account_pk, max(7, min(days, 365)), max(1, min(window, 60)))
 
 
 # ---------- the channel ----------
@@ -475,8 +639,9 @@ def reel_map():
             other.append(item)
     channels = [{"id": a["id"], "platform": a["platform"], "title": a.get("title"), "handle": a.get("handle"),
                  "thumbnail": a.get("thumbnail"), "status": a["status"]} for a in accounts.values()]
+    channels = [c for c in channels if c["platform"] == youtube.PLATFORM]  # the others take no uploads yet
     platforms = [{"id": "youtube", "name": "YouTube", "ready": True},
-                 *({"id": c["id"], "name": c["name"], "ready": False} for c in COMING)]
+                 *({"id": c["id"], "name": c["name"], "ready": False} for c in [{"id": "facebook", "name": "Facebook"}, *COMING])]
     return {"channels": channels, "platforms": platforms,
             "reels": sorted(reels.values(), key=lambda r: (not r["uploads"], -(r["updated_at"] or 0))), "other": other}
 

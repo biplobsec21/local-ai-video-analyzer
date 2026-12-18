@@ -2,17 +2,16 @@
 
    YouTube is connected for real (app/platforms/youtube.py): each channel with how its sign-in stands, adding one
    (Google's sign-in opens in the browser and the page waits for it), signing in again, making one the main channel,
-   syncing and removing; and the Google app (OAuth client file) every sign-in goes through. Facebook, Instagram and
-   TikTok are not connected yet: their cards say what connecting will do and what it needs. */
+   syncing and removing; and the Google app (OAuth client file) every sign-in goes through. Facebook Pages connect
+   through the user's own Meta app (app/platforms/facebook.py): its App ID and secret are added here, then Facebook's
+   login opens in the browser and every Page shared there is connected. Instagram and TikTok are not connected yet:
+   their cards say what connecting will do and what it needs. */
 import { esc } from '../../shared/html.js';
 import { $, ago, api, ask, count, ext, glyph, icon, openExternal, paint, plural, send, toast } from '../platforms/util.js';
 
 const PLATFORMS = [
   { id: 'youtube', name: 'YouTube' },
-  { id: 'facebook', name: 'Facebook', what: 'Post your reels to a Facebook Page you manage.',
-    needs: ['A Meta developer app with Facebook Login, made with your Facebook account',
-      'You as an admin of the Facebook Page'],
-    link: ['https://developers.facebook.com/', 'Meta for Developers'] },
+  { id: 'facebook', name: 'Facebook' },
   { id: 'instagram', name: 'Instagram', what: 'Post your reels to your Instagram account.',
     needs: ['An Instagram professional account (Business or Creator)', 'A Meta developer app (the same one as Facebook)'],
     link: ['https://developers.facebook.com/', 'Meta for Developers'] },
@@ -26,13 +25,17 @@ const st = {
   data: null, // GET /api/platforms
   error: '',
   on: (location.hash.slice(1) && PLATFORMS.some((p) => p.id === location.hash.slice(1))) ? location.hash.slice(1) : 'youtube',
-  waiting: null, // { url, since, before: Map(id -> signed_in_at) } while Google's sign-in is open in the browser
+  waiting: null, // { platform, url, since, before: Map(id -> signed_in_at) } while a sign-in is open in the browser
   syncing: new Set(), // channel ids being synced
   editMain: false,
+  fbForm: false, // the Meta app form is open (to add or replace the app)
 };
 
 const yt = () => st.data?.platforms.find((p) => p.id === 'youtube') || null;
+const fb = () => st.data?.platforms.find((p) => p.id === 'facebook') || null;
 const channels = () => yt()?.accounts || [];
+const pages = () => fb()?.accounts || [];
+const accountsOf = (platform) => (platform === 'facebook' ? pages() : channels());
 
 async function load() {
   try {
@@ -52,15 +55,18 @@ function render() {
 
 function renderTiles() {
   paint($('#tiles'), PLATFORMS.map((p) => {
-    const n = p.id === 'youtube' ? channels().length : 0;
-    const bad = p.id === 'youtube' && channels().some((a) => a.status !== 'connected');
-    const line = p.id !== 'youtube' ? 'Not connected yet'
-      : !st.data ? 'Loading…' : !yt().client ? 'Not set up' : n ? plural(n, 'channel') : 'No channel yet';
+    const live = p.id === 'youtube' || p.id === 'facebook';
+    const list = live ? accountsOf(p.id) : [];
+    const n = list.length;
+    const bad = list.some((a) => a.status !== 'connected');
+    const ready = p.id === 'youtube' ? yt()?.client : fb()?.app;
+    const line = !live ? 'Not connected yet' : !st.data ? 'Loading…' : !ready ? 'Not set up'
+      : n ? plural(n, p.id === 'youtube' ? 'channel' : 'Page') : `No ${p.id === 'youtube' ? 'channel' : 'Page'} yet`;
     return `<button class="st-tile ${p.id === st.on ? 'on' : ''}" type="button" role="tab" aria-selected="${p.id === st.on}"
         data-platform="${p.id}" data-k="t-${p.id}" data-site="${p.id}">
       <span class="mark">${glyph(p.id)}</span>
       <span class="st-tile-text"><b>${p.name}</b>
-        <small>${n && yt()?.client ? `<i class="dot ${bad ? 'warn' : 'ok'}"></i>` : ''}${esc(line)}${bad ? ' · needs you' : ''}</small></span>
+        <small>${n && ready ? `<i class="dot ${bad ? 'warn' : 'ok'}"></i>` : ''}${esc(line)}${bad ? ' · needs you' : ''}</small></span>
     </button>`;
   }).join(''));
 }
@@ -69,7 +75,8 @@ function renderPanel() {
   const el = $('#panel');
   if (st.error && !st.data) { paint(el, `<p class="callout bad">${icon('warn')}<span>${esc(st.error)}</span></p>`); return; }
   if (!st.data) { paint(el, '<div class="card st-skel"></div>'); return; }
-  paint(el, st.on === 'youtube' ? youtubePanel() : laterPanel(PLATFORMS.find((p) => p.id === st.on)));
+  paint(el, st.on === 'youtube' ? youtubePanel() : st.on === 'facebook' ? facebookPanel()
+    : laterPanel(PLATFORMS.find((p) => p.id === st.on)));
 }
 
 /* When Google ends a channel's sign-in: apps whose consent screen is in "Testing" get 7-day sign-ins.
@@ -86,14 +93,14 @@ const avatar = (a) => (a.thumbnail ? `<img class="st-pic" src="${esc(a.thumbnail
 function youtubePanel() {
   const p = yt();
   const list = channels();
-  const w = st.waiting;
+  const w = st.waiting?.platform === 'youtube' ? st.waiting : null;
   const head = `<div class="st-head">
       <span class="mark big" data-site="youtube">${glyph('youtube')}</span>
       <div class="grow"><h3>YouTube</h3>
         <p class="muted">${p.client ? `${plural(list.length, 'channel')} connected. Uploads, syncing and the planner use them.`
     : 'Not set up yet: YouTube needs a Google app first.'}</p></div>
       ${p.client && list.length > 1 ? `<button class="btn small" type="button" id="sync-all" ${st.syncing.size ? 'disabled' : ''}>${icon('refresh')} Sync all</button>` : ''}
-      ${p.client ? (w ? '' : `<button class="btn primary" type="button" id="add" data-k="add">+ Add channel</button>`) : ''}
+      ${p.client ? (w ? '' : `<button class="btn primary" type="button" data-add="youtube" data-k="add">+ Add channel</button>`) : ''}
     </div>`;
   if (!p.client) {
     return `<div class="card st-card">${head}
@@ -141,7 +148,7 @@ function channelRow(a) {
       <small class="muted">${state} ${when}</small>
     </div>
     <div class="st-row-acts">
-      ${expired ? `<button class="btn small primary" type="button" data-resign="${a.id}">Sign in again</button>` : ''}
+      ${expired ? `<button class="btn small primary" type="button" data-add="youtube">Sign in again</button>` : ''}
       ${!expired ? `<button class="btn small" type="button" data-sync="${a.id}" ${syncing ? 'disabled' : ''} title="Read its videos, playlists and numbers from YouTube">${icon('refresh')} ${syncing ? 'Syncing' : 'Sync'}</button>` : ''}
       ${a.matches ? '' : `<button class="btn small" type="button" data-main="${a.id}" title="Open this channel first and call it Main">Make main</button>`}
       ${ext(a.url, 'Open')}
@@ -180,6 +187,160 @@ function clientCard(p) {
   </div>`;
 }
 
+/* ---------- Facebook ---------- */
+function facebookPanel() {
+  const p = fb();
+  if (!p) return '<div class="card st-skel"></div>';
+  const list = pages();
+  const w = st.waiting?.platform === 'facebook' ? st.waiting : null;
+  const head = `<div class="st-head">
+      <span class="mark big" data-site="facebook">${glyph('facebook')}</span>
+      <div class="grow"><h3>Facebook</h3>
+        <p class="muted">${p.app ? `${plural(list.length, 'Page')} connected.` : 'Not set up yet: Facebook needs your Meta app first.'}</p></div>
+      ${p.app && !w ? `<button class="btn primary" type="button" data-add="facebook" data-k="fb-add">+ Add Pages</button>` : ''}
+    </div>`;
+  if (!p.app || st.fbForm) return `<div class="card st-card">${head}${fbSetup(p)}</div>`;
+  const waiting = w ? `<div class="st-wait" role="status"><span class="spin" aria-hidden="true"></span>
+      <div class="grow"><b>Finish in your browser</b>
+        <p class="muted">Facebook’s login is open there. Continue as yourself, then on <b>Edit access</b> tick every Page to
+          connect and leave the permissions on. This page shows them as soon as you’re done.</p></div>
+      <a class="btn small" href="${esc(w.url)}" data-ext-raw>Open it again</a>
+      <button class="btn small" type="button" id="stop">Cancel</button></div>` : '';
+  const rows = list.length ? list.map(pageRow).join('')
+    : '<p class="muted st-empty">No Page connected yet. Press <b>Add Pages</b> and choose them on Facebook’s page.</p>';
+  return `<div class="card st-card">${head}${waiting}<ul class="st-list" aria-label="Facebook Pages">${rows}</ul>
+      <p class="callout">${icon('clock')}<span>Connected Pages show on Platforms → Facebook with their reels and numbers, the
+        main Page first. Posting reels to them from there is the next step being built; nothing is posted until then.</span></p></div>
+    ${fbAppCard(p)}`;
+}
+
+function pageRow(a) {
+  const expired = a.status !== 'connected';
+  const state = expired ? `<span class="st-state bad"><i class="dot warn"></i>Sign-in ended</span>`
+    : `<span class="st-state"><i class="dot ok"></i>Connected</span>`;
+  const pic = a.thumbnail ? `<img class="st-pic" src="${esc(a.thumbnail)}" alt="" referrerpolicy="no-referrer">`
+    : `<span class="st-pic mark" data-site="facebook">${glyph('facebook')}</span>`;
+  const facts = [a.handle ? esc(a.handle) : '', a.followers != null ? `${count(a.followers)} follower${a.followers === 1 ? '' : 's'}` : '']
+    .filter(Boolean).join(' · ');
+  return `<li class="st-row ${expired ? 'expired' : ''}">
+    ${pic}
+    <div class="st-who">
+      <b>${esc(a.title || 'Page')}${a.main ? ' <span class="st-main">Main</span>' : ''}</b>
+      <small>${facts || 'Facebook Page'}</small>
+      <small class="muted">${state} ${a.email ? `Signed in as ${esc(a.email)}` : ''}${expired && a.status_note ? ` · ${esc(a.status_note)}` : ''}</small>
+    </div>
+    <div class="st-row-acts">
+      ${expired ? '<button class="btn small primary" type="button" data-add="facebook">Sign in again</button>'
+    : `<button class="btn small" type="button" data-fb-refresh="${a.id}" title="Read its name, picture and followers again">${icon('refresh')} Refresh</button>`}
+      ${a.main ? '' : `<button class="btn small" type="button" data-fb-main="${a.id}" title="List this Page first and open it first on Platforms">Make main</button>`}
+      ${ext(a.url, 'Open')}
+      <button class="btn small danger" type="button" data-fb-remove="${a.id}" aria-label="Remove ${esc(a.title || 'this Page')}" title="Remove from this app">${icon('trash')}</button>
+    </div>
+  </li>`;
+}
+
+function fbSetup(p) {
+  const cid = p.app?.config_id || '';
+  return `<ol class="st-steps">
+      <li><b>Open your app</b> on ${ext('https://developers.facebook.com/apps/', 'Meta for Developers', 'link')}. It needs
+        <b>Facebook Login</b> (or Facebook Login for Business) with the Page permissions <code>pages_show_list</code>,
+        <code>pages_read_engagement</code> and <code>pages_manage_posts</code>.</li>
+      <li><b>This app’s return address.</b> While your Meta app is in <b>Development</b> mode, Meta allows a
+        <code>localhost</code> address by itself, so there is nothing to do. Otherwise add it in <b>Facebook Login → Settings →
+        Valid OAuth Redirect URIs</b>:
+        <span class="st-copy"><code>${esc(p.redirect_uri)}</code><button class="btn small" type="button" data-copy="${esc(p.redirect_uri)}">Copy</button></span></li>
+      <li><b>Copy the App ID and App Secret</b> from <b>App settings → Basic</b> into the boxes below. The secret goes to
+        this Mac’s Keychain and is never shown again.</li>
+    </ol>
+    <form id="fb-app-form" class="st-app-form" autocomplete="off">
+      <label>App ID<input id="fb-app-id" name="app_id" inputmode="numeric" value="${esc(p.app?.app_id || '')}" required spellcheck="false"></label>
+      <label>App Secret<input name="app_secret" type="password" required spellcheck="false" autocomplete="new-password"></label>
+      <details ${cid ? 'open' : ''}><summary>My app uses Facebook Login for Business</summary>
+        <label>Configuration ID<input name="config_id" inputmode="numeric" value="${esc(cid)}" spellcheck="false"></label>
+        <p class="muted small">From <b>Facebook Login for Business → Configurations</b>. Its permissions are used instead of the list above.</p>
+      </details>
+      <div class="st-acts"><button class="btn primary" type="submit">Save and check</button>
+        ${p.app ? '<button class="btn" type="button" id="fb-app-cancel">Cancel</button>' : ''}</div>
+    </form>`;
+}
+
+function fbAppCard(p) {
+  const a = p.app;
+  return `<div class="card st-card st-small">
+    <div class="st-line">
+      <span class="st-ic">${icon('lock')}</span>
+      <div class="grow"><h4>Meta app</h4>
+        <p class="muted">${a.name ? `<b>${esc(a.name)}</b> · ` : ''}App ID ${esc(a.app_id)}${a.config_id ? ` · Login for Business configuration ${esc(a.config_id)}` : ''}.
+          Its secret stays in this Mac’s Keychain. Every Page signs in through it.</p></div>
+      <button class="btn small" type="button" id="fb-app-edit">Replace</button>
+      <button class="btn small danger" type="button" id="fb-app-remove">Remove</button>
+    </div>
+    <p class="st-links"><span class="st-copy muted">Return address <code>${esc(p.redirect_uri)}</code>
+      <button class="btn small" type="button" data-copy="${esc(p.redirect_uri)}">Copy</button></span>
+      ${ext(`https://developers.facebook.com/apps/${encodeURIComponent(a.app_id)}/`, 'Open the app', 'link')}
+      ${ext('https://www.facebook.com/settings/?tab=business_tools', 'Apps with access to your Facebook', 'link')}</p>
+  </div>`;
+}
+
+async function fbSaveApp(form) {
+  const f = new FormData(form);
+  const btn = form.querySelector('[type="submit"]');
+  btn.disabled = true;
+  btn.textContent = 'Checking with Facebook…';
+  try {
+    await send('/facebook/app', 'POST', { app_id: f.get('app_id') || '', app_secret: f.get('app_secret') || '', config_id: f.get('config_id') || '' });
+    st.fbForm = false;
+    toast('Meta app saved. Now press Add Pages.');
+    await load();
+  } catch (err) {
+    toast(err.message, true);
+    btn.disabled = false;
+    btn.textContent = 'Save and check';
+  }
+}
+
+async function fbRemoveApp() {
+  if (!(await ask('Remove the Meta app?', 'Its App ID and secret are deleted from this Mac’s Keychain. Your Pages stay listed, but none of them can sign in again until you add the app again.', 'Remove'))) return;
+  try {
+    await send('/facebook/app', 'DELETE');
+    toast('Meta app removed');
+    await load();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function fbRefresh(id) {
+  try {
+    const d = await send(`/facebook/accounts/${id}/refresh`, 'POST');
+    toast(`Refreshed ${d.account.title}`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+  await load();
+}
+
+async function fbRemove(id) {
+  const a = pages().find((x) => x.id === id);
+  if (!(await ask(`Remove ${a.title}?`, 'Its sign-in is removed from this Mac. Posts on Facebook stay. If it is the last Page you connected, Facebook is also told to remove this app’s access for you. You can add it again any time.', 'Remove'))) return;
+  try {
+    await send(`/facebook/accounts/${id}/disconnect`, 'POST');
+    toast(`Removed ${a.title}`);
+    await load();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Copied');
+  } catch {
+    toast('Couldn’t copy: select the address and copy it.', true);
+  }
+}
+
 function laterPanel(p) {
   return `<div class="card st-card">
     <div class="st-head"><span class="mark big" data-site="${p.id}">${glyph(p.id)}</span>
@@ -203,12 +364,12 @@ function choose(id) {
   render();
 }
 
-async function addChannel() {
+async function connect(platform) {
   try {
-    const before = new Map(channels().map((a) => [a.id, a.signed_in_at]));
-    const d = await send('/youtube/connect', 'POST');
+    const before = new Map(accountsOf(platform).map((a) => [a.id, a.signed_in_at]));
+    const d = await send(`/${platform}/connect`, 'POST');
     if (!d.opened) window.open(d.url, '_blank', 'noopener');
-    st.waiting = { url: d.url, since: Date.now(), before };
+    st.waiting = { platform, url: d.url, since: Date.now(), before };
     render();
     watch();
   } catch (err) {
@@ -216,18 +377,19 @@ async function addChannel() {
   }
 }
 
-/* While the sign-in is open: look every 2 s for a channel that is new or signed in again. */
+/* While the sign-in is open: look every 2 s for an account that is new or signed in again. */
 async function watch() {
   clearTimeout(watch.timer);
   const w = st.waiting;
   if (!w) return;
   if (Date.now() - w.since > 15 * 60 * 1000) { st.waiting = null; render(); return; }
   await load();
-  const done = channels().find((a) => !w.before.has(a.id) || (a.signed_in_at && a.signed_in_at !== w.before.get(a.id)));
+  const fresh = accountsOf(w.platform).filter((a) => !w.before.has(a.id) || (a.signed_in_at && a.signed_in_at !== w.before.get(a.id)));
+  const done = fresh[0];
   if (done && st.waiting === w) {
     st.waiting = null;
     render();
-    toast(`${w.before.has(done.id) ? 'Signed in again' : 'Connected'}: ${done.title || done.handle}`);
+    toast(fresh.length > 1 ? `Connected ${fresh.length} Pages` : `${w.before.has(done.id) ? 'Signed in again' : 'Connected'}: ${done.title || done.handle}`);
     return;
   }
   watch.timer = setTimeout(watch, 2000);
@@ -256,6 +418,17 @@ async function sync(id) {
 
 async function syncAll() {
   for (const a of channels().filter((x) => x.status === 'connected')) sync(a.id);
+}
+
+async function fbMain(id) {
+  const a = pages().find((x) => x.id === id);
+  try {
+    await send('/facebook/main', 'PUT', { account_pk: id });
+    toast(`${a?.title || 'This Page'} is the main Page`);
+    await load();
+  } catch (err) {
+    toast(err.message, true);
+  }
 }
 
 async function makeMain(id) {
@@ -322,12 +495,18 @@ document.addEventListener('click', (e) => {
   const t = e.target.closest('button');
   if (!t) return;
   if (t.dataset.platform) choose(t.dataset.platform);
-  else if (t.id === 'add') addChannel();
-  else if (t.dataset.resign) addChannel(); // Google asks which channel: the same one signs in again
+  else if (t.dataset.add) connect(t.dataset.add); // signing in again is the same: the site asks which account
+  else if (t.dataset.fbRefresh) fbRefresh(Number(t.dataset.fbRefresh));
+  else if (t.dataset.fbRemove) fbRemove(Number(t.dataset.fbRemove));
+  else if (t.id === 'fb-app-edit') { st.fbForm = true; render(); $('#fb-app-id')?.focus(); }
+  else if (t.id === 'fb-app-cancel') { st.fbForm = false; render(); }
+  else if (t.id === 'fb-app-remove') fbRemoveApp();
+  else if (t.dataset.copy) copy(t.dataset.copy);
   else if (t.id === 'stop') { st.waiting = null; clearTimeout(watch.timer); render(); }
   else if (t.dataset.sync) sync(Number(t.dataset.sync));
   else if (t.id === 'sync-all') syncAll();
   else if (t.dataset.main) makeMain(Number(t.dataset.main));
+  else if (t.dataset.fbMain) fbMain(Number(t.dataset.fbMain));
   else if (t.dataset.remove) remove(Number(t.dataset.remove));
   else if (t.id === 'main-edit') { st.editMain = true; render(); $('#main-input')?.focus(); }
   else if (t.id === 'main-cancel') { st.editMain = false; render(); }
@@ -335,9 +514,8 @@ document.addEventListener('click', (e) => {
   else if (t.id === 'client-remove') removeClient();
 });
 document.addEventListener('submit', (e) => {
-  if (e.target.id !== 'main-form') return;
-  e.preventDefault();
-  saveMain($('#main-input').value);
+  if (e.target.id === 'main-form') { e.preventDefault(); saveMain($('#main-input').value); }
+  if (e.target.id === 'fb-app-form') { e.preventDefault(); fbSaveApp(e.target); }
 });
 $('#client-file').addEventListener('change', (e) => { useClientFile(e.target.files[0]); e.target.value = ''; });
 document.addEventListener('keydown', (e) => {

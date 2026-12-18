@@ -1,4 +1,4 @@
-"""Sync with YouTube: read a channel's current state into the app. It only ever reads from YouTube.
+"""Sync with YouTube or Facebook: read a channel's or a Page's current state into the app. It only ever reads.
 
 One sync reads the channel's details, the list of its videos, and each video's real state: title, visibility,
 scheduled time, views, likes and comments; then the channel's playlists and the videos in them. Every video uploaded from here is asked for by its id as well, so one that
@@ -7,6 +7,9 @@ internet, quota used up) leaves the last good copy as it was.
 
 A sync costs 1 quota unit for the channel, 2 for every 50 videos, 1 for the list of playlists and 1 for each playlist
 (1 more per 50 videos in it), of the project's 10,000 a day.
+
+A Facebook Page's sync reads the Page (name, picture, followers, category), the ids of its reels and its videos with
+their state, views, likes and comments: 1 call, plus 1 for every 100 reels and 1 for every 100 videos.
 """
 
 import logging
@@ -14,7 +17,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import store, youtube
+from . import facebook, store, youtube
 
 log = logging.getLogger("platforms.sync")
 
@@ -160,6 +163,9 @@ class SyncRunner:
         account = store.get_account(pk)
         if not account or account["status"] != "connected":
             return
+        if account["platform"] == facebook.PLATFORM:
+            self.run_facebook(pk, account)
+            return
         started, calls = time.time(), 0
         try:
             self._step(pk, "channel")
@@ -227,3 +233,53 @@ class SyncRunner:
                            result):
             log.info("synced %s: %d videos, %d playlists, %d changes, %d requests", account["account_id"], len(found),
                      len(lists), len(result["changes"]), calls)
+
+    def run_facebook(self, pk: int, account: dict) -> None:
+        """A Page: its details, which videos are reels, then every video (newest first)."""
+        started, calls = time.time(), 0
+        try:
+            token = facebook.page_token(account)
+            self._step(pk, "channel")
+            calls += 1
+            page = facebook.page_details(account, token)
+            before = {v["id"]: v for v in store.videos(pk)}
+
+            self._step(pk, "list")
+            reels, after = set(), None
+            while len(reels) < MAX_VIDEOS:
+                calls += 1
+                got, after = facebook.reel_ids(account, token, after)
+                reels |= got
+                self._step(pk, "list", len(reels))
+                if not after:
+                    break
+
+            found, after, whole = {}, None, False
+            while len(found) < MAX_VIDEOS:
+                self._step(pk, "videos", len(found))
+                calls += 1
+                got, after = facebook.videos_page(account, token, reels, after)
+                found.update({v["id"]: v for v in got})
+                if not after:
+                    whole = True
+                    break
+        except facebook.FacebookError as e:
+            kind = "sign_in" if isinstance(e, facebook.NeedsSignIn) else "quota" if e.code in facebook.RATE_LIMIT \
+                else "offline" if not e.status else "other"
+            text = ("Facebook says this app made too many calls for now. Wait an hour, then sync again."
+                    if kind == "quota" else e.message)
+            log.warning("sync of Page %s failed: %s", account["account_id"], text)
+            store.save_failed_sync(pk, started, calls, text, kind)
+            return
+        self._step(pk, "saving")
+        # only a list read to its end says what is gone; a cut-off one (MAX_VIDEOS) keeps the older ones as they were
+        gone = {vid for vid in before if vid not in found} if whole else set()
+        result = compare(before, {}, found, gone, first=store.synced_at(pk) is None)
+        result["reels"] = sum(1 for v in found.values() if v["kind"] == "reel")
+        page["video_count"] = len(found) if whole else max(len(found), account["video_count"] or 0)
+        page["views"] = sum(v["views"] or 0 for v in found.values())
+        if page["followers"] is not None and account["followers"] is not None:
+            result["followers"] = page["followers"] - account["followers"]
+        if store.save_sync(pk, page, list(found.values()), sorted(gone), set(), [], started, calls, result):
+            log.info("synced Page %s: %d videos (%d reels), %d changes, %d requests", account["account_id"],
+                     len(found), result["reels"], len(result["changes"]), calls)

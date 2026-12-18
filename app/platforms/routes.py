@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from .. import config, media
 from ..folders import places
 from ..reelgen import store as reel_store
-from . import details, facebook, schedule, store, youtube
+from . import details, facebook, match, schedule, store, youtube
 from . import sync as yt_sync
 from .worker import UploadWorker
 
@@ -61,10 +61,21 @@ def _with_progress(up: dict) -> dict:
     cur = worker.current
     if cur and cur["id"] == up["id"]:
         up["bytes_sent"] = max(up["bytes_sent"], cur.get("bytes_sent", 0))
-    up["url"] = f"https://www.youtube.com/watch?v={up['video_id']}" if up.get("video_id") else None
-    up["studio_url"] = f"https://studio.youtube.com/video/{up['video_id']}/edit" if up.get("video_id") else None
+    up["url"], up["studio_url"] = _links(up)
     up.pop("session_url", None)
     return up
+
+
+def _links(up: dict) -> tuple[str | None, str | None]:
+    """Where an upload is on its platform: (watch, manage)."""
+    vid = up.get("video_id")
+    if not vid:
+        return None, None
+    a = store.get_account(up["account_id"]) or {}
+    if a.get("platform") == facebook.PLATFORM:
+        page = a["account_id"]
+        return f"https://www.facebook.com/reel/{vid}", f"https://business.facebook.com/latest/posts/published_posts?asset_id={page}"
+    return f"https://www.youtube.com/watch?v={vid}", f"https://studio.youtube.com/video/{vid}/edit"
 
 
 # ---------- overview ----------
@@ -335,10 +346,118 @@ def facebook_library(account_pk: int):
     """The Page's videos and reels (newest first) as Facebook had them at the last sync. No call to Facebook."""
     a = _fb_account(account_pk)
     page = f"https://business.facebook.com/latest/posts/published_posts?asset_id={a['account_id']}"
+    links = store.video_files(account_pk)
+    pool = {f.checksum: f for f in match.files()} if links else {}
     return {"synced_at": store.synced_at(account_pk),
-            "items": [{**v, "state": yt_sync.state_of(v),
+            "items": [{**v, "state": yt_sync.state_of(v), "file": _file_of(links.get((account_pk, v["id"])), pool),
                        "url": v["url"] or f"https://www.facebook.com/{v['id']}", "studio_url": page}
                       for v in store.videos(account_pk)]}
+
+
+def _file_of(link: dict | None, pool: dict) -> dict | None:
+    """The file on this Mac a video is, as the page shows it: None when not looked for or not found yet."""
+    if not link:
+        return None
+    if link["how"] == "none":
+        return {"how": "none"}
+    f = pool.get(link["checksum"])
+    return {"how": link["how"], "checksum": link["checksum"], "project_id": link["project_id"] or (f and f.project_id),
+            "name": f.name if f else None, "path": f.path if f else None, "reel": f.reel if f else None,
+            "gone": f is None}
+
+
+@router.get("/facebook/accounts/{account_pk}/videos/{video_id}/files")
+def facebook_video_files(account_pk: int, video_id: str):
+    """The files on this Mac that could be this video (about as long; the likeliest first), and the one it is now."""
+    _fb_account(account_pk)
+    v = next((x for x in store.videos(account_pk) if x["id"] == video_id), None)
+    if not v:
+        raise HTTPException(404, "That video isn't on this Page (sync it first).")
+    pool = match.files()
+    cands = match.candidates(v, pool, gap=2.0)[:8]
+    now = _file_of(store.video_files(account_pk).get((account_pk, video_id)), {f.checksum: f for f in pool})
+    return {"file": now, "items": [{"checksum": f.checksum, "name": f.name, "path": f.path, "duration": f.duration,
+                                    "reel": f.reel, "project_id": f.project_id, "words": n, "gap": round(gap, 2)}
+                                   for n, gap, f in cands]}
+
+
+class VideoFileBody(BaseModel):
+    checksum: str | None = Field(default=None, max_length=128)  # None: none of these files is this video
+
+
+@router.put("/facebook/accounts/{account_pk}/videos/{video_id}/file")
+def facebook_video_file(account_pk: int, video_id: str, body: VideoFileBody):
+    """Say by hand which file on this Mac a video is (or that it is none of them). A later match won't change it."""
+    _fb_account(account_pk)
+    if not any(x["id"] == video_id for x in store.videos(account_pk)):
+        raise HTTPException(404, "That video isn't on this Page (sync it first).")
+    if body.checksum is None:
+        store.link_video(account_pk, video_id, None, None, "none")
+    else:
+        f = next((x for x in match.files() if x.checksum == body.checksum), None)
+        if not f:
+            raise HTTPException(404, "That file isn't on this Mac any more (Exported Items lists the ones it knows).")
+        store.link_video(account_pk, video_id, f.checksum, f.project_id, "hand")
+    return facebook_video_files(account_pk, video_id)
+
+
+@router.post("/facebook/accounts/{account_pk}/match")
+def facebook_match(account_pk: int):
+    """Look again for the files of this Page's videos that have none yet (after adding a folder in Exported Items)."""
+    _fb_account(account_pk)
+    return match.link_account(account_pk)
+
+
+class FacebookUploadBody(BaseModel):
+    file_path: str = Field(max_length=4096)
+    description: str = Field(default="", max_length=10_000)  # the caption: hashtags go here
+    title: str = Field(default="", max_length=255)
+    when: str = "now"                # now | scheduled | draft
+    publish_at: str | None = None    # with "scheduled": ISO time with offset, 15 minutes to 29 days ahead
+    reel_export_id: int | None = None
+    project_id: int | None = None
+
+
+@router.post("/facebook/accounts/{account_pk}/uploads")
+def facebook_upload(account_pk: int, body: FacebookUploadBody):
+    """Queue a reel for a Page: it is sent, then published now, at publish_at, or kept as a draft (worker.py)."""
+    a = _fb_account(account_pk)
+    if a["status"] != "connected":
+        raise HTTPException(409, a.get("status_note") or "Sign in to this Page again first.")
+    if body.when not in ("now", "scheduled", "draft"):
+        raise HTTPException(400, "Choose when it goes up: now, at a time, or as a draft.")
+    path = Path(body.file_path).expanduser()
+    if not path.is_file() or path.suffix.lower() not in config.VIDEO_EXTENSIONS:
+        raise HTTPException(400, "Choose a video file (.mp4, .mov, …) that is still there.")
+    size = path.stat().st_size
+    if not 0 < size <= MAX_FILE:
+        raise HTTPException(400, "The file is empty or too big.")
+    try:
+        length = float(media.probe(path).get("duration") or 0)
+    except Exception:
+        length = 0
+    if length and not facebook.REEL_MIN <= length <= facebook.REEL_MAX + 0.5:
+        raise HTTPException(400, f"Facebook takes reels of {facebook.REEL_MIN} to {facebook.REEL_MAX} seconds through "
+                                 f"the API; this video is {round(length)} seconds. Post a longer one in Meta Business Suite.")
+    publish_at = _publish_time(body.publish_at, facebook.SCHEDULE_MAX, "29 days") if body.when == "scheduled" else None
+    if body.when == "scheduled" and not publish_at:
+        raise HTTPException(400, "Pick the time it goes up.")
+    if facebook.posted_today(account_pk) >= facebook.POSTS_A_DAY:
+        raise HTTPException(429, f"Facebook lets an app post {facebook.POSTS_A_DAY} reels a day to a Page, and this Page "
+                                 "has had that many in the last 24 hours. Schedule this one for tomorrow instead.")
+    try:
+        fp = media.fingerprint(path)
+    except OSError:
+        fp = None
+    text = body.description.strip()
+    title = body.title.strip() or (text.splitlines()[0][:100] if text else path.stem)
+    up_id = store.add_upload(a["id"], {
+        "file_path": str(path), "file_name": path.name, "file_size": size, "fingerprint": fp, "title": title,
+        "description": text, "privacy": "draft" if body.when == "draft" else "private" if publish_at else "public",
+        "reel_export_id": body.reel_export_id, "project_id": _reel_of(path, fp, body.project_id),
+        "publish_at": publish_at})
+    worker.wake()
+    return _with_progress(store.get_upload(up_id))
 
 
 @router.get("/accounts/{account_pk}/stats")
@@ -472,7 +591,7 @@ SCHEDULE_MIN = 15 * 60       # YouTube wants a scheduled time in the future; lea
 SCHEDULE_MAX = 180 * 86400   # and not too far ahead
 
 
-def _publish_time(text: str | None) -> float | None:
+def _publish_time(text: str | None, most: float = SCHEDULE_MAX, most_text: str = "6 months") -> float | None:
     if not text:
         return None
     from datetime import datetime
@@ -486,8 +605,8 @@ def _publish_time(text: str | None) -> float | None:
     import time as _time
     if t < _time.time() + SCHEDULE_MIN:
         raise HTTPException(400, "Pick a time at least 15 minutes from now, so the video can upload and process first.")
-    if t > _time.time() + SCHEDULE_MAX:
-        raise HTTPException(400, "Pick a time within the next 6 months.")
+    if t > _time.time() + most:
+        raise HTTPException(400, f"Pick a time within the next {most_text}.")
     return t
 
 
@@ -630,18 +749,31 @@ def reel_map():
         item = {"upload_id": up["id"], "platform": a.get("platform", "youtube"), "account_id": up["account_id"],
                 "account": a.get("title") or a.get("handle"), "handle": a.get("handle"), "status": up["status"],
                 "privacy": up["privacy"], "state": real.get((up["account_id"], up.get("video_id"))), "title": up["title"], "video_id": up.get("video_id"),
-                "url": f"https://www.youtube.com/watch?v={up['video_id']}" if up.get("video_id") else None,
+                "url": _links(up)[0],
                 "thumbnail_status": up.get("thumbnail_status"), "thumbnail_error": up.get("thumbnail_error"),
                 "error": up.get("error"), "at": up.get("finished_at") or up["created_at"], "file_name": up["file_name"]}
         if pid in reels:  # a video deleted on YouTube is listed apart: the reel isn't there any more
             reels[pid]["removed" if item["state"] == "removed" else "uploads"].append(item)
         else:
             other.append(item)
+    # reels on a Page that were posted some other way, found by match.py (or picked by hand)
+    sent = {(u["account_id"], u.get("video_id")) for u in ups}
+    videos = {(v["account_id"], v["id"]): v for v in store.videos()}
+    for (pk, vid), link in store.video_files().items():
+        a, v = accounts.get(pk), videos.get((pk, vid))
+        if link["how"] in ("upload", "none") or (pk, vid) in sent or not a or not v or link["project_id"] not in reels:
+            continue
+        reels[link["project_id"]]["uploads"].append({
+            "upload_id": None, "platform": a["platform"], "account_id": pk, "account": a.get("title") or a.get("handle"),
+            "handle": a.get("handle"), "status": "done", "privacy": v["privacy"], "state": yt_sync.state_of(v),
+            "title": v["title"], "video_id": vid, "url": v.get("url"), "thumbnail_status": None, "thumbnail_error": None,
+            "error": None, "at": yt_sync.timestamp(v["published_at"]) or link["linked_at"], "file_name": None,
+            "found": link["how"]})
     channels = [{"id": a["id"], "platform": a["platform"], "title": a.get("title"), "handle": a.get("handle"),
-                 "thumbnail": a.get("thumbnail"), "status": a["status"]} for a in accounts.values()]
-    channels = [c for c in channels if c["platform"] == youtube.PLATFORM]  # the others take no uploads yet
-    platforms = [{"id": "youtube", "name": "YouTube", "ready": True},
-                 *({"id": c["id"], "name": c["name"], "ready": False} for c in [{"id": "facebook", "name": "Facebook"}, *COMING])]
+                 "thumbnail": a.get("thumbnail"), "status": a["status"]} for a in accounts.values()
+                if a["platform"] in (youtube.PLATFORM, facebook.PLATFORM)]
+    platforms = [{"id": "youtube", "name": "YouTube", "ready": True}, {"id": "facebook", "name": "Facebook", "ready": True},
+                 *({"id": c["id"], "name": c["name"], "ready": False} for c in COMING)]
     return {"channels": channels, "platforms": platforms,
             "reels": sorted(reels.values(), key=lambda r: (not r["uploads"], -(r["updated_at"] or 0))), "other": other}
 
@@ -807,7 +939,7 @@ def upload_plan(tz: str = "UTC", audience: str = schedule.DEFAULT_AUDIENCE, days
     taken = None
     if account is not None and not same and not mine:
         try:
-            taken = [i["publish_at"] for i in scheduled(account)["items"]]
+            taken = [i["publish_at"] for i in _scheduled(account)["items"]]
         except HTTPException:
             taken = None  # not a channel (any more): plan as for an empty day
     return schedule.plan(tz, audience, days, per_day=per_day, same=same, mine=mine, taken=taken)
@@ -815,12 +947,25 @@ def upload_plan(tz: str = "UTC", audience: str = schedule.DEFAULT_AUDIENCE, days
 
 @router.get("/youtube/accounts/{account_pk}/scheduled")
 def scheduled(account_pk: int):
+    _account(account_pk)
+    return _scheduled(account_pk)
+
+
+@router.get("/facebook/accounts/{account_pk}/scheduled")
+def facebook_scheduled(account_pk: int):
+    """What is scheduled on this Page: the reels from here and the ones scheduled in Meta Business Suite."""
+    _fb_account(account_pk)
+    return _scheduled(account_pk)
+
+
+def _scheduled(account_pk: int) -> dict:
     """What is scheduled to go public on this channel, to mark the planner's times that are taken: the uploads from
     here, and the videos scheduled in YouTube Studio that the last sync found. `state` says how each stands now:
     scheduled, public (its time came), late (its time came but YouTube kept it private), processing, or queued,
     uploading, failed (an upload from here that isn't on YouTube yet)."""
     import time as _time
-    _account(account_pk)
+    if not store.get_account(account_pk):
+        raise HTTPException(404, "That account isn't connected here.")
     since = _time.time() - 86400
     real = {v["id"]: v for v in store.videos(account_pk)}
     items = []

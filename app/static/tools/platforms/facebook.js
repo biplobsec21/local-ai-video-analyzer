@@ -1,11 +1,15 @@
 /* Platforms → Facebook: each connected Page with its videos and reels as the last sync found them (app/platforms/sync.py),
-   and how they are doing, from the numbers kept at each sync (one row a day). It looks like the YouTube view and only
-   reads: Pages are added and removed in Settings, and posting to them is the next step. A video, the last sync and the
-   Page's settings open in the side panel (util.js). Its controls use data-fb-* names, apart from YouTube's. */
+   how they are doing, from the numbers kept at each sync (one row a day), and its best times to post (plan.js). It looks
+   like the YouTube view: "Post a reel" opens the panel in fbpost.js, and each video shows which file on this Mac it is
+   (app/platforms/match.py finds the ones posted some other way). Pages are added and removed in Settings. A video, the
+   last sync and the Page's settings open in the side panel (util.js). Its controls use data-fb-* names, apart from
+   YouTube's. */
 import { esc } from '../../shared/html.js';
 import { $, ago, api, count, ext, glyph, icon, openSide, paint, plural, renderSide, secs, send, sideKind, toast, when } from './util.js';
+import { bindPost, loadUploads, openPost, stopUploads, uploadsCard } from './fbpost.js';
+import { loadPlan, planCard } from './plan.js';
 
-const VIEWS = [['videos', 'Videos & reels'], ['growth', 'Performance']];
+const VIEWS = [['videos', 'Videos & reels'], ['times', 'Best times'], ['growth', 'Performance']];
 const PAGE = 40; // rows shown at first
 const STALE = 6 * 3600; // opening a Page synced longer ago than this syncs it by itself
 const SETTINGS = '/settings#facebook';
@@ -16,7 +20,7 @@ const fb = {
   pages: [],
   page: null,
   selected: Number(localStorage.getItem('pfFbPage')) || null,
-  view: localStorage.getItem('pfFbView') === 'growth' ? 'growth' : 'videos',
+  view: ['growth', 'times'].includes(localStorage.getItem('pfFbView')) ? localStorage.getItem('pfFbView') : 'videos',
   drawn: '', // which Page is on screen
   items: null, // null = loading
   sync: null, // { running, synced_at, history }
@@ -28,7 +32,7 @@ const fb = {
   shown: PAGE,
   metric: 'followers', // the chart
 };
-let deps = { onPages: () => {} };
+let deps = { onPages: () => {}, pickFile: () => {} };
 let opened = false; // the main Page opens first, once; after that the one picked stays
 
 /* ---------- states, in Facebook's words ---------- */
@@ -78,6 +82,9 @@ export function setFacebook(platform) {
   if (pick) localStorage.setItem('pfFbPage', String(pick.id));
 }
 export const facebookPages = () => fb.pages;
+export const facebookPage = () => fb.page;
+/* Post a reel to the Page on screen (or `page`): at a time, with a file (from Exported Items, Best times). */
+export function postReel(opts = {}) { openPost(opts); }
 
 export function renderFacebook() {
   const el = $('#panel');
@@ -99,7 +106,7 @@ export function renderFacebook() {
   renderGrowth();
   renderSide();
 }
-export function leaveFacebook() { fb.drawn = ''; clearTimeout(follow.timer); }
+export function leaveFacebook() { fb.drawn = ''; clearTimeout(follow.timer); stopUploads(); }
 
 function emptyPanel() {
   const app = fb.platform?.app;
@@ -118,6 +125,7 @@ function pageView() {
       ${VIEWS.map(([id, name]) => `<button type="button" role="tab" id="fb-tab-${id}" data-fb-view="${id}" aria-controls="fb-view-${id}">${name}</button>`).join('')}
     </div>
     <div id="fb-view-videos" class="view" role="tabpanel" aria-labelledby="fb-tab-videos">
+      ${uploadsCard()}
       <div class="card lib">
         <div id="fb-bar" class="lib-bar" hidden>
           <div id="fb-filters" class="chips" role="group" aria-label="Show"></div>
@@ -129,6 +137,10 @@ function pageView() {
         <div id="fb-list"></div>
       </div>
     </div>
+    <div id="fb-view-times" class="view" role="tabpanel" aria-labelledby="fb-tab-times" hidden>
+      <p class="fb-times-note muted small">${icon('clock')} Worked out like YouTube Shorts’ best times: when your audience is awake and scrolling, with the
+        Islamic and other occasions of each day. Pick who watches this Page under Audience. Press a time to schedule a reel for it.</p>
+      ${planCard()}</div>
     <div id="fb-view-growth" class="view" role="tabpanel" aria-labelledby="fb-tab-growth" hidden><div id="fb-growth" class="fb-growth"></div></div>`;
 }
 
@@ -142,6 +154,7 @@ function showView(v) {
     tab.tabIndex = id === v ? 0 : -1;
     $(`#fb-view-${id}`).hidden = id !== v;
   }
+  if (v === 'times' && fb.page) loadPlan(fb.page);
 }
 
 const pic = (a, cls) => (a.thumbnail
@@ -180,7 +193,9 @@ function renderHero() {
   fb.items ? `${fact(reels, 'reel', 'reels')}${fact(list.length - reels, 'video', 'videos')}` : fact(a.video_count, 'video', 'videos')}${fact(a.views, 'view', 'views')}</p>
     </div>
     <div class="acts">
-      <button class="btn primary" data-fb-sync data-k="fb-hero-sync" type="button" ${off || busy ? 'disabled' : ''} title="Read this Page from Facebook again. Nothing on Facebook changes.">
+      <button class="btn primary" data-fb-post data-k="fb-hero-post" type="button" ${off ? 'disabled' : ''} title="Post a reel to this Page: now, at a time, or as a draft">
+        ${icon('up')} <span>Post a reel</span></button>
+      <button class="btn" data-fb-sync data-k="fb-hero-sync" type="button" ${off || busy ? 'disabled' : ''} title="Read this Page from Facebook again. Nothing on Facebook changes.">
         ${busy ? '<span class="spin" aria-hidden="true"></span> Syncing…' : `${icon('refresh')} <span>Sync<span class="wide-only"> with Facebook</span></span>`}</button>
       <button class="btn icon-only" data-side="fb-page" data-k="fb-hero-set" type="button" title="Page settings" aria-label="Page settings">${icon('gear')}</button>
     </div>
@@ -248,11 +263,59 @@ function rowView(r) {
   return `<li><button type="button" class="vrow" data-fb-video="${esc(r.id)}" data-k="fv-${esc(r.id)}">
       <span class="vpic fb-pic">${r.thumbnail ? `<img src="${esc(r.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-fb-img>` : icon('img')}
         <span class="fb-kind ${r.kind === 'reel' ? 'is-reel' : ''}">${kindName(r)}</span></span>
-      <span class="vtext"><b>${esc(titleOf(r))}</b><small>${bits.map(esc).join(' · ')}</small>${g ? `<span class="vnote fb-up">+${count(g)} views this week</span>` : ''}</span>
+      <span class="vtext"><b>${esc(titleOf(r))}</b><small>${bits.map(esc).join(' · ')}</small>${g ? `<span class="vnote fb-up">+${count(g)} views this week</span>` : ''}${fileChip(r)}</span>
       ${pill(r.state)}
       <span class="vviews" title="Views">${r.views == null ? '' : `${icon('eye')}${count(r.views)}<span class="sr"> views</span>`}</span>
       <span class="vgo">${icon('next')}</span>
     </button></li>`;
+}
+
+/* Which file on this Mac the video is (match.py): posted from here, found, or picked by hand. */
+const HOW = { upload: 'Posted from this app', match: 'Found by its length and words', hand: 'You picked it' };
+function fileChip(r) {
+  const f = r.file;
+  if (!f || f.how === 'none' || !f.name) return '';
+  return `<span class="vnote fb-file" title="${esc(`${HOW[f.how] || ''}: ${f.path || ''}`)}">${icon('file')}${esc(f.reel || f.name)}</span>`;
+}
+
+function fileSection(r) {
+  const f = r.file;
+  const box = fb.files?.id === r.id ? fb.files : null;
+  const now = !f ? '<p class="muted small">Not matched to a file on this Mac yet. The next sync looks again, or pick it here.</p>'
+    : f.how === 'none' ? '<p class="muted small">You said none of the files on this Mac is this video.</p>'
+      : f.gone ? '<p class="muted small">Its file isn’t on this Mac any more (or its folder was taken off Exported Items).</p>'
+        : `<p class="fb-file-now">${icon('file')}<span><b>${esc(f.name)}</b>${f.reel ? `<small>Reel: ${esc(f.reel)}</small>` : ''}<small class="muted">${esc(HOW[f.how] || '')}</small></span></p>`;
+  const list = !box ? `<button class="btn small" type="button" data-fb-files="${esc(r.id)}">${f && f.how !== 'none' ? 'Change' : 'Find its file'}</button>`
+    : box.items === null ? '<p class="muted small"><span class="spin"></span> Looking for files about as long…</p>'
+      : `<div class="fb-cands" role="group" aria-label="Files about as long as this video">${box.items.length ? box.items.map((c) => `<button type="button" class="fb-cand ${f?.checksum === c.checksum ? 'on' : ''}" data-fb-link="${esc(c.checksum)}">
+          <b>${esc(c.name)}</b><small>${[c.reel ? `Reel: ${c.reel}` : '', secs(c.duration), c.gap ? `${c.gap}s off` : 'same length', c.words ? plural(c.words, 'word') + ' in common' : ''].filter(Boolean).map(esc).join(' · ')}</small></button>`).join('')
+        : '<p class="muted small">No file on this Mac is about as long. Add its folder in Exported Items.</p>'}
+        <button type="button" class="btn small ghost" data-fb-link="">None of these</button></div>`;
+  return `<section><h3>On this Mac</h3>${now}${list}</section>`;
+}
+
+async function findFiles(id) {
+  fb.files = { id, items: null };
+  renderSide();
+  try {
+    const d = await api(`/facebook/accounts/${fb.page.id}/videos/${encodeURIComponent(id)}/files`);
+    if (fb.files?.id === id) fb.files.items = d.items;
+  } catch (err) { toast(err.message, true); fb.files = null; }
+  renderSide();
+}
+
+async function linkFile(checksum) {
+  const id = fb.files?.id;
+  if (!id) return;
+  try {
+    const d = await send(`/facebook/accounts/${fb.page.id}/videos/${encodeURIComponent(id)}/file`, 'PUT', { checksum: checksum || null });
+    const r = (fb.items || []).find((x) => x.id === id);
+    if (r) r.file = d.file;
+    fb.files = null;
+    toast(checksum ? 'Saved: this video is that file' : 'Saved: none of these files');
+    renderList();
+    renderSide();
+  } catch (err) { toast(err.message, true); }
 }
 
 sideKind('fb-video', (id) => {
@@ -276,6 +339,7 @@ sideKind('fb-video', (id) => {
       ${fact(r.state === 'public' ? 'Posted' : 'Added', r.published_at ? esc(when(r.published_at)) : '')}
       ${fact('Checked', ago(r.synced_at))}
     </dl></section>
+    ${fileSection(r)}
     ${r.description ? `<section><h3>Text</h3><p class="fb-text">${esc(r.description)}</p></section>` : ''}` };
 });
 
@@ -504,7 +568,9 @@ sideKind('fb-page', () => {
     : `<p class="muted">The main Page is listed first and opens first when you come to Facebook here.${fb.pages.some((x) => x.main) ? ` Now: <b>${esc(fb.pages.find((x) => x.main).title)}</b>.` : ''}</p>
         <div class="side-acts"><button type="button" class="btn small primary" data-fb-main="${a.id}" data-k="fb-main">Make main</button></div>`}</section>
     <section><h3>On Facebook</h3><div class="side-acts">${ext(a.url, 'Open the Page', 'btn')}${ext(suite(a), 'Business Suite', 'btn')}${ext(suite(a, 'insights/'), 'Insights', 'btn')}</div></section>
-    <section><h3>Posting</h3><p class="muted">Posting reels to this Page from here is the next step being built. Until then this view only reads from Facebook.</p></section>` };
+    <section><h3>Posting</h3><p class="muted">Reels go up public on the Page, now, at a time (15 minutes to 29 days ahead) or as a draft.
+      Facebook takes reels of 3 to 90 seconds from apps, and up to 30 a day per Page.</p>
+      <button class="btn small primary" type="button" data-fb-post ${a.status === 'connected' ? '' : 'disabled'}>${icon('up')} Post a reel</button></section>` };
 });
 
 async function startSync(quiet = false) {
@@ -592,6 +658,8 @@ async function openPage(page) {
   }
   if (fb.page?.id !== page.id) return;
   fb.sync = s;
+  loadUploads();
+  if (fb.view === 'times') loadPlan(page);
   await loadItems();
   if (fb.page?.id !== page.id) return;
   redraw();
@@ -625,13 +693,19 @@ function selectPage(id) {
 /* ---------- events ---------- */
 export function bindFacebook(d) {
   deps = { ...deps, ...d };
+  // a reel sent: read the Page again a little later, so it shows in the list
+  bindPost({ pickFile: (cb) => deps.pickFile(cb), pages: () => fb.pages, page: () => fb.page,
+    onDone: () => setTimeout(() => { if (fb.page && !fb.sync?.running) startSync(true); }, 4000) });
   document.addEventListener('click', (e) => {
     const t = e.target.closest('button');
     if (!t) return;
     if (t.dataset.fbPage) selectPage(Number(t.dataset.fbPage));
     else if (t.dataset.fbView) showView(t.dataset.fbView);
     else if (t.dataset.fbMain !== undefined) makeMain(t.dataset.fbMain ? Number(t.dataset.fbMain) : null);
-    else if (t.dataset.fbVideo) openSide('fb-video', t.dataset.fbVideo);
+    else if (t.dataset.fbVideo) { fb.files = null; openSide('fb-video', t.dataset.fbVideo); }
+    else if (t.dataset.fbPost !== undefined) openPost();
+    else if (t.dataset.fbFiles) findFiles(t.dataset.fbFiles);
+    else if (t.dataset.fbLink !== undefined) linkFile(t.dataset.fbLink);
     else if (t.dataset.fbFilter) {
       fb.filter = t.dataset.fbFilter;
       if (t.dataset.fbClear !== undefined) fb.q = '';

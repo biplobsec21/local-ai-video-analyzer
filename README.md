@@ -316,7 +316,7 @@ the permissions `pages_show_list`, `pages_read_engagement` and `pages_manage_pos
    again*). **Refresh** reads a Page again; **Remove** forgets it, and removing the last Page also tells Facebook to
    take away the app's access.
 
-Connected Pages show on the Platforms page under **Facebook**; posting reels to them from there is the next step.
+Connected Pages show on the Platforms page under **Facebook**, where you post reels to them too.
 Instagram and TikTok have cards that say what
 connecting them will need. The first YouTube set-up, with its step-by-step guide, is on the Platforms page.
 
@@ -1040,17 +1040,40 @@ API under `/api/exported-items`; the tests are `tests/test_exported.py`.
 ### Platforms
 
 Connect your channels, upload to them from this Mac and follow what is on them. YouTube works now; Facebook Pages
-connect in Settings and are shown here (posting to them comes next); TikTok and Instagram are listed as coming soon.
+connect in Settings and take reels from here too; TikTok and Instagram are listed as coming soon.
 **YouTube** and **Facebook** at the top right switch between the two (`/platforms?site=facebook` opens Facebook).
 
 **Facebook.** Your Pages are in a row at the top: the main Page first (it also opens first), then the most followed.
 **Make main** is in a Page's settings here and on its row in Settings. A Page's card shows its cover, category,
 followers, reels, videos and views, with **Sync with Facebook** (it only reads) and the Page's settings (its sign-in,
-links to the Page, Business Suite and Insights). It syncs by itself when opened after 6 hours. Two views:
+links to the Page, Business Suite and Insights). It syncs by itself when opened after 6 hours.
+
+**Post a reel** opens a panel from the right, like YouTube's upload panel: pick one of your latest Reel Generator
+reels or any video on this Mac, and the caption and title come from the reel's SEO (its other captions are a click
+away). Then **Post now**, **Schedule** (the Page's best times are one click; any time 15 minutes to 29 days ahead)
+or **Save as draft**. The upload queue sends it in the background (a cut-off upload carries on from where it
+stopped) and Facebook publishes it; **Reels on their way** above the list shows the progress, with Cancel and Try
+again, and the Page syncs by itself once a reel is up. Meta's limits are checked first: reels of 3 to 90 seconds,
+and 30 a day per Page from apps. Reels go up public; Facebook picks the cover from the video. Exported Items has
+**Post reel** for each Page too.
+
+Each video also says which file on this Mac it is. Reels posted from here are known; for the ones posted some other
+way (by hand in Meta Business Suite, say), each sync looks for the file in Exported Items' list that is as long
+(within a second) and shares at least three words of its caption with the file's name, YouTube title or reel
+(`app/platforms/match.py`). Of several exports of one reel, the one with "facebook" in its name wins; when two
+different files fit as well, or two videos fit one file, nothing is guessed. Open a video and press **Find its file**
+(or **Change**) to pick it yourself from the files about as long, or say **None of these**; a later sync never undoes
+what you picked. The reels found this way show in Exported Items, on the map of where each reel is, and in
+the upload panel's "Already up" note.
+
+Three views:
 
 - **Videos & reels**: every reel and video on the Page with its state (*Published*, *Not posted*, *Scheduled*,
   *Processing*, *Failed*), views, likes and comments, and the views it gained this week. Filter, search (press `/`)
   and sort (newest, most views, most views this week, most likes…); click one for its details and text.
+- **Best times**: the same planner as YouTube's (below), for this Page: its own audience, the reels already
+  scheduled on it (from here or Meta Business Suite) counted in, and a time clicked opens **Post a reel** set to it.
+  What's trending on YouTube is read through your YouTube channel.
 - **Performance**: followers, views in the last 7 days, average views of a reel, and likes and comments; a chart of
   followers or views over time (hover for a day's number, or show it as a table); the most watched this week; and
   reels against videos. The app keeps one set of numbers a day, at each sync, so the chart fills in day by day.
@@ -1194,7 +1217,11 @@ next to a video), `syncs` (the last 20 syncs of each channel and
 what changed), `account_stats` (one row a day per channel or Page: followers, videos and views),
 `video_stats` (one row a day per video: views, likes and comments, kept 120 days) and `settings` (the channel
 address you expect). Facebook Pages are `accounts` too (`platform` = `facebook`, with their `category` and `cover`),
-and their videos are in `videos` with `kind` (reel or video), `url` and `description`. `app/platforms/sync.py` does the syncing. Sources: YouTube Data API
+and their videos are in `videos` with `kind` (reel or video), `url`, `description` and their exact length. Reels
+posted to a Page are `uploads` too (`privacy` public, `draft`, or private with `publish_at`; `session_url` holds
+Facebook's id for a reel still being sent). `video_files` says which file on this Mac each video on a channel or
+Page is: its checksum (as in Exported Items), the reel (`project_id`) and how it was found (`upload`, `match`, `hand`,
+or `none` when you said none of them). `app/platforms/sync.py` does the syncing. Sources: YouTube Data API
 [thumbnails.set](https://developers.google.com/youtube/v3/docs/thumbnails/set) and YouTube Help
 [Add video thumbnails](https://support.google.com/youtube/answer/72431).
 

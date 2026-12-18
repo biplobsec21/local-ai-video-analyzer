@@ -10,6 +10,10 @@ loses their role on the Page, or the app's access is removed), so each Page stay
 
 A sync (sync.py) reads each Page's details and its videos and reels (videos_page, reel_ids); it only reads.
 
+Posting a reel (upload_reel, run by worker.py) is Meta's three steps: start (Facebook gives the reel an id), send the
+file to rupload.facebook.com, then finish, which publishes it now, at a time (10 minutes to 29 days ahead) or keeps it
+as a draft. The id is kept with the upload, so one cut off carries on from the bytes Facebook already has.
+
 Every call sends its token in the Authorization header and the App Secret in a POST body, so neither is in an address
 that could be logged; addresses to graph.facebook.com are logged without their query (see __init__.py).
 """
@@ -22,6 +26,7 @@ import secrets
 import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import urlencode
 
 import httpx
@@ -47,6 +52,11 @@ PAGE_SIZE = 100
 RATE_LIMIT = (4, 17, 32, 613, 80001)  # Meta's "too many calls" codes
 MAIN_KEY = "facebook_main"  # settings: the id of the Page that Platforms lists and opens first
 SIGN_IN_TTL = 15 * 60
+RUPLOAD = f"https://rupload.facebook.com/video-upload/{VERSION}"
+REEL_MIN, REEL_MAX = 3, 90                  # seconds: what Meta takes as a reel through the API
+SCHEDULE_MIN, SCHEDULE_MAX = 15 * 60, 29 * 86400  # Meta: more than 10 minutes ahead, within 29 days
+POSTS_A_DAY = 30                            # Meta: reels published through the API per Page in 24 hours
+CHUNK = 1024 * 1024
 APP_ID = re.compile(r"^\d{5,20}$")
 CONFIG_ID = re.compile(r"^\d{5,20}$")
 APP_SECRET = re.compile(r"^[0-9a-f]{32}$")
@@ -68,6 +78,10 @@ class FacebookError(Exception):
 
 class NeedsSignIn(FacebookError):
     """Meta ended the Page's token (password changed, role removed, app access removed…)."""
+
+
+class Canceled(Exception):
+    """The upload was stopped from the page (or the app is quitting)."""
 
 
 def _http() -> httpx.Client:
@@ -217,12 +231,13 @@ def page_token(account: dict) -> str:
 
 
 def _call(method: str, path: str, token: str, app: dict, params: dict | None = None,
-          account: dict | None = None) -> dict:
-    """One Graph API call; a token Meta ended marks the Page "Sign in again"."""
+          account: dict | None = None, data: dict | None = None) -> dict:
+    """One Graph API call; a token Meta ended marks the Page "Sign in again". data: a POST's form body (text that
+    shouldn't be in an address, like a reel's description)."""
     try:
         with _http() as h:
             r = h.request(method, f"{GRAPH}/{path}", params={**(params or {}), "appsecret_proof": _proof(token, app)},
-                          headers={"Authorization": f"Bearer {token}"})
+                          data=data, headers={"Authorization": f"Bearer {token}"})
     except httpx.TransportError as e:
         raise FacebookError("Couldn't reach Facebook. Check the internet connection, then try again.") from e
     data = _json(r)
@@ -346,10 +361,100 @@ def video_of(v: dict, reels: set[str]) -> dict:
         "views": v.get("views") if isinstance(v.get("views"), int) else None,
         "likes": _total(v.get("likes")),
         "comments": _total(v.get("comments")),
-        "duration": round(length) if isinstance(length, (int, float)) else None,
+        "duration": round(length, 2) if isinstance(length, (int, float)) else None,  # exact: finds the file it is
         "kind": "reel" if str(v["id"]) in reels or link.startswith("/reel/") or "/reel/" in link else "video",
         "url": f"https://www.facebook.com{link}" if link.startswith("/") else (link or None),
     }
+
+
+# ---------- posting a reel ----------
+
+def upload_reel(up: dict, account: dict, progress, cancel: threading.Event) -> str:
+    """Send a queued upload to its Page as a reel and publish it: now (privacy "public"), at publish_at, or as a draft
+    (privacy "draft"). Returns the reel's video id. An upload cut off before (its video id is in session_url) carries
+    on from what Facebook already has. progress(bytes_sent) is called as it goes; cancel stops it (Canceled)."""
+    app = _app()
+    token = page_token(account)
+    path = Path(up["file_path"])
+    if not path.is_file():
+        raise FacebookError("The video file isn't there any more. Put it back, or choose it again.")
+    size = path.stat().st_size
+    video_id, offset = up.get("session_url"), 0
+    if video_id:
+        offset = _sent_so_far(video_id, token, app, account, size)
+        if offset is None:  # Facebook dropped it: start again
+            video_id, offset = None, 0
+    if not video_id:
+        d = _call("POST", f"{account['account_id']}/video_reels", token, app, data={"upload_phase": "start"}, account=account)
+        video_id = str(d.get("video_id") or "")
+        if not video_id:
+            raise FacebookError("Facebook didn't start the upload (no video id came back). Try again.")
+        store.update_upload(up["id"], session_url=video_id)
+    if offset < size:
+        _send(video_id, token, path, offset, size, progress, cancel)
+    progress(size)
+    if cancel.is_set():
+        raise Canceled()
+    form = {"upload_phase": "finish", "video_id": video_id, "description": up.get("description") or ""}
+    if up.get("title"):
+        form["title"] = up["title"]
+    if up.get("publish_at"):
+        form.update(video_state="SCHEDULED", scheduled_publish_time=str(int(up["publish_at"])))
+    else:
+        form["video_state"] = "DRAFT" if up.get("privacy") == "draft" else "PUBLISHED"
+    d = _call("POST", f"{account['account_id']}/video_reels", token, app, data=form, account=account)
+    if d.get("success") is False:
+        raise FacebookError(f"Facebook didn't post the reel ({d.get('message') or 'no reason given'}).")
+    return video_id
+
+
+def _sent_so_far(video_id: str, token: str, app: dict, account: dict, size: int) -> int | None:
+    """How many bytes of an earlier, cut-off upload Facebook has; None when it no longer has that upload."""
+    try:
+        st = (_call("GET", video_id, token, app, {"fields": "status"}, account=account).get("status") or {})
+    except NeedsSignIn:
+        raise
+    except FacebookError as e:
+        if not e.status:  # offline: let the queue try again later rather than start over
+            raise
+        return None
+    if st.get("video_status") in ("error", "expired", "upload_failed"):
+        return None
+    phase = st.get("uploading_phase") or {}
+    if phase.get("status") in ("complete", "completed"):
+        return size
+    sent = phase.get("bytes_transferred", phase.get("bytes_transfered"))  # Meta's docs spell it both ways
+    return int(sent) if isinstance(sent, (int, float)) and 0 <= sent <= size else 0
+
+
+def _send(video_id: str, token: str, path: Path, offset: int, size: int, progress, cancel: threading.Event) -> None:
+    def body():
+        sent = offset
+        with path.open("rb") as f:
+            f.seek(offset)
+            while chunk := f.read(CHUNK):
+                if cancel.is_set():
+                    raise Canceled()
+                yield chunk
+                sent += len(chunk)
+                progress(sent)
+
+    try:
+        with httpx.Client(transport=transport, timeout=httpx.Timeout(120, connect=20)) as h:
+            r = h.post(f"{RUPLOAD}/{video_id}", content=body(),
+                       headers={"Authorization": f"OAuth {token}", "offset": str(offset), "file_size": str(size),
+                                "Content-Type": "application/octet-stream", "Content-Length": str(size - offset)})
+    except httpx.TransportError as e:
+        raise FacebookError("The upload was cut off (the internet dropped?). Try again: it carries on where it stopped.") from e
+    data = _json(r)
+    if r.status_code != 200 or data.get("success") is False:
+        raise FacebookError(_message(data, "Facebook didn't take the file"), r.status_code, _code(data))
+
+
+def posted_today(account_pk: int, now: float | None = None) -> int:
+    """Reels this app published, or has waiting to publish, on a Page in the last 24 hours (Meta allows 30)."""
+    since = (now or time.time()) - 86400
+    return sum(1 for u in store.all_uploads() if u["account_id"] == account_pk and (u["status"] in ("queued", "uploading") or (u["status"] == "done" and (u["finished_at"] or 0) > since)))
 
 
 def refresh_page(account: dict) -> dict:

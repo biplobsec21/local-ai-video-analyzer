@@ -33,8 +33,9 @@ const state = {
 /* ---------- what an item is ---------- */
 const STATE = {
   public: ['Public', 'ok', 'globe'], unlisted: ['Unlisted', '', 'link'], private: ['Private', '', 'lock'], scheduled: ['Scheduled', 'info', 'clock'],
-  processing: ['Processing', 'info', 'clock'], rejected: ['Rejected', 'bad', 'x'], removed: ['Removed from YouTube', 'bad', 'trash'],
+  processing: ['Processing', 'info', 'clock'], rejected: ['Rejected', 'bad', 'x'], removed: ['Removed', 'bad', 'trash'],
   queued: ['Waiting to upload', 'info', 'clock'], uploading: ['Uploading', 'info', 'up'], failed: ['Upload failed', 'bad', 'warn'],
+  draft: ['Draft', '', 'lock'], // a Facebook reel saved as a draft, until the Page's next sync
 };
 const NOT_THERE = new Set(['removed', 'rejected', 'failed']);
 const isThere = (u) => !NOT_THERE.has(u.state);
@@ -309,10 +310,11 @@ function rowView(it) {
     ${!isOn(it) && !it.gone ? `<a class="btn small xup" href="${uploadUrl(it)}" data-upload="${state.channel || ''}" aria-label="Upload ${esc(it.name)}">${icon('up')} Upload</a>` : ''}</li>`;
 }
 // in a series, the upload is scheduled for its planned time (when that is still ahead)
-function uploadUrl(it) {
+function uploadUrl(it, c = null) {
   const at = rowOf.get(it.checksum)?.at;
   const later = at && at * 1000 > Date.now() + 15 * 60000 ? `&at=${encodeURIComponent(new Date(at * 1000).toISOString())}` : '';
-  return `/platforms?file=${encodeURIComponent(it.files[0].path)}${later}`;
+  const fb = c?.platform === 'facebook' ? `&site=facebook&page=${c.id}` : '';
+  return `/platforms?file=${encodeURIComponent(it.files[0].path)}${later}${fb}`;
 }
 
 function renderList(all) {
@@ -356,13 +358,14 @@ sideKind('item', (sum) => {
     const all = it.uploads.filter((u) => u.account_id === c.id);
     const there = all.filter(isThere);
     return `<li class="ch"><div class="ch-head">${tick(there.length)}${face(c)}<b>${esc(c.title || c.handle)}</b>
-        ${!all.length && !it.gone && c.status === 'connected' ? `<a class="btn small" href="${uploadUrl(it)}" data-upload="${c.id}">${icon('up')} Upload</a>` : ''}</div>
+        ${!all.length && !it.gone && c.status === 'connected' ? `<a class="btn small" href="${uploadUrl(it, c)}" data-upload="${c.platform === 'facebook' ? '' : c.id}">${icon('up')} ${c.platform === 'facebook' ? 'Post reel' : 'Upload'}</a>` : ''}</div>
       ${all.map((u) => `<div class="ch-up"><p>${pill(u)}<small class="muted">${u.state === 'scheduled' && u.publish_at ? `Goes public ${esc(when(u.publish_at * 1000))}` : `Uploaded ${esc(when(u.at * 1000))}`}${u.views ? ` · ${plural(count(u.views), 'view')}` : ''}</small></p>
         <p class="ch-title">${esc(u.title)}</p>${u.error && u.status === 'failed' ? `<p class="bad small">${esc(u.error)}</p>` : ''}
         ${!isThere(u) || u.status !== 'done' ? '' : u.playlists === null ? '<p class="muted small">Its playlists weren’t checked yet. Press “Check now” on the page.</p>'
     : c.playlists.length ? `<ul class="pl-ticks" aria-label="Playlists">${c.playlists.map((p) => { const on = u.playlists.some((x) => x.id === p.id); return `<li>${tick(on)}<span class="${on ? '' : 'muted'}">${esc(p.title)}<span class="sr">: ${on ? 'in it' : 'not in it'}</span></span></li>`; }).join('')}</ul>`
       : '<p class="muted small">This channel has no playlists.</p>'}
-        ${u.url && u.state !== 'removed' ? `<div class="side-acts">${ext(u.url, 'Watch')}${ext(u.studio_url, 'Edit in Studio')}</div>` : ''}</div>`).join('')}</li>`;
+        ${u.found ? `<p class="muted small">${u.found === 'hand' ? 'You said this video is this file.' : 'Posted some other way: found by its length and words.'} Change it on Platforms → Facebook.</p>` : ''}
+        ${u.url && u.state !== 'removed' ? `<div class="side-acts">${ext(u.url, 'Watch')}${ext(u.studio_url, u.platform === 'facebook' ? 'Business Suite' : 'Edit in Studio')}</div>` : ''}</div>`).join('')}</li>`;
   };
   const shown = state.channels.filter((c) => c.status === 'connected' || it.uploads.some((u) => u.account_id === c.id))
     .sort((a, b) => it.uploads.some((u) => u.account_id === b.id) - it.uploads.some((u) => u.account_id === a.id));

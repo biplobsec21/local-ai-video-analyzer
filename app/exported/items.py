@@ -50,16 +50,39 @@ def _uploads() -> list[dict]:
             "synced": bool(v), "title": (v or {}).get("title") or u["title"],
             "publish_at": platform_sync.timestamp((v or {}).get("publish_at")) if v else u["publish_at"],
             "views": (v or {}).get("views"), "at": u["finished_at"] or u["created_at"],
-            "url": f"https://www.youtube.com/watch?v={u['video_id']}" if u["video_id"] else None,
-            "studio_url": f"https://studio.youtube.com/video/{u['video_id']}/edit" if u["video_id"] else None,
+            **_urls(accounts[u["account_id"]], u["video_id"], (v or {}).get("url")),
             # null: this channel's playlists were never read
-            "playlists": None if lists[u["account_id"]] is None else [
+            "playlists": [] if accounts[u["account_id"]]["platform"] != "youtube" else None if lists[u["account_id"]] is None else [
                 {"id": p["id"], "title": p["title"]} for p in lists[u["account_id"]]
                 if any(i["id"] == u["video_id"] for i in p["items"])],
             "checksum": u["fingerprint"], "path": u["file_path"], "size": u["file_size"],
             "project_id": u["project_id"], "progress": u["bytes_sent"] / u["file_size"] if u["file_size"] else 0,
         })
+    # videos on a Page posted some other way, whose file was found (platforms/match.py) or picked by hand
+    sent = {(u["account_id"], u["video_id"]) for u in platform_store.all_uploads() if u["video_id"]}
+    for (pk, vid), link in platform_store.video_files().items():
+        v, a = videos.get((pk, vid)), accounts.get(pk)
+        if link["how"] == "none" or not link["checksum"] or (pk, vid) in sent or not v or not a:
+            continue
+        out.append({
+            "id": f"found-{pk}-{vid}", "account_id": pk, "status": "done", "error": None,
+            "state": platform_sync.state_of(v), "synced": True, "title": v["title"] or "",
+            "publish_at": platform_sync.timestamp(v.get("publish_at")), "views": v.get("views"),
+            "at": platform_sync.timestamp(v["published_at"]) or link["linked_at"], **_urls(a, vid, v.get("url")),
+            "playlists": [], "checksum": link["checksum"], "path": "", "size": None, "project_id": link["project_id"],
+            "progress": 1, "found": link["how"]})
     return out
+
+
+def _urls(account: dict, video_id: str | None, url: str | None = None) -> dict:
+    """Where a video is on its platform: to watch it, and to manage it (YouTube Studio, Meta Business Suite)."""
+    if not video_id:
+        return {"url": None, "studio_url": None, "platform": account["platform"]}
+    if account["platform"] == "facebook":
+        return {"url": url or f"https://www.facebook.com/reel/{video_id}", "platform": "facebook",
+                "studio_url": f"https://business.facebook.com/latest/posts/published_posts?asset_id={account['account_id']}"}
+    return {"url": f"https://www.youtube.com/watch?v={video_id}", "platform": "youtube",
+            "studio_url": f"https://studio.youtube.com/video/{video_id}/edit"}
 
 
 def _folders(roots: list[Path], files: list[dict]) -> list[dict]:
@@ -94,6 +117,8 @@ def listing() -> dict:
     for u in _uploads():
         at_path = path_item.get(_key(u["path"]))
         key = u["checksum"] or (at_path["checksum"] if at_path else f"upload-{u['id']}")
+        if u.get("found") and key not in items:  # found by its file: only shown with that file
+            continue
         if key in items:
             items[key]["uploads"].append(u)
         elif at_path:  # the file was made again since: what is on YouTube is an older version of it
@@ -116,7 +141,7 @@ def listing() -> dict:
     channels = [{"id": a["id"], "platform": a["platform"], "title": a["title"], "handle": a["handle"],
                  "thumbnail": a["thumbnail"], "status": a["status"], "synced_at": platform_store.synced_at(a["id"]),
                  "playlists": [{"id": p["id"], "title": p["title"]} for p in platform_store.playlists(a["id"]) or []]}
-                for a in platform_store.accounts("youtube")]  # the only platform that takes uploads so far
+                for a in platform_store.accounts() if a["platform"] in ("youtube", "facebook")]
     folders = _folders(roots, files)
     return {"items": sorted(items.values(), key=lambda i: -i["at"]), "channels": channels, "folders": folders,
             "series": _series(folders, path_item)}

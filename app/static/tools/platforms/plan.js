@@ -29,11 +29,14 @@ export async function loadScheduled() {
   if (!a) return;
   if (timesMode() === 'day') { loadPlan(a, true); return; } // the suggestions work around what is scheduled
   try {
-    plan.scheduled = (await api(`/youtube/accounts/${a.id}/scheduled`)).items;
+    plan.scheduled = (await api(schedPath(a))).items;
   } catch { plan.scheduled = []; }
   renderPlan();
 }
 
+// a Facebook Page's scheduled reels, or a channel's scheduled shorts
+const schedPath = (a) => `/${a.platform === 'facebook' ? 'facebook' : 'youtube'}/accounts/${a.id}/scheduled`;
+const isPage = () => plan.account?.platform === 'facebook';
 const bookedAt = (iso) => {
   const t = Date.parse(iso) / 1000;
   return plan.scheduled.find((u) => Math.abs(u.publish_at - t) <= 20 * 60) || null;
@@ -58,7 +61,7 @@ export async function upcomingSlots(account) {
   const aud = localStorage.getItem(`pfAudience:${account.id}`) || 'global';
   const data = same ? plan.data
     : await api(planQuery(aud, account));
-  const booked = (await api(`/youtube/accounts/${account.id}/scheduled`)).items;
+  const booked = (await api(schedPath(account))).items;
   if (same) { plan.scheduled = booked; renderPlan(); }
   const now = Date.now() + 15 * 60 * 1000; // YouTube needs a little time first
   return data.days.flatMap((d) => d.slots.map((s) => {
@@ -146,7 +149,7 @@ export async function loadPlan(account, force = false) {
     plan.error = '';
     plan.loadedAt = Date.now();
     if (account) {
-      try { plan.scheduled = (await api(`/youtube/accounts/${account.id}/scheduled`)).items; } catch { plan.scheduled = []; }
+      try { plan.scheduled = (await api(schedPath(account))).items; } catch { plan.scheduled = []; }
     }
   } catch (err) {
     plan.error = err.message;
@@ -196,7 +199,7 @@ function renderPlan() {
     <p class="muted plan-sub">Times are in your time zone (<b>${esc(p.timezone.replace(/_/g, ' '))}</b>), for a
       ${esc(p.audience.name)} audience. <b>Click a time</b> to see the occasion, what to post and what’s trending.
       ${modeNote(p)}
-      ${plan.account ? `<span class="plan-count">${deps.icon('check')} <b>${inWeek} ${inWeek === 1 ? 'short is' : 'shorts are'}</b> already scheduled in these 7 days.</span>` : ''}</p>
+      ${plan.account ? `<span class="plan-count">${deps.icon('check')} <b>${inWeek} ${isPage() ? (inWeek === 1 ? 'reel is' : 'reels are') : inWeek === 1 ? 'short is' : 'shorts are'}</b> already scheduled in these 7 days.</span>` : ''}</p>
     ${p.mode === 'mine' ? myTimesEditor() : ''}
     <div class="plan-days">${p.days.map((d, i) => dayRow(d, i)).join('')}</div>
     <p class="muted plan-note">${esc(p.calendar_note)} Upload times are a model of when viewers are active; after a
@@ -209,7 +212,7 @@ function modeNote(p) {
   const times = `<b>${esc(listTimes(p.days[0].slots.map((s) => s.time)))}</b>`;
   const text = p.mode === 'same' ? `Every day: ${times}, the best over these 7 days together.`
     : p.mode === 'mine' ? `Your own times, every day: ${times}. Each shows how strong it is that day.`
-      : plan.account ? 'Each day’s best times, around the shorts already scheduled: those count as that day’s uploads.' : '';
+      : plan.account ? `Each day’s best times, around the ${isPage() ? 'reels' : 'shorts'} already scheduled: those count as that day’s uploads.` : '';
   return text ? `<span class="plan-same-note">${text}</span>` : '';
 }
 
@@ -335,7 +338,7 @@ function popup(d, s) {
         <p class="muted">${esc(d.hijri)}${theme?.sacred ? ' · <b>sacred month</b>' : ''} · ${s.rank === 1 ? 'Best time' : esc(s.label === 'Your pick' ? 'Your pick' : `Upload for ${groupOf(s) || 'more viewers'}`)} ·
           score <b>${s.score}</b>/100 · ${esc(s.utc)} UTC</p>
       </div>
-      ${!bookedAt(s.at) && Date.parse(s.at) > Date.now() + 15 * 60000 ? `<button id="plan-upload" class="btn primary" type="button" ${plan.account?.status === 'connected' ? '' : 'disabled'}>Schedule an upload</button>` : ''}
+      ${!bookedAt(s.at) && Date.parse(s.at) > Date.now() + 15 * 60000 ? `<button id="plan-upload" class="btn primary" type="button" ${plan.account?.status === 'connected' ? '' : 'disabled'}>${isPage() ? 'Schedule a reel' : 'Schedule an upload'}</button>` : ''}
       <button id="plan-close" class="icon-btn" type="button" aria-label="Close">${deps.icon('x')}</button>
     </div>
     <div class="pop-body">
@@ -446,9 +449,9 @@ async function loadLive(key, refresh = false) {
   document.querySelectorAll('#plan-pop .qchip').forEach((b) => b.classList.toggle('on', b.dataset.live === key));
   const box = $('#live');
   if (!box) return;
-  const a = plan.account;
+  const a = isPage() ? deps.youtube?.() : plan.account; // a Page: what's trending is read through your YouTube channel
   if (!a || a.status !== 'connected') {
-    box.innerHTML = '<p class="muted">Connect the channel (or sign in again) to see what’s trending on YouTube.</p>';
+    box.innerHTML = `<p class="muted">${isPage() ? 'Connect a YouTube channel' : 'Connect the channel (or sign in again)'} to see what’s trending on YouTube.</p>`;
     return;
   }
   const cacheKey = `${plan.liveRegion}|${key}`;

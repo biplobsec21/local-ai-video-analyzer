@@ -17,7 +17,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import facebook, store, youtube
+from . import facebook, match, store, youtube
 
 log = logging.getLogger("platforms.sync")
 
@@ -281,5 +281,9 @@ class SyncRunner:
         if page["followers"] is not None and account["followers"] is not None:
             result["followers"] = page["followers"] - account["followers"]
         if store.save_sync(pk, page, list(found.values()), sorted(gone), set(), [], started, calls, result):
+            try:  # which file on this Mac each reel is (match.py): the ones posted some other way too
+                match.link_account(pk)
+            except Exception:
+                log.exception("could not match the videos of Page %s to their files", account["account_id"])
             log.info("synced Page %s: %d videos (%d reels), %d changes, %d requests", account["account_id"],
                      len(found), result["reels"], len(result["changes"]), calls)

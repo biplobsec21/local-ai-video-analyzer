@@ -51,8 +51,30 @@ class FakeFacebook:
              "status": {"video_status": "processing"}, "permalink_url": "/111/videos/v4/"},
         ]}
         self.reels = {"111": ["v1", "v3"]}
+        self.sent = {}  # reel id -> bytes Facebook has
+        self.posted = {}  # reel id -> the finish call's form
+        self.cut_at = None  # bytes after which the connection drops once
+        self.started = 0
+
+    def rupload(self, r: httpx.Request) -> httpx.Response:
+        vid = r.url.path.rsplit("/", 1)[-1]
+        assert r.url.path.startswith(f"/video-upload/{facebook.VERSION}/"), r.url.path
+        assert r.headers["authorization"] == "OAuth PAGE-1", "the Page token, in the header"
+        offset, size = int(r.headers["offset"]), int(r.headers["file_size"])
+        assert offset == len(self.sent.get(vid, b"")), "carries on from what Facebook has"
+        data = r.read()
+        self.calls.append(("POST", "rupload", {"offset": offset}, {}, None))
+        if self.cut_at is not None:
+            self.sent[vid] = self.sent.get(vid, b"") + data[:self.cut_at - offset]
+            self.cut_at = None
+            raise httpx.ReadError("connection reset")
+        self.sent[vid] = self.sent.get(vid, b"") + data
+        assert len(self.sent[vid]) == size
+        return httpx.Response(200, json={"success": True})
 
     def __call__(self, r: httpx.Request) -> httpx.Response:
+        if r.url.host == "rupload.facebook.com":
+            return self.rupload(r)
         path = r.url.path.split("/", 2)[-1]
         body = parse_qs(r.content.decode()) if r.content else {}
         self.calls.append((r.method, path, dict(r.url.params), body, r.headers.get("authorization")))
@@ -81,6 +103,23 @@ class FakeFacebook:
         if path == "me/accounts":
             assert token == "USER-LONG"
             return httpx.Response(200, json={"data": self.pages})
+        if path == "111/video_reels" and r.method == "POST":
+            assert token == "PAGE-1"
+            phase = body["upload_phase"][0]
+            if phase == "start":
+                self.started += 1
+                vid = f"r{self.started}"
+                return httpx.Response(200, json={"video_id": vid, "upload_url": f"https://rupload.facebook.com/video-upload/{vid}"})
+            vid = body["video_id"][0]
+            assert phase == "finish" and vid in self.sent
+            self.posted[vid] = {k: v[0] for k, v in body.items()}
+            return httpx.Response(200, json={"success": True})
+        if path.startswith("r") and r.url.params.get("fields") == "status":
+            vid = path
+            if vid not in self.sent:
+                return httpx.Response(400, json={"error": {"message": "Unsupported get request.", "code": 100}})
+            return httpx.Response(200, json={"status": {"video_status": "uploading", "uploading_phase": {
+                "status": "in_progress", "bytes_transfered": len(self.sent[vid])}}})
         if path.endswith("/videos") or path.endswith("/video_reels"):
             page, edge = path.split("/")
             if token in self.dead:
@@ -225,7 +264,10 @@ class Facebook(unittest.TestCase):
         self.assertEqual(yt["accounts"], [])
         pk = self.overview()["accounts"][0]["id"]
         self.assertEqual(self.api.get(f"/api/platforms/youtube/accounts/{pk}").status_code, 404)
-        self.assertEqual(self.api.get("/api/platforms/map").json()["channels"], [])
+        # on the map of where each reel is, as Pages (they take reels now), never as YouTube channels
+        self.assertEqual({c["platform"] for c in self.api.get("/api/platforms/map").json()["channels"]}, {"facebook"})
+        self.assertEqual(self.api.post(f"/api/platforms/youtube/accounts/{pk}/uploads",
+                                       json={"file_path": "/x.mp4", "title": "x"}).status_code, 404)
 
 
 class MainPage(unittest.TestCase):
@@ -284,7 +326,7 @@ class PageSync(unittest.TestCase):
         v1 = lib["v1"]
         self.assertEqual((v1["kind"], v1["state"], v1["title"]), ("reel", "public", "Patience in hardship"))
         self.assertEqual(v1["description"], "Patience in hardship\nA reminder #islam")
-        self.assertEqual((v1["views"], v1["likes"], v1["comments"], v1["duration"]), (140, 12, 2, 32))
+        self.assertEqual((v1["views"], v1["likes"], v1["comments"], v1["duration"]), (140, 12, 2, 31.9))
         self.assertEqual(v1["published_at"], "2026-12-17T18:00:04Z")  # when it went public, as ISO UTC
         self.assertEqual(v1["thumbnail"], "https://x/big1.jpg")  # the large picture, not the small one
         self.assertEqual(v1["url"], "https://www.facebook.com/reel/v1/")
@@ -351,6 +393,187 @@ class PageSync(unittest.TestCase):
         self.assertEqual(facebook._iso(0), None)
         self.assertEqual(facebook._iso("soon"), None)
         self.assertEqual(facebook._iso(1797800000), "2026-12-20T20:53:20Z")
+
+
+class Posting(unittest.TestCase):
+    """Posting a reel to a Page: Meta's three steps (start, send the file, finish), carrying on after a cut, and
+    Meta's limits (3 to 90 seconds, 15 minutes to 29 days ahead, 30 a day)."""
+
+    setUp = Facebook.setUp
+    add_app = Facebook.add_app
+    sign_in = Facebook.sign_in
+    connected = PageSync.connected
+
+    def video(self, size=300_000):
+        f = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False, dir=os.environ["ANALYZER_DATA_DIR"])
+        f.write(os.urandom(size))
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        return f.name
+
+    def queue(self, pk, **body):
+        with mock.patch.object(routes.media, "probe", return_value={"duration": body.pop("length", 30.0)}):
+            return self.api.post(f"/api/platforms/facebook/accounts/{pk}/uploads", json=body)
+
+    def run_queue(self):
+        while up := store.claim_next_upload():
+            routes.worker._run(up)
+
+    def test_a_reel_is_sent_and_posted(self):
+        page = self.connected()
+        path = self.video()
+        r = self.queue(page["id"], file_path=path, description="Patience\nA reminder #islam", when="now")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual((r.json()["title"], r.json()["privacy"], r.json()["status"]), ("Patience", "public", "queued"))
+        self.run_queue()
+        up = store.get_upload(r.json()["id"])
+        self.assertEqual((up["status"], up["video_id"], up["error"]), ("done", "r1", None))
+        self.assertEqual(self.fb.sent["r1"], open(path, "rb").read())
+        self.assertEqual(self.fb.posted["r1"], {"upload_phase": "finish", "video_id": "r1", "video_state": "PUBLISHED",
+                                                "description": "Patience\nA reminder #islam", "title": "Patience"})
+        listed = self.api.get(f"/api/platforms/uploads?account_id={page['id']}").json()["items"][0]
+        self.assertEqual(listed["url"], "https://www.facebook.com/reel/r1")
+        self.assertIn("business.facebook.com", listed["studio_url"])
+        self.assertNotIn("session_url", listed)
+
+    def test_scheduled_and_draft(self):
+        import time as _time
+        from datetime import datetime, timezone
+        page = self.connected()
+        path = self.video(1000)
+        at = datetime.fromtimestamp(_time.time() + 7200, timezone.utc).isoformat()
+        r = self.queue(page["id"], file_path=path, description="Later", when="scheduled", publish_at=at)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["privacy"], "private")
+        self.queue(page["id"], file_path=path, description="Draft", when="draft")
+        self.run_queue()
+        self.assertEqual(self.fb.posted["r1"]["video_state"], "SCHEDULED")
+        self.assertEqual(int(self.fb.posted["r1"]["scheduled_publish_time"]), int(datetime.fromisoformat(at).timestamp()))
+        self.assertEqual(self.fb.posted["r2"]["video_state"], "DRAFT")
+        sched = self.api.get(f"/api/platforms/facebook/accounts/{page['id']}/scheduled").json()["items"]
+        self.assertEqual([(i["title"], i["state"]) for i in sched], [("Later", "scheduled")])
+        # Best times works around it
+        plan = self.api.get(f"/api/platforms/schedule?tz=UTC&account={page['id']}").json()
+        self.assertEqual(len(plan["days"]), 7)
+        too_far = datetime.fromtimestamp(_time.time() + 31 * 86400, timezone.utc).isoformat()
+        r = self.queue(page["id"], file_path=path, description="x", when="scheduled", publish_at=too_far)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("29 days", r.json()["detail"])
+
+    def test_a_cut_off_upload_carries_on(self):
+        page = self.connected()
+        path = self.video(200_000)
+        r = self.queue(page["id"], file_path=path, description="Cut", when="now")
+        self.fb.cut_at = 50_000
+        self.run_queue()
+        up = store.get_upload(r.json()["id"])
+        self.assertEqual(up["status"], "failed")
+        self.assertIn("carries on", up["error"])
+        self.assertEqual(self.api.post(f"/api/platforms/uploads/{up['id']}/retry").status_code, 200)
+        self.run_queue()
+        up = store.get_upload(r.json()["id"])
+        self.assertEqual((up["status"], self.fb.started), ("done", 1))  # the same reel: no second start
+        offsets = [c[2]["offset"] for c in self.fb.calls if c[1] == "rupload"]
+        self.assertEqual(offsets, [0, 50_000])
+        self.assertEqual(self.fb.sent["r1"], open(path, "rb").read())
+
+    def test_meta_limits(self):
+        page = self.connected()
+        path = self.video(1000)
+        r = self.queue(page["id"], file_path=path, description="Long", when="now", length=120.0)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("3 to 90 seconds", r.json()["detail"])
+        self.assertEqual(self.queue(page["id"], file_path="/no/such.mp4", description="x").status_code, 400)
+        self.assertEqual(self.queue(page["id"], file_path=path, description="x", when="soon").status_code, 400)
+        import time as _time
+        with store.connect() as c:
+            for _ in range(facebook.POSTS_A_DAY):
+                c.execute("INSERT INTO uploads(account_id, file_path, file_name, file_size, title, status, finished_at, "
+                          "created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                          (page["id"], path, "a.mp4", 1000, "a", "done", _time.time() - 60, _time.time(), _time.time()))
+        r = self.queue(page["id"], file_path=path, description="One too many", when="now")
+        self.assertEqual(r.status_code, 429)
+
+
+class Matching(unittest.TestCase):
+    """The reels already on a Page, posted some other way, are linked to their files on this Mac (match.py)."""
+
+    setUp = Facebook.setUp
+    add_app = Facebook.add_app
+    sign_in = Facebook.sign_in
+    connected = PageSync.connected
+    sync = PageSync.sync
+    library = PageSync.library
+
+    def files(self, *rows):
+        from app.exported import store as exported_store
+        exported_store.init()
+        with exported_store.connect() as c:
+            c.execute("DELETE FROM files")
+        for i, (name, length) in enumerate(rows):
+            exported_store.save_file({"path": f"/Users/x/Export/{name}", "size": 1000 + i, "mtime": 1.0 + i,
+                                      "checksum": f"sum{i}", "duration": length, "width": 1080, "height": 1920})
+
+    def test_reels_are_linked_to_their_files(self):
+        self.files(("patience-in-hardship-reminder.mp4", 31.87), ("patience-in-hardship-reminder-facebook.mp4", 31.9),
+                   ("gratitude-every-day.mp4", 31.5), ("friday-talk-full.mp4", 362.1), ("coming-friday.mp4", 50.0))
+        page = self.connected()
+        self.sync(page["id"])
+        lib = self.library(page["id"])
+        v1 = lib["v1"]["file"]
+        # the same length and shared words; of the two exports of that reel, the one made for Facebook
+        self.assertEqual((v1["name"], v1["how"], v1["checksum"]), ("patience-in-hardship-reminder-facebook.mp4", "match", "sum1"))
+        self.assertIsNone(lib["v2"]["file"])  # "Friday talk": two words in common are too few to be sure
+        self.assertIsNone(lib["v3"]["file"])  # no length: nothing to go by
+        # picked by hand: a later sync keeps it
+        r = self.api.put(f"/api/platforms/facebook/accounts/{page['id']}/videos/v1/file", json={"checksum": "sum2"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["file"]["how"], "hand")
+        names = [c["name"] for c in r.json()["items"]]
+        # most words in common first, then the closest length
+        self.assertEqual(names[:2], ["patience-in-hardship-reminder-facebook.mp4", "patience-in-hardship-reminder.mp4"])
+        self.assertIn("gratitude-every-day.mp4", names)
+        self.sync(page["id"])
+        self.assertEqual(self.library(page["id"])["v1"]["file"]["name"], "gratitude-every-day.mp4")
+        # none of them
+        self.api.put(f"/api/platforms/facebook/accounts/{page['id']}/videos/v1/file", json={"checksum": None})
+        self.assertEqual(self.library(page["id"])["v1"]["file"], {"how": "none"})
+        self.assertEqual(self.api.put(f"/api/platforms/facebook/accounts/{page['id']}/videos/v1/file",
+                                      json={"checksum": "nope"}).status_code, 404)
+        self.assertEqual(self.api.put(f"/api/platforms/facebook/accounts/{page['id']}/videos/zz/file",
+                                      json={"checksum": "sum0"}).status_code, 404)
+
+    def test_two_different_files_that_fit_are_left_to_pick(self):
+        self.files(("patience-in-hardship-reminder.mp4", 31.9), ("reminder-of-patience-hardship.mp4", 31.9))
+        page = self.connected()
+        self.sync(page["id"])
+        self.assertIsNone(self.library(page["id"])["v1"]["file"])
+
+    def test_a_file_goes_to_one_video_at_most(self):
+        self.files(("patience-in-hardship-reminder.mp4", 31.9))
+        twin = {**self.fb.videos["111"][0], "id": "v5"}  # the same reel posted twice
+        self.fb.videos["111"].append(twin)
+        page = self.connected()
+        self.sync(page["id"])
+        lib = self.library(page["id"])
+        self.assertEqual((lib["v1"]["file"], lib["v5"]["file"]), (None, None))  # as good as each other: you say which
+        twin["length"] = 31.5  # now v1 fits better
+        self.sync(page["id"])
+        lib = self.library(page["id"])
+        self.assertEqual((lib["v1"]["file"]["name"], lib["v5"]["file"]), ("patience-in-hardship-reminder.mp4", None))
+
+    def test_found_reels_show_in_exported_items(self):
+        self.files(("patience-in-hardship-reminder.mp4", 31.9))
+        page = self.connected()
+        self.sync(page["id"])
+        items = self.api.get("/api/exported-items").json()
+        it = next(i for i in items["items"] if i["checksum"] == "sum0")
+        self.assertEqual([(u["account_id"], u["found"], u["url"], u["platform"]) for u in it["uploads"]],
+                         [(page["id"], "match", "https://www.facebook.com/reel/v1/", "facebook")])
+        self.assertIn(page["id"], [c["id"] for c in items["channels"]])
+        # a disconnected Page forgets which file each video was
+        self.api.post(f"/api/platforms/facebook/accounts/{page['id']}/disconnect")
+        self.assertEqual(store.video_files(page["id"]), {})
 
 
 if __name__ == "__main__":

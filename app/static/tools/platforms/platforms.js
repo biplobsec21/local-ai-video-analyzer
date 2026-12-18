@@ -8,7 +8,7 @@ import { esc } from '../../shared/html.js';
 import { openThumbEditor } from '../../shared/thumb-editor.js';
 import { bindLibrary, lateCount, libraryView, playlistsView, openLibrary, renderLibrary, serverIsOld, setAccount, setUploads, showFilter,
   startSync, stateName, syncLine, syncState } from './library.js';
-import { bindFacebook, leaveFacebook, renderFacebook, setFacebook } from './facebook.js';
+import { bindFacebook, leaveFacebook, postReel, renderFacebook, setFacebook } from './facebook.js';
 import { bindPlan, bindRadar, loadPlan, loadRadar, loadScheduled, planAccount, planCard, radarCard, upcomingSlots } from './plan.js';
 import { $, API, I, ago, api, ask, bindSide, bytes, closeSide, count, ext, glyph, icon, openExternal, openSide, paint, plural,
   renderSide, secs, send, sideKind, svg, toast, when } from './util.js';
@@ -1030,7 +1030,11 @@ async function loadReels() {
   renderMap();
   const asked = new URLSearchParams(location.search);
   const want = asked.get('file');
-  if (want) {
+  if (want && asked.get('site') === 'facebook') { // Exported Items: post this file to a Page
+    history.replaceState(null, '', location.pathname + location.hash);
+    const at = asked.get('at') && Date.parse(asked.get('at')) > Date.now() + 15 * 60000 ? asked.get('at') : '';
+    postReel({ file: { path: want, name: base(want) }, at, page: Number(asked.get('page')) || null });
+  } else if (want) {
     history.replaceState(null, '', location.pathname + location.hash);
     const r = state.reels.find((x) => x.file_path === want);
     if (r) chooseReel(r.id);
@@ -1078,8 +1082,11 @@ async function browse(path) {
   }
 }
 
-function openPicker() {
-  readForm();
+// pickTo: who gets the file (Facebook's "Post a reel"); none: YouTube's upload form
+let pickTo = null;
+function openPicker(to = null) {
+  pickTo = to;
+  if (!to) readForm();
   $('#picker').showModal();
   browse(picker.path || (state.reels[0] ? state.reels[0].file_path.replace(/\/[^/]+$/, '') : ''));
 }
@@ -1169,7 +1176,8 @@ function bind() {
     if (t.dataset.dir !== undefined) { browse(t.dataset.dir); return; }
     if (t.dataset.file) {
       $('#picker').close();
-      chooseFile({ path: t.dataset.file, name: base(t.dataset.file), size: Number(t.dataset.size) });
+      const file = { path: t.dataset.file, name: base(t.dataset.file), size: Number(t.dataset.size) };
+      if (pickTo) { const to = pickTo; pickTo = null; to(file); } else chooseFile(file);
       return;
     }
     if (t.dataset.tag !== undefined) {
@@ -1265,7 +1273,8 @@ function bind() {
 
 bind();
 bindSide();
-bindPlan({ toast, icon, glyph, schedule: (at) => openUpload(at), onSignedOut: load });
+bindPlan({ toast, icon, glyph, schedule: (at) => (state.site === 'facebook' ? postReel({ at }) : openUpload(at)),
+  youtube: () => state.account, onSignedOut: load });
 bindRadar();
 bindLibrary({
   channels: () => state.accounts.filter((a) => a.status === 'connected').length,
@@ -1286,6 +1295,7 @@ bindLibrary({
   },
 });
 bindFacebook({
+  pickFile: (cb) => openPicker(cb),
   // a Page synced: its numbers in the platforms line
   onPages: (pages) => {
     const p = state.data?.platforms.find((x) => x.id === 'facebook');

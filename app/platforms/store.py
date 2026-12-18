@@ -166,6 +166,19 @@ CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- Which video file on this Mac a video on a channel or Page is: posted from here, found by match.py (same length,
+-- shared words) or picked by hand. Finds the reels already on a Page that were posted some other way.
+CREATE TABLE IF NOT EXISTS video_files (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    video_id   TEXT NOT NULL,
+    checksum   TEXT,                       -- exported.db files.checksum; NULL with how='none'
+    project_id INTEGER,                    -- reels.db projects.id: the reel, when the file is one
+    how        TEXT NOT NULL,              -- upload | match | hand | none (picked by hand: none of them)
+    score      REAL,                       -- match: the words the two share
+    linked_at  REAL NOT NULL,
+    PRIMARY KEY (account_id, video_id)
+);
+CREATE INDEX IF NOT EXISTS idx_video_files_checksum ON video_files(checksum);
 """
 
 UPLOAD_FIELDS = {"status", "bytes_sent", "session_url", "video_id", "error", "finished_at", "thumbnail_path",
@@ -579,8 +592,36 @@ def stats(account_pk: int, days: int = 90, window: int = 7) -> dict:
 def forget_videos(account_pk: int) -> None:
     """Drop what was read from the platform for a channel or Page that is disconnected (the upload list stays)."""
     with connect() as c:
+        c.execute("DELETE FROM video_files WHERE account_id=?", (account_pk,))
         c.execute("DELETE FROM videos WHERE account_id=?", (account_pk,))
         c.execute("DELETE FROM video_stats WHERE account_id=?", (account_pk,))
         c.execute("DELETE FROM account_stats WHERE account_id=?", (account_pk,))
         c.execute("DELETE FROM playlists WHERE account_id=?", (account_pk,))
         c.execute("DELETE FROM syncs WHERE account_id=?", (account_pk,))
+
+
+# ---------- which file each video is (match.py) ----------
+
+def video_files(account_pk: int | None = None) -> dict[tuple[int, str], dict]:
+    """(account, video id) -> {checksum, project_id, how, score, linked_at}."""
+    sql, args = "SELECT * FROM video_files", []
+    if account_pk is not None:
+        sql += " WHERE account_id=?"
+        args.append(account_pk)
+    with connect() as c:
+        return {(r["account_id"], r["video_id"]): dict(r) for r in c.execute(sql, args)}
+
+
+def link_video(account_pk: int, video_id: str, checksum: str | None, project_id: int | None, how: str,
+               score: float | None = None) -> None:
+    with connect() as c:
+        c.execute("""INSERT INTO video_files(account_id, video_id, checksum, project_id, how, score, linked_at)
+                     VALUES(?,?,?,?,?,?,?)
+                     ON CONFLICT(account_id, video_id) DO UPDATE SET checksum=excluded.checksum,
+                       project_id=excluded.project_id, how=excluded.how, score=excluded.score, linked_at=excluded.linked_at""",
+                  (account_pk, video_id, checksum, project_id, how, score, time.time()))
+
+
+def unlink_video(account_pk: int, video_id: str) -> None:
+    with connect() as c:
+        c.execute("DELETE FROM video_files WHERE account_id=? AND video_id=?", (account_pk, video_id))

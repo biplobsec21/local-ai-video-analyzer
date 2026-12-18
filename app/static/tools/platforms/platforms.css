@@ -998,3 +998,23 @@ a.acct.add { color: var(--muted); }
   .fb-bar-name { grid-column: 1 / -1; }
   .plats-line:has(.site-pick) .soon { display: none; }
 }
+
+/* Facebook: which file each video is, posting, best times */
+.vnote.fb-file { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vnote.fb-file .ic { width: 13px; height: 13px; flex: none; }
+.vtext .vnote.fb-file { margin-left: 8px; }
+.fb-file-now { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 10px; }
+.fb-file-now span { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.fb-file-now .ic { width: 18px; height: 18px; flex: none; margin-top: 2px; }
+.fb-cands { display: grid; gap: 6px; }
+.fb-cand { display: grid; gap: 2px; text-align: left; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: inherit; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+.fb-cand:hover { border-color: var(--accent); }
+.fb-cand.on { border-color: var(--accent); background: var(--accent-soft, var(--info-soft)); }
+.fb-cand small { color: var(--muted); font-size: 12px; }
+.fb-cands .ghost { justify-self: start; }
+.fb-times-note { display: flex; gap: 8px; align-items: flex-start; margin: 0 2px 12px; }
+.fb-times-note .ic { width: 16px; height: 16px; flex: none; margin-top: 2px; }
+.seo-alts { margin: -4px 0 12px; font-size: 13px; }
+.seo-alts summary { cursor: pointer; color: var(--accent); }
+.seo-alts .alt { display: block; width: 100%; text-align: left; margin-top: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: inherit; font: inherit; font-size: 12.5px; cursor: pointer; white-space: pre-line; }
+.seo-alts .alt:hover { border-color: var(--accent); }

@@ -5,6 +5,7 @@ uploads    one file sent to an account: what was sent (title, description, tags,
            platform's address for the unfinished upload (so it can carry on after a restart) and the video id; the
            reel it is (Reel Generator project id) and the custom thumbnail sent with it
 videos     every video of a channel as YouTube had it at the last sync (sync.py): title, visibility, views, ...
+file_details  title, description, tags and thumbnail written by hand next to a video that isn't a reel (details.py)
 syncs      the last syncs of each channel: when, what changed, or why it failed
 settings   key/value: the channel address the user expects to connect, per platform
 
@@ -104,6 +105,24 @@ CREATE TABLE IF NOT EXISTS playlists (
     items_json   TEXT NOT NULL DEFAULT '[]',  -- its videos in order: [{id, title, thumbnail, channel}]
     PRIMARY KEY (account_id, id)
 );
+CREATE TABLE IF NOT EXISTS file_details (
+    path         TEXT PRIMARY KEY,          -- the video
+    checksum     TEXT,                      -- media.fingerprint of the video: finds its copies
+    text_path    TEXT,                      -- the .txt it was read from
+    text_mtime   REAL,
+    title        TEXT,
+    titles_json  TEXT NOT NULL DEFAULT '[]',  -- other titles to pick
+    description  TEXT NOT NULL DEFAULT '',
+    tags_json    TEXT NOT NULL DEFAULT '[]',
+    check_json   TEXT NOT NULL DEFAULT '[]',  -- to read before uploading: [{name, text}]
+    notes_json   TEXT NOT NULL DEFAULT '[]',  -- the rest of the .txt: [{name, text}]
+    thumb_path   TEXT,
+    thumb_mtime  REAL,
+    thumb_width  INTEGER,
+    thumb_height INTEGER,
+    read_at      REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_file_details_checksum ON file_details(checksum);
 CREATE TABLE IF NOT EXISTS syncs (
     id          INTEGER PRIMARY KEY,
     account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -177,6 +196,33 @@ def set_setting(key: str, value: str | None) -> None:
         else:
             c.execute("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                       (key, value))
+
+
+# ---------- details written next to a video ----------
+
+def _details(row) -> dict | None:
+    if not row:
+        return None
+    d = dict(row)
+    for k in ("titles", "tags", "check", "notes"):
+        d[k] = json.loads(d.pop(f"{k}_json"))
+    return d
+
+
+def get_details(path: str) -> dict | None:
+    with connect() as c:
+        return _details(c.execute("SELECT * FROM file_details WHERE path=?", (path,)).fetchone())
+
+
+def details_of(checksum: str) -> dict | None:
+    """The ones read last for any copy of this video."""
+    with connect() as c:
+        return _details(c.execute("SELECT * FROM file_details WHERE checksum=? ORDER BY read_at DESC", (checksum,)).fetchone())
+
+
+def save_details(d: dict) -> None:
+    with connect() as c:
+        c.execute(f"INSERT OR REPLACE INTO file_details({', '.join(d)}) VALUES({', '.join(f':{k}' for k in d)})", d)
 
 
 # ---------- accounts ----------

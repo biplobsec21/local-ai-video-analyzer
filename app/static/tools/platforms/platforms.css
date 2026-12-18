@@ -445,6 +445,13 @@ button.vrow:focus-visible { outline-offset: -2px; }
 .file-row .grow { display: grid; }
 .seo-note { display: flex; gap: 8px; align-items: flex-start; margin: 8px 2px 0; font-size: 12.5px; line-height: 1.45; }
 .seo-note.ok { color: var(--ink); }
+.file-notes { margin: 8px 2px 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.file-notes.warn { display: flex; gap: 8px; padding: 10px 12px; border: 1px solid var(--warn-line, var(--line)); border-radius: 12px; color: var(--ink); background: var(--warn-soft, var(--soft)); }
+.file-notes .ic { flex: none; width: 16px; height: 16px; margin-top: 1px; color: var(--warn, var(--accent)); }
+.file-notes summary { cursor: pointer; }
+.file-notes > div { display: grid; gap: 2px; min-width: 0; }
+.file-notes > div span { white-space: pre-line; overflow-wrap: anywhere; margin-bottom: 6px; }
+.file-notes > div span:last-child { margin-bottom: 0; }
 .seo-note.ok .ic { color: var(--accent); flex: none; width: 16px; height: 16px; margin-top: 1px; }
 .file-row b { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file-row small { font-size: 12px; }

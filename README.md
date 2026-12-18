@@ -1094,6 +1094,24 @@ When the video is a reel (found as described under Reel Generator → SEO), the 
 - **Already uploaded:** where the reel already is (channel, privacy, when, a Watch link), so it isn't uploaded
   twice by mistake.
 
+**Videos you made by hand.** A video that has no reel SEO is filled in from the files next to it:
+
+```
+01-no-hardship-lasts.mp4
+01-no-hardship-lasts-upload.txt       the title, description and tags
+01-no-hardship-lasts-thumbnail.jpg    the thumbnail (.jpg, .jpeg or .png)
+```
+
+In the text, each heading has a line of its own, with its text below: `TITLE`, `OTHER TITLES TO TRY` (shown as titles to
+pick), `DESCRIPTION`, `TAGS`. `CHAPTERS` and `CREDITS` stay in the description with their headings. `CHECK BEFORE
+POSTING`, `BEFORE UPLOADING`, `UPLOADED …` and anything like `[ADD THE NAME]` are shown as a warning; the rest (pinned
+comment, after uploading, sources) under **Your other notes in that file**. In a folder that holds one video, or versions
+of one (`salah.mp4`, `salah-flux.mp4`), a plain `upload.txt` and `thumbnail.jpg` do too; `upload-full.txt` goes with
+`…-full.mp4`, and `thumbnail-vertical.jpg` / `thumbnail-wide.jpg` are picked by the video's shape. A reel's own SEO and
+thumbnail come first. What was read is kept in `file_details`, with the video's checksum, so a copy without the files
+still gets it. It is read when you pick the video and whenever Exported Items looks through the folders; edit the text
+file and the new text is used. The files are never changed. `app/platforms/details.py`, `tests/test_file_details.py`.
+
 **Where your reels are.** The **Reels** view maps every reel against every connected channel: each cell shows the
 upload's state (✓ with its privacy and a Watch link, uploading, failed with the reason on hover, or removed from or
 rejected by YouTube, as of the last sync) and whether its thumbnail was set. Reels not uploaded yet have an
@@ -1108,7 +1126,8 @@ The Reel Generator's reel list has an **Upload** button that opens the upload pa
 `data/platforms.db` holds `accounts` (connected channels: id, @handle, title, subscribers, status), `uploads` (every
 file sent: title, description, tags, privacy, progress, the YouTube video id, `reel_export_id` linking to
 `reels.db` exports, `project_id` (the reel), the thumbnail sent and its state, and `hidden` for uploads taken off
-the list), `videos` and `playlists` (the last synced copy of each channel's), `syncs` (the last 20 syncs of each channel and
+the list), `videos` and `playlists` (the last synced copy of each channel's), `file_details` (what was written by hand
+next to a video), `syncs` (the last 20 syncs of each channel and
 what changed) and `settings` (the channel address you expect). `app/platforms/sync.py` does the syncing. Sources: YouTube Data API
 [thumbnails.set](https://developers.google.com/youtube/v3/docs/thumbnails/set) and YouTube Help
 [Add video thumbnails](https://support.google.com/youtube/answer/72431).

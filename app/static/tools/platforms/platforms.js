@@ -35,7 +35,7 @@ const state = {
 
 function blankForm() {
   return {
-    file: null, // { path, name, size, reel_export_id, seo, match }
+    file: null, // { path, name, size, reel_export_id, seo, match, written }
     auto: null, // what the picked file filled in, to replace while unchanged
     title: '',
     description: '',
@@ -560,6 +560,7 @@ function videoPane() {
 function seoNote(file) {
   if (file.looking) return '<p class="seo-note muted">Looking for this video’s reel and its SEO…</p>';
   const m = file.match;
+  if (file.written) return writtenNote(file.written);
   if (!m) return '';
   const how = m.how === 'id' ? `by its number [${esc(m.file_id)}]` : m.how === 'fingerprint' ? 'as the same video' : 'by where it was exported';
   return file.seo
@@ -567,21 +568,30 @@ function seoNote(file) {
     : `<p class="seo-note muted">This is the reel <b>${esc(m.name)}</b> (found ${how}). It has no SEO yet: write it in Reel Generator → SEO.</p>`;
 }
 
+/* The title, description and tags are from a text file next to the video: what it says to check first, and the rest. */
+function writtenNote(w) {
+  const rows = (list) => list.map((n) => `<b>${esc(n.name)}</b>${n.text ? `<span>${esc(n.text)}</span>` : ''}`).join('');
+  return `<p class="seo-note ok">${icon('check')}<span>Title, description and tags from <b>${esc(w.name)}</b>, next to the video.</span></p>
+    ${w.check.length ? `<div class="file-notes warn">${icon('warn')}<div>${rows(w.check)}</div></div>` : ''}
+    ${w.notes.length ? `<details class="file-notes"><summary>Your other notes in that file</summary><div>${rows(w.notes)}</div></details>` : ''}`;
+}
+
 /* The reel's thumbnail: make or edit it here, and send it with the upload. */
 function thumbRow(file) {
   if (file.looking) return '';
   const pid = file.match?.project_id;
-  if (!pid) return '<p class="thumb-row muted small">A custom thumbnail can be made for reels from the Reel Generator. Otherwise YouTube picks one.</p>';
   const t = file.thumb;
+  if (!pid && !t) return '<p class="thumb-row muted small">No custom thumbnail: YouTube will pick a frame. To send your own, put it next to the video, named like it with -thumbnail.jpg at the end.</p>';
   return `<div class="thumb-row">
-    ${t ? `<button type="button" id="f-thumb-img" class="thumb-pic ${t.width > t.height ? 'wide' : 'tall'}" title="Edit the thumbnail"><img src="${esc(t.url)}" alt="Thumbnail"></button>`
+    ${t && !pid ? `<span class="thumb-pic ${t.width > t.height ? 'wide' : 'tall'}"><img src="${esc(t.url)}" alt="Thumbnail"></span>`
+    : t ? `<button type="button" id="f-thumb-img" class="thumb-pic ${t.width > t.height ? 'wide' : 'tall'}" title="Edit the thumbnail"><img src="${esc(t.url)}" alt="Thumbnail"></button>`
     : `<span class="thumb-pic empty">${icon('img')}</span>`}
-    <div class="grow"><b>Thumbnail</b>
+    <div class="grow"><b>Thumbnail</b>${t?.file ? `<small class="muted">${esc(t.file)}</small>` : ''}
       ${t ? `<label class="thumb-send"><input type="checkbox" id="f-sendthumb" ${state.form.sendThumb ? 'checked' : ''}> Send it with this upload</label>
         <small class="muted">Set once YouTube has processed the video. The channel must be verified.</small>`
       : '<small class="muted">None yet: YouTube will pick a frame.</small>'}
     </div>
-    <button type="button" id="f-thumb" class="btn small">${icon('img')} ${t ? 'Edit' : 'Make one'}</button>
+    ${pid ? `<button type="button" id="f-thumb" class="btn small">${icon('img')} ${t && !t.file ? 'Edit' : 'Make one'}</button>` : ''}
   </div>`;
 }
 
@@ -605,7 +615,7 @@ function aiBar() {
   const b = (part, label, hint) => `<button type="button" class="btn small" data-regen="${part}" title="${hint}" ${busy ? 'disabled' : ''}>${busy === part ? '<span class="spin"></span>' : icon('spark')} ${label}</button>`;
   return `<div class="ai-bar">
     <div class="ai-acts">
-      ${file.seo ? `${b('title', 'New titles', 'The AI writes 3 new titles from the transcript')}
+      ${file.seo && !file.written ? `${b('title', 'New titles', 'The AI writes 3 new titles from the transcript')}
         ${b('description', 'New description', 'The AI writes the description again (the current one is kept as an option)')}
         ${b('tags', 'New tags', 'The AI writes the tags and hashtags again')}
         ${b('all', 'Regenerate all SEO', 'Plans again from the transcript, looks up searches again, and writes everything again')}`
@@ -651,6 +661,7 @@ async function lookUp(file) {
   file.seo = r.seo;
   file.match = r.match;
   file.thumb = r.thumbnail;
+  file.written = r.written;
   file.fetched = true;
 }
 
@@ -842,7 +853,7 @@ async function chooseFile(file) {
     if ($('#upload')?.open) { renderVideoPane(); renderSeoBits(); }
     try {
       await lookUp(file);
-    } catch { /* no reel: the file name is the title */ }
+    } catch { /* nothing known about it: the file name is the title */ }
     file.looking = false;
     if (state.form.file !== file) return; // another file was picked meanwhile
     if ($('#upload')?.open) readForm();

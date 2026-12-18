@@ -10,6 +10,7 @@ import threading
 from pathlib import Path
 
 from .. import config, media
+from ..platforms import details
 from ..platforms import store as platform_store
 from ..reelgen import store as reel_store
 from . import store
@@ -147,3 +148,11 @@ class Scanner:
                 log.info("no details of %s: %s", p.name, e)
             store.save_file({"path": str(p), "size": st.st_size, "mtime": st.st_mtime, "checksum": checksum,
                              "duration": info["duration_sec"], "width": info["width"], "height": info["height"]})
+        sums = {f["path"]: f["checksum"] for f in store.files()}
+        for path, p in found.items():  # the titles, descriptions and thumbnails written by hand next to them
+            if self._stop.is_set():
+                return
+            try:
+                details.read(p, sums.get(path))
+            except Exception:
+                log.exception("could not read the details next to %s", p.name)

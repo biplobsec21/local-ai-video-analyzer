@@ -351,7 +351,7 @@ sideKind('video', (id) => {
       ${fact('Note', u.error ? esc(u.error) : '')}
     </dl>
     <div class="side-acts">
-      ${!gone && u.project_id && u.thumbnail_status !== 'waiting' ? `<button class="btn small" data-act="thumb" data-k="side-thumb" type="button" title="Send the reel's current thumbnail to this video">${icon('img')} ${u.thumbnail_status === 'set' ? 'Send new thumbnail' : 'Send thumbnail'}</button>` : ''}
+      ${!gone && (u.project_id || u.thumbnail_path) && u.thumbnail_status !== 'waiting' ? `<button class="btn small" data-act="thumb" data-k="side-thumb" type="button" title="Send the current thumbnail (the reel's, or the one next to the file) to this video">${icon('img')} ${u.thumbnail_status === 'set' ? 'Send new thumbnail' : 'Send thumbnail'}</button>` : ''}
       <button class="btn small" data-act="remove" data-k="side-remove" type="button">${icon('x')} Remove from upload list</button>
     </div>
     <p class="muted small">Removing it here doesn’t touch the video on YouTube.</p></section>` : ''}` };

@@ -7,7 +7,7 @@ import subprocess
 from html import escape
 from pathlib import Path
 from typing import NoReturn
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from .. import config, media
 from ..folders import places
 from ..reelgen import store as reel_store
-from . import schedule, store, youtube
+from . import details, schedule, store, youtube
 from . import sync as yt_sync
 from .worker import UploadWorker
 
@@ -340,15 +340,23 @@ def _reel_of(path: Path, fp: str | None, project_id: int | None) -> int | None:
     return match and match["project_id"]
 
 
+THUMB_MAX = 2 * 1024 * 1024  # what YouTube takes
+
+
 def _queue_thumbnail(upload_id: int, project_id: int | None, now: bool = False) -> bool:
-    """Copy the reel's thumbnail for this upload (later edits don't change what was sent). now: the video is already
-    on YouTube, send it at the next chance."""
+    """Copy the reel's thumbnail, or else the one next to the video, for this upload (later edits don't change what
+    was sent). now: the video is already on YouTube, send it at the next chance."""
     t = reel_store.thumbnail_get(project_id) if project_id else None
-    if not t or not Path(t["file_path"]).is_file():
+    source = Path(t["file_path"]) if t and Path(t["file_path"]).is_file() else None
+    if not source:
+        up = store.get_upload(upload_id)
+        source = details.thumbnail(_written(Path(up["file_path"]), up["fingerprint"]))
+    if not source:
         return False
     store.THUMBS_DIR.mkdir(parents=True, exist_ok=True)
     dest = store.THUMBS_DIR / f"{upload_id}.jpg"
-    shutil.copyfile(t["file_path"], dest)
+    if source.stat().st_size <= THUMB_MAX or not media.grab(source, 0, dest, 1920):  # too big: a smaller JPEG of it
+        shutil.copyfile(source, dest)
     fields = {"thumbnail_path": str(dest), "thumbnail_error": None}
     if now:
         fields.update(thumbnail_status="waiting", thumbnail_next=0)
@@ -414,7 +422,8 @@ def resend_thumbnail(upload_id: int):
     if not up or up["status"] != "done" or not up.get("video_id"):
         raise HTTPException(409, "Only a finished upload can get a thumbnail.")
     if not _queue_thumbnail(upload_id, up.get("project_id"), now=True):
-        raise HTTPException(400, "This reel has no thumbnail. Make one first (Reel Generator → SEO → Thumbnail).")
+        raise HTTPException(400, "No thumbnail found. Make one for the reel (Reel Generator → SEO → Thumbnail), or put "
+                                 "name-thumbnail.jpg next to the video.")
     worker.wake()
     return _with_progress(store.get_upload(upload_id))
 
@@ -557,21 +566,56 @@ def _thumb(project_id: int | None, t: dict | None = None) -> dict | None:
 @router.get("/reel-seo")
 def reel_seo(path: str):
     """The SEO of the reel a picked file belongs to, wherever the file is: the export path, the same bytes, or the
-    [number] in its name. -> {match: {project_id, name, how, file_id} | None, seo | None}."""
-    if reel_store.MIGRATION_ERROR:
-        return {"match": None, "seo": None}
+    [number] in its name. A video without a reel's SEO gets what was written by hand next to it (details.py).
+    -> {match: {project_id, name, how, file_id} | None, seo | None, thumbnail | None,
+        written: {name, check, notes} | None (the text file the seo is from)}."""
     p = Path(path).expanduser()
     try:
         fp = media.fingerprint(p) if p.is_file() else None
     except OSError:
         fp = None
-    try:
-        match = reel_store.reel_for_file(str(p), fp)
-    except Exception:  # the Reel Generator's database may not exist yet
-        log.exception("could not look up the reel of %s", p.name)
-        return {"match": None, "seo": None}
+    match = None
+    if not reel_store.MIGRATION_ERROR:
+        try:
+            match = reel_store.reel_for_file(str(p), fp)
+        except Exception:  # the Reel Generator's database may not exist yet
+            log.exception("could not look up the reel of %s", p.name)
     pid = match and match["project_id"]
-    return {"match": match, "seo": _upload_seo(pid), "thumbnail": _thumb(pid)}
+    seo = _upload_seo(pid)
+    d = _written(p, fp)
+    out = {"match": match, "seo": seo, "thumbnail": _thumb(pid) or _file_thumb(d), "written": None}
+    if d and not seo and (d["title"] or d["description"]):
+        out["seo"] = {"title": d["title"] or "", "titles": d["titles"], "description": d["description"],
+                      "descriptions": [], "tags": d["tags"]}
+        out["written"] = {"name": Path(d["text_path"]).name, "check": d["check"], "notes": d["notes"]}
+    return out
+
+
+def _written(video: Path, fp: str | None) -> dict | None:
+    """What was written by hand for a video; an unreadable folder or file must not stop an upload."""
+    if video.suffix.lower() not in config.VIDEO_EXTENSIONS:
+        return None
+    try:
+        return details.find(video, fp)
+    except Exception:
+        log.exception("could not read the details next to %s", video.name)
+        return None
+
+
+def _file_thumb(d: dict | None) -> dict | None:
+    if not details.thumbnail(d):
+        return None
+    return {"url": f"/api/platforms/file-thumbnail?path={quote(d['path'], safe='')}&v={int(d['thumb_mtime'] or 0)}",
+            "width": d["thumb_width"] or 0, "height": d["thumb_height"] or 0, "file": Path(d["thumb_path"]).name}
+
+
+@router.get("/file-thumbnail")
+def file_thumbnail(path: str):
+    """The thumbnail found next to a video (path: the video's)."""
+    p = details.thumbnail(store.get_details(path))
+    if not p:
+        raise HTTPException(404, "No thumbnail next to that video.")
+    return FileResponse(p)
 
 
 @router.get("/preview")

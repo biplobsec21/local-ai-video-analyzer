@@ -123,6 +123,9 @@ class UploadWorker:
             return fail(e.message)
         except OSError as e:
             return fail(f"Couldn't read the thumbnail: {e}")
+        except Exception as e:  # the internet dropped while sending, say: the queue must go on
+            log.exception("thumbnail of upload %s", up["id"])
+            return fail(f"The thumbnail couldn't be sent ({type(e).__name__}). Check the internet connection, then send it again.")
         store.update_upload(up["id"], thumbnail_status="set", thumbnail_error=None, thumbnail_next=None)
         log.info("upload %s: thumbnail set", up["id"])
         return None

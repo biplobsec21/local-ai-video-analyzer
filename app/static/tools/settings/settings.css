@@ -1,0 +1,82 @@
+/* Settings (settings.js). Builds on platforms.css: cards, buttons, marks, callouts, the question box and the toast. */
+.st .pf-head { margin-bottom: 26px; }
+.st-sec + .st-sec { margin-top: 34px; }
+.st-h { font-size: 13px; font-weight: 650; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); margin-bottom: 12px; }
+
+/* one tile per platform: the chosen one opens below */
+.st-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+.st-tile {
+  display: flex; align-items: center; gap: 11px; min-width: 0; padding: 12px 14px; text-align: left; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--ink); font: inherit;
+  box-shadow: var(--shadow-sm); transition: border-color .12s, box-shadow .12s, background .12s;
+}
+.st-tile:hover { background: var(--hover); }
+.st-tile.on { border-color: var(--site, var(--accent)); box-shadow: 0 0 0 1px var(--site, var(--accent)), var(--shadow-sm); }
+.st-tile[data-site="tiktok"].on { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink), var(--shadow-sm); }
+.st-tile:not(.on):not([data-site="youtube"]) .mark { opacity: .8; }
+.st-tile-text { display: grid; min-width: 0; line-height: 1.3; }
+.st-tile-text b { font-size: 14.5px; font-weight: 650; }
+.st-tile-text small { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.st-panel { display: grid; gap: 14px; }
+.st-card { display: grid; gap: 14px; }
+.st-skel { height: 220px; animation: pulse 1.4s ease-in-out infinite; }
+.st-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.st-head h3 { font-size: 18px; letter-spacing: -.01em; }
+.st-head .grow { flex: 1 1 220px; min-width: 0; }
+.st-head p { font-size: 13.5px; }
+.st-soon { padding: 4px 10px; border-radius: 99px; background: var(--soft); color: var(--muted); font-size: 12.5px; font-weight: 600; }
+
+/* the waiting strip while Google's sign-in is open in the browser */
+.st-wait { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border-radius: 12px; background: var(--info-soft); }
+.st-wait .grow { flex: 1 1 260px; }
+.st-wait p { font-size: 13px; margin-top: 2px; }
+
+/* the channels */
+.st-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.st-row { display: flex; align-items: center; gap: 13px; padding: 13px 14px; flex-wrap: wrap; }
+.st-row + .st-row { border-top: 1px solid var(--line); }
+.st-row.expired { background: var(--warn-soft); }
+.st-pic { width: 44px; height: 44px; border-radius: 50%; object-fit: cover; flex: none; background: var(--soft); }
+.st-pic.mark .ic { width: 22px; height: 22px; }
+.st-who { display: grid; gap: 1px; flex: 1 1 240px; min-width: 0; line-height: 1.35; }
+.st-who b { font-size: 14.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-who small { font-size: 12.5px; color: var(--ink-2); overflow-wrap: anywhere; }
+.st-who small.muted { color: var(--muted); }
+.st-main { display: inline-block; margin-left: 4px; padding: 1px 7px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); font-size: 11.5px; font-weight: 650; vertical-align: 1px; }
+.st-state { display: inline-flex; align-items: center; gap: 5px; margin-right: 4px; color: var(--ink-2); font-weight: 550; }
+.st-state.warn { color: var(--warn); }
+.st-state.bad { color: var(--bad); }
+.st-row-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.st-empty { padding: 18px 16px; font-size: 14px; }
+
+/* the smaller cards: main channel, Google app */
+.st-small { padding: 16px 20px; gap: 10px; }
+.st-line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.st-line .grow { flex: 1 1 280px; min-width: 0; }
+.st-line h4, .st-later h4 { font-size: 14.5px; margin-bottom: 2px; }
+.st-line p { font-size: 13px; line-height: 1.5; }
+.st-ic { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--soft); color: var(--muted); flex: none; }
+.st-form { display: flex; gap: 8px; flex-wrap: wrap; }
+.st-form input { flex: 1 1 240px; min-width: 0; padding: 7px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--ink); font: inherit; font-size: 14px; }
+.st-form input.bad { border-color: var(--bad); }
+.st-links { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; }
+.st-acts { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* a platform that isn't connected yet */
+.st-later { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.st-later p, .st-later li { font-size: 13.5px; line-height: 1.55; color: var(--ink-2); }
+.st-later ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+
+@media (max-width: 900px) { .st-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) {
+  .st-later { grid-template-columns: 1fr; }
+  .st-row { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: start; }
+  .st-row-acts { grid-column: 1 / -1; margin-left: 0; gap: 5px; }
+  .st-row-acts .btn.small { padding: 5px 9px; }
+  .st .card { padding: 16px; }
+  .st-row { padding: 12px; gap: 10px 12px; }
+  .st-tile { padding: 10px 12px; }
+  .st-tile .mark { width: 32px; height: 32px; border-radius: 9px; }
+  .st-tile .mark .ic { width: 18px; height: 18px; }
+}

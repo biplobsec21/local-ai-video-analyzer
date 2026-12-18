@@ -31,7 +31,8 @@ body.with-rail { padding-left: var(--rail-w); }
 .rail-item[aria-current="page"]::before {
   content: ""; position: absolute; left: -10px; top: 9px; bottom: 9px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent);
 }
-.rail-toggle { margin-top: auto; color: var(--muted); }
+.rail-foot { margin-top: auto; padding-top: 8px; }
+.rail-toggle { color: var(--muted); }
 
 /* icons only */
 html.rail-collapsed .rail-text, html.rail-collapsed .rail-label { display: none; }
@@ -68,6 +69,7 @@ html.rail-collapsed .rail-item[aria-current="page"]::before { left: -10px; }
   }
   .rail-item { width: auto; min-height: 36px; padding: 0 12px; justify-content: flex-start; flex: none; white-space: nowrap; }
   .rail-label + .rail-item { margin-top: 0; }
+  .rail-foot { margin: 0; padding: 0; flex: none; }
   .rail-item .rail-text { display: inline; }
   .rail-item[aria-current="page"]::before { display: none; }
   .rail-item[data-tip]:hover::after { display: none; }

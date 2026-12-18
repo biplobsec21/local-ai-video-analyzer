@@ -1,5 +1,6 @@
 /*
  * The sidebar shared by every page, built from tools/registry.js.
+ * Settings sits at the bottom, above Collapse: it is not a tool, so it isn't in the registry or on the home page.
  * A page opts in with <body class="with-rail" data-tool="<id>"> and an empty <nav id="rail" class="rail">.
  */
 import { TOOLS, toolPath } from '../tools/registry.js';
@@ -21,6 +22,7 @@ function render() {
     ${link({ href: '/', name: 'Home', iconName: 'home', active: current === 'home' })}
     <p class="rail-label">Tools</p>
     ${TOOLS.map((t) => link({ href: toolPath(t), name: t.name, iconName: t.icon, active: t.id === current })).join('')}
+    <div class="rail-foot">${link({ href: '/settings', name: 'Settings', iconName: 'settings', active: current === 'settings' })}</div>
     <button class="rail-item rail-toggle" type="button" data-tip="Expand sidebar (⌘\\)">
       ${icon('panel')}<span class="rail-text">Collapse</span>
     </button>`;

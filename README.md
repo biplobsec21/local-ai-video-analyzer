@@ -290,7 +290,21 @@ Use the [benchmark tool](bench/README.md) to compare them on your own videos.
 
 ## ⚙️ Settings
 
-Copy [`.env.example`](.env.example) to `.env` and change what you need. The most useful ones:
+**In the app.** **Settings**, at the bottom of the sidebar (`/settings`), lists your accounts on YouTube, Facebook,
+Instagram and TikTok, one tile each. For YouTube it shows every connected channel with its numbers, the Google account
+it signed in with, when that sign-in ends and when it was last synced, and lets you:
+
+- **Add channel**: Google's sign-in opens in your browser; choose the account, then the channel (brand channels are
+  under *Choose an account or brand account*). The page shows the channel as soon as you finish.
+- **Sync** one channel or **Sync all**, **Sign in again** when a sign-in has ended, **Make main** (the channel
+  Platforms opens first) and **Remove** (Google is told to end the app's access; the videos stay on YouTube).
+- See, replace or remove the **Google app** (the OAuth client file) every sign-in goes through. Its secret stays in the
+  Mac's Keychain and is never shown.
+
+Facebook, Instagram and TikTok have cards that say what connecting them will do and what each needs; they are being
+added one at a time. The first YouTube set-up, with its step-by-step guide, is on the Platforms page.
+
+**In `.env`.** Copy [`.env.example`](.env.example) to `.env` and change what you need. The most useful ones:
 
 | Setting | Default | What it does |
 |---|---|---|

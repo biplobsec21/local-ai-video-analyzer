@@ -252,11 +252,21 @@ class SyncRunner:
             before = {v["id"]: v for v in store.videos(pk)}
             # (a story is gone from Instagram after a day, and never in its posts: not one to call removed)
             sent = {vid: up for vid, up in store.sent_videos(pk).items() if up.get("post_as") != "story"}
-            found, after, whole = {}, None, False
+            found, after, whole, views = {}, None, False, True
             while len(found) < MAX_VIDEOS:
                 self._step(pk, "videos", len(found), info["video_count"])
                 calls += 1
-                got, after = instagram.media_page(account, token, after)
+                try:
+                    got, after = instagram.media_page(account, token, after, views=views is True)
+                except facebook.NeedsSignIn:
+                    raise
+                except facebook.FacebookError as e:
+                    if views is not True:
+                        raise
+                    # (no instagram_manage_insights yet, or Meta won't give a post's views): the rest without them
+                    log.info("no views for Instagram %s: %s", account["account_id"], e.message)
+                    views = e.message
+                    continue
                 found.update({v["id"]: v for v in got})
                 if not after:
                     whole = True
@@ -274,6 +284,12 @@ class SyncRunner:
         gone = {vid for vid in (*before, *sent) if vid not in found and vid not in fresh} if whole else set()
         result = compare(before, sent, found, gone, first=store.synced_at(pk) is None)
         result["reels"] = sum(1 for v in found.values() if v["kind"] == "reel")
+        result["views"] = views  # True: read; else why Meta wouldn't give them
+        if views is True:
+            info["views"] = sum(v["views"] or 0 for v in found.values())
+            gained = [v["views"] - before[k]["views"] for k, v in found.items()
+                      if v["views"] is not None and (before.get(k) or {}).get("views") is not None]
+            result["views_gained"] = sum(g for g in gained if g > 0)
         if info["followers"] is not None and account["followers"] is not None:
             result["followers"] = info["followers"] - account["followers"]
         if store.save_sync(pk, info, list(found.values()), sorted(gone), set(sent), [], started, calls, result):

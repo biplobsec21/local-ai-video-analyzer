@@ -356,7 +356,8 @@ sideKind('item', (key) => {
     [whenLabel, `${esc(when(it.at * 1000))}<small>${esc(future ? inTime(it.at) : ago(it.at))}</small>`],
     it.uploaded_at && it.status !== 'published' && Math.abs(it.uploaded_at - it.at) > 60 ? ['Uploaded', esc(when(it.uploaded_at * 1000))] : null,
     it.duration ? ['Length', esc(secs(it.duration))] : null,
-    it.views != null && it.status === 'published' ? ['Views', `${count(it.views)}<small>${count(it.likes)} likes · ${count(it.comments)} comments</small>`] : null,
+    it.views != null && it.status === 'published' ? ['Views', `${count(it.views)}<small>${count(it.likes)} likes · ${count(it.comments)} comments</small>`]
+      : it.likes != null && it.status === 'published' ? ['Likes', `${count(it.likes)}<small>${count(it.comments)} comments</small>`] : null,
     it.file_name ? ['File', `${esc(it.file_name)}${it.sent_at ? `<small>Sent from here ${esc(ago(it.sent_at))}</small>` : ''}`] : null,
   ].filter(Boolean);
   return {

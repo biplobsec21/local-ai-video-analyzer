@@ -31,7 +31,7 @@ class FakeMeta(FakeFacebook):
 
     def __init__(self):
         super().__init__()
-        self.granted = list(facebook.SCOPES) + list(facebook.INSTAGRAM_SCOPES)
+        self.granted = list(facebook.SCOPES) + list(facebook.INSTAGRAM_SCOPES) + [facebook.INSTAGRAM_INSIGHTS]
         self.ig = {"111": {"id": IG, "username": "muslimcompass", "name": "The Muslim Compass",
                            "profile_picture_url": "https://x/ig.jpg", "followers_count": 1200, "media_count": 40}}
         self.containers: dict[str, dict] = {}
@@ -40,6 +40,7 @@ class FakeMeta(FakeFacebook):
         self.fail = False   # processing ends in ERROR
         self.stories: dict[str, str] = {}  # Page story video id -> its post id, once finished
         self.posts: list[dict] = []  # what Instagram lists as the account's posts (newest first)
+        self.views: dict[str, int] = {}  # each post's views, given only with instagram_manage_insights
 
     def __call__(self, r: httpx.Request) -> httpx.Response:
         if r.url.host == "rupload.facebook.com" and r.url.path.startswith(f"/ig-api-upload/{facebook.VERSION}/"):
@@ -76,10 +77,15 @@ class FakeMeta(FakeFacebook):
             assert token == "PAGE-1" and fields == instagram.ACCOUNT_FIELDS
             return httpx.Response(200, json={**self.ig["111"], "media_count": len(self.posts)})
         if path == f"{IG}/media" and r.method == "GET":  # its posts, a page at a time
-            assert token == "PAGE-1" and fields == instagram.MEDIA_FIELDS
+            assert token == "PAGE-1" and fields in (instagram.MEDIA_FIELDS, instagram.MEDIA_FIELDS + instagram.MEDIA_VIEWS)
+            insights = fields.endswith(instagram.MEDIA_VIEWS)
+            if insights and facebook.INSTAGRAM_INSIGHTS not in self.granted:
+                return httpx.Response(400, json={"error": {"message": "(#10) Application does not have permission for this action", "code": 10}})
             start, size = int(r.url.params.get("after") or 0), int(r.url.params["limit"])
             more = start + size < len(self.posts)
-            return httpx.Response(200, json={"data": self.posts[start:start + size], "paging": {
+            page = [{**p, **({"insights": {"data": [{"name": "views", "period": "lifetime", "values": [{"value": self.views.get(p["id"], 0)}]}]}}
+                             if insights else {})} for p in self.posts[start:start + size]]
+            return httpx.Response(200, json={"data": page, "paging": {
                 "cursors": {"after": str(start + size)}, **({"next": "https://graph.facebook.com/next"} if more else {})}})
         if path == f"{IG}/media":
             assert r.method == "POST" and token == "PAGE-1"
@@ -188,7 +194,8 @@ class Instagram(unittest.TestCase):
         plain = parse_qs(urlsplit(self.api.post("/api/platforms/facebook/connect").json()["url"]).query)["scope"][0]
         both = parse_qs(urlsplit(self.api.post("/api/platforms/facebook/connect?instagram=true").json()["url"]).query)["scope"][0]
         self.assertNotIn("instagram", plain)
-        self.assertEqual(both.split(","), list(facebook.SCOPES) + ["instagram_basic", "instagram_content_publish"])
+        self.assertEqual(both.split(","), list(facebook.SCOPES) + ["instagram_basic", "instagram_content_publish",
+                                                                    "instagram_manage_insights"])
 
     def test_a_refresh_finds_an_account_linked_since(self):
         self.ig_later = self.fb.ig.pop("111")
@@ -302,6 +309,34 @@ class Instagram(unittest.TestCase):
         self.assertTrue(posts["m1"]["removed_at"])
         self.assertEqual(sorted(c["kind"] for c in store.syncs(ig["id"])[0]["result"]["changes"]), ["removed", "removed"])
         self.assertEqual((self.fb.published, len(self.fb.containers)), (["c1"], 1), "a sync only reads")
+
+    def test_views_with_the_insights_permission_and_why_not_without(self):
+        self.connect()
+        ig = instagram.linked(self.page()["id"])
+        self.fb.posts = [self.post("p1"), self.post("p2")]
+        self.fb.views = {"p1": 1500, "p2": 40}
+        routes.syncer.run(ig["id"])
+        self.assertEqual({v["id"]: v["views"] for v in store.videos(ig["id"])}, {"p1": 1500, "p2": 40})
+        self.assertEqual(store.get_account(ig["id"])["views"], 1540)
+        self.fb.views = {"p1": 1700, "p2": 40}
+        routes.syncer.run(ig["id"])
+        last = store.syncs(ig["id"])[0]
+        self.assertEqual((last["result"]["views"], last["result"]["views_gained"], last["calls"]), (True, 200, 2))
+        page = self.api.get(f"/api/platforms/facebook/accounts/{self.page()['id']}/sync").json()["account"]
+        self.assertIs(page["instagram"]["views"], True)
+        item = next(i for i in timesheet.sheet()["items"] if i["video_id"] == "p1")
+        self.assertEqual((item["views"], item["likes"]), (1700, 7))
+
+        self.fb.granted.remove(facebook.INSTAGRAM_INSIGHTS)  # a sign-in without it: the posts still come, without views
+        self.fb.posts.append(self.post("p3"))
+        routes.syncer.run(ig["id"])
+        last = store.syncs(ig["id"])[0]
+        self.assertIsNone(last["error"])
+        self.assertIn("permission", last["result"]["views"])
+        self.assertEqual({v["id"]: v["views"] for v in store.videos(ig["id"])}, {"p1": None, "p2": None, "p3": None})
+        page = self.api.get(f"/api/platforms/facebook/accounts/{self.page()['id']}/sync").json()["account"]
+        self.assertIn("permission", page["instagram"]["views"])
+        self.assertIn("instagram_manage_insights", facebook.start_sign_in("http://localhost:8765/cb", instagram=True))
 
     def test_an_instagram_sync_that_fails_keeps_the_last_copy(self):
         self.connect()

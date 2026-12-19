@@ -49,6 +49,7 @@ SCOPES = ("pages_show_list", "pages_read_engagement", "pages_manage_posts")
 # only when Settings' Instagram button starts the sign-in (an app without the Instagram permissions would refuse the
 # whole sign-in otherwise). A Login for Business configuration sets its own permissions.
 INSTAGRAM_SCOPES = ("instagram_basic", "instagram_content_publish")
+INSTAGRAM_INSIGHTS = "instagram_manage_insights"  # each post's views (a sync); not needed to post, so asked for alongside
 PAGE_FIELDS = "id,name,username,link,picture.type(large){url},followers_count,fan_count,tasks,access_token"
 DETAIL_FIELDS = "id,name,username,link,picture.type(large){url},followers_count,fan_count,category,cover{source}"
 VIDEO_FIELDS = ("id,title,description,created_time,length,permalink_url,picture,thumbnails{uri,is_preferred},published,"
@@ -169,7 +170,7 @@ def start_sign_in(redirect_uri: str, instagram: bool = False) -> str:
     if app.get("config_id"):
         params.update(config_id=app["config_id"], override_default_response_type="true")
     else:
-        params["scope"] = ",".join(SCOPES + (INSTAGRAM_SCOPES if instagram else ()))
+        params["scope"] = ",".join(SCOPES + ((*INSTAGRAM_SCOPES, INSTAGRAM_INSIGHTS) if instagram else ()))
     return f"{DIALOG_URL}?{urlencode(params)}"
 
 

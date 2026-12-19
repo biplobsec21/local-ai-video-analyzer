@@ -401,12 +401,13 @@ function igSteps(p) {
     <ol class="st-steps">
       <li><b>Instagram is a professional account linked to your Page.</b> In the Instagram app: Settings → Account type
         (Business or Creator). On Facebook: your Page → Settings → <b>Linked accounts</b> → Instagram.</li>
-      <li><b>Add two permissions to your Meta app</b> ${ext(app, 'Open your app', 'link')}:
-        <code>instagram_basic</code> and <code>instagram_content_publish</code>. In <b>Use cases</b>, press <b>Add use
+      <li><b>Add three permissions to your Meta app</b> ${ext(app, 'Open your app', 'link')}:
+        <code>instagram_basic</code> and <code>instagram_content_publish</code> to post, and
+        <code>instagram_manage_insights</code> for each post’s views. In <b>Use cases</b>, press <b>Add use
         cases</b>, add <b>Manage messaging &amp; content on Instagram</b>, then in its <b>Customize</b> page press
-        <b>Add</b> next to both.
+        <b>Add</b> next to each.
         ${cid ? `Your app signs in with a <b>Facebook Login for Business</b> configuration (${esc(cid)}): then open
-          <b>Facebook Login for Business → Configurations</b>, edit that configuration, tick both under <b>Permissions</b>, and save.`
+          <b>Facebook Login for Business → Configurations</b>, edit that configuration, tick all three under <b>Permissions</b>, and save.`
     : 'Add them where your app’s Facebook Login permissions are (its use case’s permissions).'}
         While the app is in Development and you are its admin, Meta doesn’t need to review them. If the Page is in a Meta
         business portfolio, add <code>ads_read</code> too.</li>

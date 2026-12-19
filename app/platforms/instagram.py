@@ -15,8 +15,9 @@ stays in the queue until SEND_AHEAD before its time (store.claim_next_upload), i
 hours; one that expired or failed is made again.
 
 A sync (sync.py, started with its Page's) reads the account and its posts (/{ig-user}/media: only the posted ones; it
-says nothing of posts scheduled in Business Suite) with their time, caption, picture, likes and comments. Views need the
-instagram_manage_insights permission, which the app doesn't ask for, so they stay empty. Nothing on Instagram changes.
+says nothing of posts scheduled in Business Suite) with their time, caption, picture, likes and comments, and each one's
+views (insights metric "views": plays on Instagram) when the sign-in has instagram_manage_insights. Without it Meta
+refuses the views, so the posts are read again without them and the sync says why. Nothing on Instagram changes.
 """
 
 import logging
@@ -33,6 +34,7 @@ SCOPES = facebook.INSTAGRAM_SCOPES
 ACCOUNT_FIELDS = "id,username,name,profile_picture_url,followers_count,media_count"
 MEDIA_FIELDS = ("id,caption,media_type,media_product_type,timestamp,permalink,thumbnail_url,media_url,like_count,"
                 "comments_count")
+MEDIA_VIEWS = ",insights.metric(views)"  # each post's views, in the same call (needs instagram_manage_insights)
 MEDIA_PAGE = 50
 SEND_AHEAD = store.INSTAGRAM_SEND_AHEAD  # a scheduled reel is sent this long before its time, then published at it
 POSTS_A_DAY = 100           # Meta: posts published through the API per account in 24 hours
@@ -116,11 +118,20 @@ def account_details(account: dict, token: str) -> dict:
     return {**_info(d), "views": None}
 
 
-def media_page(account: dict, token: str, after: str | None = None) -> tuple[list[dict], str | None]:
-    """One page of the account's posts, newest first, as the videos table keeps them."""
+def media_page(account: dict, token: str, after: str | None = None, views: bool = True) -> tuple[list[dict], str | None]:
+    """One page of the account's posts, newest first, as the videos table keeps them; views: with each one's views."""
     d = facebook._call("GET", f"{account['account_id']}/media", token, facebook._app(),
-                       {"fields": MEDIA_FIELDS, "limit": MEDIA_PAGE, **({"after": after} if after else {})}, page_of(account))
+                       {"fields": MEDIA_FIELDS + (MEDIA_VIEWS if views else ""), "limit": MEDIA_PAGE,
+                        **({"after": after} if after else {})}, page_of(account))
     return [post_of(m) for m in d.get("data", []) if m.get("id")], facebook._next(d)
+
+
+def _views(m: dict) -> int | None:
+    for metric in (m.get("insights") or {}).get("data") or []:
+        if metric.get("name") == "views":
+            value = ((metric.get("values") or [{}])[0] or {}).get("value", metric.get("total_value", {}).get("value"))
+            return value if isinstance(value, int) else None
+    return None
 
 
 def post_of(m: dict) -> dict:
@@ -137,7 +148,7 @@ def post_of(m: dict) -> dict:
         "publish_at": None,
         "upload_status": "processed",
         "problem": None,
-        "views": None,
+        "views": _views(m),
         "likes": m.get("like_count") if isinstance(m.get("like_count"), int) else None,
         "comments": m.get("comments_count") if isinstance(m.get("comments_count"), int) else None,
         "duration": None,  # (Instagram doesn't say)

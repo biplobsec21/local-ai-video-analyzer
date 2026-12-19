@@ -227,7 +227,14 @@ def _ig_public(a: dict) -> dict:
     return {k: a.get(k) for k in ("id", "account_id", "handle", "title", "thumbnail", "followers", "video_count", "status",
                                   "link_id", "signed_in_at")} | {"can_post": bool(a.get("can_edit")),
                                                                  "url": a.get("uploads_list"),
-                                                                 "synced_at": store.synced_at(a["id"])}
+                                                                 "synced_at": store.synced_at(a["id"]),
+                                                                 "views": _ig_views(a)}
+
+
+def _ig_views(a: dict) -> bool | str | None:
+    """Whether the last good sync read the posts' views (True), why not (Meta's words), or None (not synced yet)."""
+    last = next((s for s in store.syncs(a["id"], 5) if not s["error"]), None)
+    return last["result"].get("views") if last else None
 
 
 def _ig_accounts() -> list[dict]:

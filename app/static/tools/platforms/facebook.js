@@ -613,10 +613,14 @@ function result(s) {
 function igSync() {
   const ig = fb.sync?.account?.instagram || fb.page?.instagram;
   if (!ig) return '';
+  const views = ig.views === true ? ''
+    : `<p class="callout">${icon('eye')}<span>Views need Meta’s <code>instagram_manage_insights</code> permission: add it to your Meta app,
+      then press <b>Allow Instagram</b> in Settings and keep every permission on.${typeof ig.views === 'string' ? ` <small class="muted">Meta said: ${esc(ig.views)}</small>` : ''}</span></p>`;
   return `<section class="side-note"><h3>Instagram</h3>
     <p class="muted small">${esc(ig.handle || ig.title || 'Its Instagram account')} is synced with this Page: each post with its time, caption,
-      likes and comments, read through the Page (views need one more Meta permission). Nothing on Instagram changes.</p>
-    <p class="small">${ig.synced_at ? `Synced ${ago(ig.synced_at)} · ${plural(ig.video_count || 0, 'post')}` : 'Not synced yet: it is, with the Page’s next sync.'}</p></section>`;
+      views, likes and comments, read through the Page. Nothing on Instagram changes.</p>
+    <p class="small">${ig.synced_at ? `Synced ${ago(ig.synced_at)} · ${plural(ig.video_count || 0, 'post')}${ig.views === true ? ' · with views' : ''}` : 'Not synced yet: it is, with the Page’s next sync.'}</p>
+    ${ig.synced_at ? views : ''}</section>`;
 }
 
 sideKind('fb-sync', () => {

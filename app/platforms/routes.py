@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from .. import config, media
 from ..folders import places
 from ..reelgen import store as reel_store
-from . import details, facebook, match, schedule, store, youtube
+from . import details, facebook, match, schedule, store, timesheet, youtube
 from . import sync as yt_sync
 from .worker import UploadWorker
 
@@ -1017,6 +1017,13 @@ def _scheduled(account_pk: int) -> dict:
             items.append({"id": None, "video_id": v["id"], "title": v["title"], "publish_at": when, "status": "done",
                           "state": "scheduled"})
     return {"items": sorted(items, key=lambda i: i["publish_at"])}
+
+
+@router.get("/timesheet")
+def time_sheet():
+    """Every video on every connected channel and Page, and the uploads from here no sync has found yet, by the time
+    each went (or goes) public: the Time Sheet page. No call to a platform."""
+    return timesheet.sheet()
 
 
 @router.get("/schedule/slot")

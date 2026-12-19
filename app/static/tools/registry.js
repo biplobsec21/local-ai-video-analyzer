@@ -58,6 +58,12 @@ export const TOOLS = [
     icon: 'share',
   },
   {
+    id: 'time-sheet',
+    name: 'Time Sheet',
+    description: 'Every upload and scheduled video on all your channels and Pages by day and time, with each one a click away to check or change its time.',
+    icon: 'calendar',
+  },
+  {
     id: 'image-generation',
     name: 'Image Generation library',
     description: 'Make high-quality pictures and YouTube thumbnails on this Mac with ComfyUI: from a prompt, from reference pictures, or in the style of a picture you like.',

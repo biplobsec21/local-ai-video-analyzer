@@ -1238,6 +1238,34 @@ or `none` when you said none of them). `app/platforms/sync.py` does the syncing.
 [thumbnails.set](https://developers.google.com/youtube/v3/docs/thumbnails/set) and YouTube Help
 [Add video thumbnails](https://support.google.com/youtube/answer/72431).
 
+### Time Sheet
+
+Open **Time Sheet** in the sidebar (`/time-sheet`) to see, day by day, everything that went out or goes out next on
+every connected YouTube channel and Facebook Page:
+
+- **The month**: each day lists its videos by time (8pm, 11:30am), marked with YouTube or Facebook. Scheduled ones
+  are outlined, published ones filled, and private or still-uploading ones grey. On a narrow window each day shows
+  dots instead.
+- **The day**: pick a day and its videos are shown as a timeline, with a **Now** line today, the channel or Page,
+  Short, Reel or Video, the length and where each stands (Scheduled, Published, Private, Uploading, Upload failed or
+  "Time passed, still private"). Use **←** and **→** for the day before or after, and **T** for today. The address
+  keeps the day (`/time-sheet?day=2026-12-24`).
+- **On top**: how many are coming up (and in the next 7 days), the next one to go out, how many were published this
+  month, and what needs a look (late or failed). Click one to open it.
+- **Filters**: All, YouTube or Facebook; each channel and Page on or off; and Everything, Scheduled, Published or
+  Private & other, with how many of each this month. They are remembered.
+- **Click a video** and a panel slides in from the right with its picture, when it goes (or went) public and its
+  details. A scheduled YouTube video has **Change time**, as on Platforms: pick one of the channel's free best times
+  or any time, and it is moved on YouTube right away (a channel needs the sign-in that allows editing first; the
+  panel offers **Sign in again**). A scheduled Facebook reel's **Change time** opens the Page's scheduled posts in
+  Meta Business Suite, because Facebook doesn't let apps move one. **Watch**, **Edit in Studio**, **Business Suite**
+  and **Open this channel on Platforms** are there too.
+
+It shows what the last sync found and the uploads from here that no sync has seen yet, so sync on Platforms to
+bring in what was changed elsewhere. Nothing is sent to YouTube or Facebook except a **Change time** you save.
+`GET /api/platforms/timesheet` (`app/platforms/timesheet.py`) gives the connected channels and Pages and every item
+with its time (`at`) and `status`; the page is `app/static/tools/time-sheet/`.
+
 ### Image Generation library
 
 `/image-generation` makes pictures and YouTube thumbnails on this Mac with [ComfyUI](https://www.comfy.org/) and

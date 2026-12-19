@@ -1,0 +1,110 @@
+"""Time Sheet: every video on every connected channel and Page, and every upload sent from here that no sync has
+found yet, by the time it went (or goes) public. Read from this Mac's copy (the last sync and the uploads list): no
+call to a platform.
+
+Each item's `status` says where it stands, in one word:
+  scheduled   private until `at`, then the platform makes it public
+  late        its time came but the platform still has it private (YouTube: an API project that isn't audited)
+  published   public or unlisted since `at`
+  private     private with no time to go public (`at`: when it was uploaded)
+  processing  uploaded, the platform is still processing it
+  queued | uploading | failed   an upload from here that isn't on the platform yet (`at`: its time, or when it was added)
+  rejected    the platform refused or failed it
+"""
+import time
+
+from . import store
+from . import sync as yt_sync
+
+YT_WATCH = "https://www.youtube.com/watch?v={}"
+YT_STUDIO = "https://studio.youtube.com/video/{}/edit"
+FB_SUITE = "https://business.facebook.com/latest/posts/{}?asset_id={}"
+
+
+def _account(a: dict) -> dict:
+    return {k: a.get(k) for k in ("id", "platform", "title", "handle", "thumbnail", "status")} | {
+        "can_edit": bool(a.get("can_edit"))}
+
+
+def _links(a: dict, video_id: str | None, url: str | None, status: str) -> dict:
+    if not video_id:
+        return {"url": None, "studio_url": None}
+    if a["platform"] == "facebook":
+        where = "scheduled_posts" if status in ("scheduled", "late") else "published_posts"
+        return {"url": url or f"https://www.facebook.com/{video_id}",
+                "studio_url": FB_SUITE.format(where, a["account_id"])}
+    return {"url": YT_WATCH.format(video_id), "studio_url": YT_STUDIO.format(video_id)}
+
+
+def _video(a: dict, v: dict, sent: dict | None, now: float) -> dict | None:
+    state = yt_sync.state_of(v)
+    if state == "removed":
+        return None
+    publish = yt_sync.timestamp(v.get("publish_at"))
+    published = yt_sync.timestamp(v.get("published_at"))
+    if state == "scheduled" or (state == "processing" and publish):
+        status = "scheduled" if publish > now else "late"
+        at = publish
+    elif state in ("public", "unlisted"):
+        status, at = "published", published
+    elif state == "private" and yt_sync.is_late(v, sent, now):
+        status, at = "late", sent["publish_at"]
+    else:
+        status, at = state, published
+    at = at or (sent or {}).get("finished_at") or (sent or {}).get("created_at")
+    if not at:
+        return None
+    return {"key": f"{a['id']}:{v['id']}", "account_id": a["id"], "platform": a["platform"], "video_id": v["id"],
+            "upload_id": (sent or {}).get("id"), "title": v.get("title") or (v.get("description") or "").split("\n")[0][:120]
+            or (sent or {}).get("title") or "", "thumbnail": v.get("thumbnail"), "duration": v.get("duration"),
+            "kind": v.get("kind"), "at": at, "status": status, "state": state, "privacy": v.get("privacy"),
+            "publish_at": v.get("publish_at"), "uploaded_at": published, "views": v.get("views"),
+            "likes": v.get("likes"), "comments": v.get("comments"), "problem": v.get("problem"),
+            "file_name": (sent or {}).get("file_name"), "sent_at": (sent or {}).get("created_at"),
+            **_links(a, v["id"], v.get("url"), status)}
+
+
+def _upload(a: dict, u: dict, now: float) -> dict | None:
+    """An upload from here that the last sync hasn't found (or that never reached the platform)."""
+    if u["status"] == "canceled":
+        return None
+    if u["status"] == "done":
+        status = "scheduled" if u.get("publish_at") and u["publish_at"] > now else (
+            "late" if u.get("publish_at") else ("published" if u["privacy"] in ("public", "unlisted") else "private"))
+    else:
+        status = u["status"]  # queued | uploading | failed
+    at = u.get("publish_at") or u.get("finished_at") or u["created_at"]
+    publish_iso = None
+    if u.get("publish_at"):
+        from datetime import datetime, timezone
+        publish_iso = datetime.fromtimestamp(u["publish_at"], timezone.utc).isoformat().replace("+00:00", "Z")
+    vid = u.get("video_id") or None
+    return {"key": f"{a['id']}:u{u['id']}", "account_id": a["id"], "platform": a["platform"], "video_id": vid,
+            "upload_id": u["id"], "title": u["title"], "thumbnail": None, "duration": None, "kind": None, "at": at,
+            "status": status, "state": None, "privacy": u["privacy"], "publish_at": publish_iso, "uploaded_at": None,
+            "views": None, "likes": None, "comments": None, "problem": u.get("error"), "file_name": u["file_name"],
+            "sent_at": u["created_at"], **_links(a, vid, None, status)}
+
+
+def sheet(now: float | None = None) -> dict:
+    """The connected accounts, and their items oldest first."""
+    now = now or time.time()
+    accounts = [a for a in store.accounts() if a["status"] != "disconnected"]
+    ups: dict[int, list[dict]] = {}
+    for u in store.uploads(None, 100_000):  # (not the ones taken off the list)
+        ups.setdefault(u["account_id"], []).append(u)
+    items = []
+    for a in accounts:
+        sent = store.sent_videos(a["id"])
+        seen = set()
+        for v in store.videos(a["id"]):
+            seen.add(v["id"])
+            if it := _video(a, v, sent.get(v["id"]), now):
+                items.append(it)
+        for u in ups.get(a["id"], []):
+            if not (u.get("video_id") and u["video_id"] in seen) and (it := _upload(a, u, now)):
+                items.append(it)
+    items.sort(key=lambda i: (i["at"], i["key"]))
+    order = {"youtube": 0, "facebook": 1}
+    return {"now": now, "accounts": [_account(a) for a in sorted(accounts, key=lambda a: (order.get(a["platform"], 9), a["id"]))],
+            "items": items}

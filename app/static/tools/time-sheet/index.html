@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Time Sheet</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232f7d5b'/><g stroke='white' stroke-width='2.2' fill='none' stroke-linecap='round'><rect x='7' y='8' width='18' height='17' rx='3'/><path d='M7 13h18M12 6v4M20 6v4M16 17v3l2 1'/></g></svg>">
+  <script src="/static/shared/boot.js"></script>
+  <link rel="stylesheet" href="/static/shared/theme.css">
+  <link rel="stylesheet" href="/static/shared/shell.css">
+  <link rel="stylesheet" href="/static/tools/platforms/platforms.css">
+  <link rel="stylesheet" href="/static/tools/time-sheet/time-sheet.css">
+</head>
+<body class="with-rail" data-tool="time-sheet">
+  <nav id="rail" class="rail" aria-label="Tools"></nav>
+
+  <main class="page pf ts">
+    <header class="pf-head ts-head">
+      <div class="grow">
+        <h1>Time Sheet</h1>
+        <p>What went out and what goes out next, on every channel and Page, day by day.</p>
+      </div>
+      <div class="ts-nav">
+        <button id="ts-today" class="btn small" type="button" title="Go to today (T)">Today</button>
+        <div class="ts-step">
+          <button id="ts-prev" class="icon-btn" type="button" aria-label="Previous month" title="Previous month">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+          <h2 id="ts-month" class="ts-month" aria-live="polite"></h2>
+          <button id="ts-next" class="icon-btn" type="button" aria-label="Next month" title="Next month">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+        </div>
+        <button id="ts-reload" class="icon-btn" type="button" aria-label="Reload" title="Reload (what the last sync found)">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 00-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0014.6 4.5L20 16m0 4v-4h-4"/></svg></button>
+      </div>
+    </header>
+
+    <div id="ts-stats" class="ts-stats"></div>
+    <div id="ts-filters" class="ts-filters" role="toolbar" aria-label="Filters"></div>
+
+    <div class="ts-main">
+      <section class="ts-cal" aria-label="Month">
+        <div id="ts-week" class="ts-week" aria-hidden="true"></div>
+        <div id="ts-grid" class="ts-grid" role="grid"></div>
+        <p class="ts-legend muted small">
+          <span><i class="ts-key sch"></i>Scheduled</span><span><i class="ts-key pub"></i>Published</span>
+          <span><i class="ts-key oth"></i>Private or uploading</span>
+          <span class="ts-keys">← → day · T today</span>
+        </p>
+      </section>
+      <aside id="ts-day" class="ts-day" aria-live="polite"></aside>
+    </div>
+  </main>
+
+  <!-- The side panel, from the right -->
+  <dialog id="side" class="drawer side" aria-labelledby="side-title">
+    <header class="dr-head">
+      <h2 id="side-title"></h2>
+      <button id="side-close" class="icon-btn" type="button" title="Close (Esc)" aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </header>
+    <div class="side-body"></div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/static/tools/time-sheet/time-sheet.js"></script>
+  <script type="module" src="/static/shared/shell.js"></script>
+</body>
+</html>

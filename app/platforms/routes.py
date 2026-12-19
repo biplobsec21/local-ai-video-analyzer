@@ -384,6 +384,13 @@ def _ig_account(account_pk: int) -> dict:
     return a
 
 
+@router.get("/instagram/accounts/{account_pk}/library")
+def instagram_library(account_pk: int):
+    """The account's posts (newest first) as the last sync read them, for its Page's Performance. No call to Meta."""
+    _ig_account(account_pk)
+    return {"synced_at": store.synced_at(account_pk), "items": [{**v, "state": "public"} for v in store.videos(account_pk)]}
+
+
 @router.post("/instagram/accounts/{account_pk}/sync")
 def instagram_sync(account_pk: int):
     """Read this Instagram account and its posts again (through its Page), in the background. Nothing on Instagram

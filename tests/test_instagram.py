@@ -326,6 +326,11 @@ class Instagram(unittest.TestCase):
         self.assertIs(page["instagram"]["views"], True)
         item = next(i for i in timesheet.sheet()["items"] if i["video_id"] == "p1")
         self.assertEqual((item["views"], item["likes"]), (1700, 7))
+        lib = self.api.get(f"/api/platforms/instagram/accounts/{ig['id']}/library").json()  # Performance's Instagram switch
+        self.assertEqual([(i["id"], i["views"], i["state"]) for i in lib["items"]][:2], [("p1", 1700, "public"), ("p2", 40, "public")])
+        stats = self.api.get(f"/api/platforms/accounts/{ig['id']}/stats").json()
+        self.assertEqual((stats["days"][-1]["views"], stats["gained"]["p1"]), (1740, 1700))
+        self.assertEqual(self.api.get(f"/api/platforms/instagram/accounts/{self.page()['id']}/library").status_code, 404)
 
         self.fb.granted.remove(facebook.INSTAGRAM_INSIGHTS)  # a sign-in without it: the posts still come, without views
         self.fb.posts.append(self.post("p3"))

@@ -1044,8 +1044,12 @@ a.acct.add { color: var(--muted); }
 .fb-chart-note { display: flex; gap: 10px; margin: 0; padding: 14px; border-radius: 11px; background: var(--soft); color: var(--ink-2); font-size: 13px; line-height: 1.55; }
 .fb-chart-note .ic { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--muted); }
 .fb-bars { list-style: none; margin: 0 -8px; padding: 0; display: grid; gap: 2px; }
-.fb-bars button { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 64px; gap: 14px; align-items: center; width: 100%; padding: 8px; border: 0; border-radius: 9px; background: none; text-align: left; }
-.fb-bars button:hover { background: var(--hover); }
+.fb-bars :is(button, a) { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 64px; gap: 14px; align-items: center; width: 100%; padding: 8px; border: 0; border-radius: 9px; background: none; text-align: left; }
+.fb-bars :is(button, a):hover { background: var(--hover); }
+.fb-bars a { color: inherit; text-decoration: none; }
+.fb-perf-src { justify-self: start; padding: 3px; border: 1px solid var(--line); border-radius: 99px; background: var(--panel); }
+.fb-perf-src .chip-btn { display: inline-flex; align-items: center; gap: 6px; }
+.fb-perf-src .chip-btn svg { width: 15px; height: 15px; }
 .fb-bar-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13.5px; font-weight: 550; }
 .fb-bar-name .fb-kind { position: static; margin-right: 7px; vertical-align: 1px; }
 .fb-bar-track { display: block; height: 10px; }
@@ -1060,7 +1064,7 @@ a.acct.add { color: var(--muted); }
   .fb-hero.has-cover .who { padding-top: 38px; }
   .fb-hero.has-cover .acts { padding-top: 0; }
   .fb-hero .acts [data-fb-sync] { flex: 1; }
-  .fb-bars button { grid-template-columns: minmax(0, 1fr) 56px; gap: 6px 12px; }
+  .fb-bars :is(button, a) { grid-template-columns: minmax(0, 1fr) 56px; gap: 6px 12px; }
   .fb-bar-name { grid-column: 1 / -1; }
   .plats-line:has(.site-pick) .soon { display: none; }
 }

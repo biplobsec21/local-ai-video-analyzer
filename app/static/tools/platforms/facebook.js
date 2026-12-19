@@ -32,6 +32,8 @@ const fb = {
   shown: PAGE,
   comingAll: false, // Coming up: every day, not just the next two
   metric: 'followers', // the chart
+  perf: localStorage.getItem('pfFbPerf') === 'instagram' ? 'instagram' : 'page', // Performance: the Page's numbers or its Instagram's
+  ig: null, // its Instagram's, loaded when shown: { id, items, stats, synced_at }
 };
 let deps = { onPages: () => {}, pickFile: () => {} };
 let opened = false; // the main Page opens first, once; after that the one picked stays
@@ -47,7 +49,7 @@ const STATE = {
 };
 const stateName = (s) => STATE[s]?.[0] || s;
 const pill = (s) => { const [n, tone, ic] = STATE[s] || [s, '', 'lock']; return `<span class="pill ${tone}">${icon(ic)}${esc(n)}</span>`; };
-const kindName = (r) => (r.kind === 'reel' ? 'Reel' : 'Video');
+const kindName = (r) => (r.kind === 'reel' ? 'Reel' : r.kind === 'post' ? 'Post' : 'Video');
 const titleOf = (r) => r.title || (r.kind === 'reel' ? 'Untitled reel' : 'Untitled video');
 const timeOf = (r) => Date.parse(r.publish_at || r.published_at) / 1000 || 0;
 
@@ -425,37 +427,56 @@ sideKind('fb-video', (id) => {
 });
 
 /* ---------- performance ---------- */
+/* The Page's numbers, or (switch above) those of the Instagram account linked to it: the same tiles, chart and lists,
+   from its own sync (it syncs with the Page) and the numbers kept a day. */
 function renderGrowth() {
   const el = $('#fb-growth');
   if (!el) return;
-  const items = (fb.items || []).filter((r) => r.state !== 'removed');
-  if (!items.length && !fb.stats?.days?.length) {
-    paint(el, `<div class="card blank">${icon('spark')}<h3>Nothing to measure yet</h3><p>${fb.sync?.synced_at
-      ? 'This Page has no videos yet.' : 'Sync the Page first: its numbers are kept from then on, one point a day.'}</p></div>`);
+  const ig = fb.page?.instagram;
+  const onIg = fb.perf === 'instagram' && Boolean(ig);
+  if (onIg && fb.ig?.id !== ig.id) loadIg(ig);
+  const src = onIg ? { items: fb.ig?.items, stats: fb.ig?.stats, acct: { ...ig, ...(fb.ig?.acct || {}) }, synced: fb.ig?.synced_at }
+    : { items: fb.items, stats: fb.stats, acct: fb.page, synced: fb.sync?.synced_at };
+  const pick = ig ? `<div class="chips fb-perf-src" role="group" aria-label="Whose numbers">
+      <button type="button" class="chip-btn" data-fb-perf="page" aria-pressed="${!onIg}" data-k="fp-page">${glyph('facebook')}Facebook Page</button>
+      <button type="button" class="chip-btn" data-fb-perf="instagram" aria-pressed="${onIg}" data-k="fp-ig">${glyph('instagram')}Instagram ${esc(ig.handle ? `@${ig.handle.replace(/^@/, '')}` : '')}</button></div>` : '';
+  if (onIg && !src.items) {
+    paint(el, `${pick}<div class="card blank">${icon('clock')}<h3>Loading Instagram…</h3></div>`);
     return;
   }
-  const days = fb.stats?.days || [];
+  const items = (src.items || []).filter((r) => r.state !== 'removed');
+  if (!items.length && !src.stats?.days?.length) {
+    paint(el, `${pick}<div class="card blank">${icon('spark')}<h3>Nothing to measure yet</h3><p>${onIg
+      ? (fb.ig?.error ? esc(fb.ig.error) : src.synced ? 'This Instagram account has no posts yet.' : 'Sync the Page first: its Instagram account syncs with it.')
+      : src.synced ? 'This Page has no videos yet.' : 'Sync the Page first: its numbers are kept from then on, one point a day.'}</p></div>`);
+    return;
+  }
+  const st = src.stats;
+  const days = st?.days || [];
   const first = days[0];
   const reels = items.filter((r) => r.kind === 'reel');
   const posted = items.filter((r) => r.state === 'public');
   const sum = (list, k) => list.reduce((n, r) => n + (r[k] || 0), 0);
-  const gained = Object.values(fb.stats?.gained || {}).reduce((n, v) => n + v, 0);
+  const gained = Object.values(st?.gained || {}).reduce((n, v) => n + v, 0);
   const avg = (list) => (list.length ? Math.round(sum(list, 'views') / list.length) : null);
   const delta = (now, then, label) => (then == null || now == null || days.length < 2 ? ''
     : `<small class="${now >= then ? 'up' : 'down'}">${now >= then ? '▲' : '▼'} ${count(Math.abs(now - then))} ${label}</small>`);
   const since = first ? new Date(`${first.day}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '';
   const tile = (label, value, more) => `<div class="fb-tile"><span>${label}</span><b>${value}</b>${more || ''}</div>`;
-  const week = fb.stats?.window || 7;
-  const top = topList(posted, week);
-  paint(el, `
+  const week = st?.window || 7;
+  const noViews = onIg && src.acct.views !== true; // the sign-in has no instagram_manage_insights (yet)
+  const top = topList(posted, week, st, onIg);
+  paint(el, `${pick}
+    ${noViews ? `<p class="callout">${icon('eye')}<span>Instagram views need Meta’s <code>instagram_manage_insights</code> permission:
+      add it to your Meta app, then press <b>Sign in again</b> in Settings → Instagram. Followers, likes and comments are here meanwhile.</span></p>` : ''}
     <div class="fb-tiles">
-      ${tile('Followers', count(fb.page.followers), delta(fb.page.followers, first?.followers, `since ${since}`))}
-      ${tile(`Views in ${week} days`, fb.stats ? count(gained) : '—', `<small>${fb.stats?.measured ? 'on all videos' : 'counted from the first sync'}</small>`)}
-      ${tile('Average views a reel', count(avg(reels.filter((r) => r.state === 'public'))), `<small>${plural(reels.length, 'reel')}</small>`)}
+      ${tile('Followers', count(src.acct.followers), delta(src.acct.followers, first?.followers, `since ${since}`))}
+      ${tile(`Views in ${week} days`, st && !noViews ? count(gained) : '—', `<small>${noViews ? 'needs Meta’s insights permission' : st?.measured ? `on all ${onIg ? 'posts' : 'videos'}` : 'counted from the first sync'}</small>`)}
+      ${tile('Average views a reel', noViews ? '—' : count(avg(reels.filter((r) => r.state === 'public'))), `<small>${plural(reels.length, 'reel')}</small>`)}
       ${tile('Likes and comments', count(sum(posted, 'likes') + sum(posted, 'comments')), `<small>${count(posted.length ? Math.round((sum(posted, 'likes') + sum(posted, 'comments')) / posted.length) : null)} a post</small>`)}
     </div>
     <section class="card fb-chart-card">
-      <div class="card-title"><h3>${fb.metric === 'followers' ? 'Followers' : 'Views on videos'} over time</h3>
+      <div class="card-title"><h3>${fb.metric === 'followers' ? 'Followers' : `Views on ${onIg ? 'posts' : 'videos'}`} over time</h3>
         <div class="chips" role="group" aria-label="Show">
           <button type="button" class="chip-btn" data-fb-metric="followers" aria-pressed="${fb.metric === 'followers'}" data-k="fm-f">Followers</button>
           <button type="button" class="chip-btn" data-fb-metric="views" aria-pressed="${fb.metric === 'views'}" data-k="fm-v">Views</button></div></div>
@@ -466,9 +487,20 @@ function renderGrowth() {
       ${top.html}
     </section>
     <section class="card fb-split">
-      <div class="card-title"><h3>Reels and videos</h3></div>
-      ${split(posted)}
+      <div class="card-title"><h3>${onIg ? 'Reels and posts' : 'Reels and videos'}</h3></div>
+      ${split(posted, onIg)}
     </section>`);
+}
+
+async function loadIg(ig) {
+  fb.ig = { id: ig.id, items: null, stats: null };
+  try {
+    const [lib, stats] = await Promise.all([api(`/instagram/accounts/${ig.id}/library`), api(`/accounts/${ig.id}/stats`).catch(() => null)]);
+    if (fb.ig?.id === ig.id) Object.assign(fb.ig, { items: lib.items, stats, synced_at: lib.synced_at });
+  } catch (err) {
+    if (fb.ig?.id === ig.id) Object.assign(fb.ig, { items: [], error: err.message });
+  }
+  if (fb.ig?.id === ig.id) renderGrowth();
 }
 
 /* One line, one measure, one axis: followers or views a day. A point a day is kept at each sync, so it fills in. */
@@ -515,28 +547,33 @@ function nice(n) {
   const p = 10 ** Math.floor(Math.log10(Math.max(n, 1)));
   return [1, 2, 5, 10].map((m) => m * p).find((s) => s >= n) || p * 10;
 }
-const axis = (v) => (v >= 10000 ? new Intl.NumberFormat(undefined, { notation: 'compact' }).format(v) : count(v));
+// full numbers under 10k, so close ticks (1,180 · 1,200 · 1,220) don't all read "1.2k"
+const axis = (v) => new Intl.NumberFormat(undefined, v >= 10000 ? { notation: 'compact' } : {}).format(v);
 
 /* Bars from one baseline: the five videos that gained most views lately, or (no week measured yet) the most viewed. */
-function topList(posted, week) {
-  const weekly = Boolean(fb.stats?.measured) && posted.some((r) => gainOf(r) > 0);
-  const val = (r) => (weekly ? gainOf(r) || 0 : r.views || 0);
+function topList(posted, week, st, ig) {
+  const gain = (r) => st?.gained?.[r.id] ?? null;
+  const weekly = Boolean(st?.measured) && posted.some((r) => gain(r) > 0);
+  const val = (r) => (weekly ? gain(r) || 0 : r.views || 0);
   const list = posted.filter((r) => val(r) > 0).sort((a, b) => val(b) - val(a)).slice(0, 5);
   if (!list.length) return { weekly, html: `<p class="muted">No views yet${weekly ? ` in the last ${week} days` : ''}.</p>` };
   const max = val(list[0]);
-  return { weekly, html: `<ol class="fb-bars">${list.map((r) => `<li><button type="button" data-fb-video="${esc(r.id)}" data-k="ft-${esc(r.id)}" title="${esc(titleOf(r))}">
+  // a Page's video opens its panel here; an Instagram post opens on Instagram
+  const open = (r) => (ig ? `<a href="${esc(r.url || '#')}" target="_blank" rel="noopener" title="${esc(titleOf(r))} (opens Instagram)">`
+    : `<button type="button" data-fb-video="${esc(r.id)}" data-k="ft-${esc(r.id)}" title="${esc(titleOf(r))}">`);
+  return { weekly, html: `<ol class="fb-bars">${list.map((r) => `<li>${open(r)}
       <span class="fb-bar-name"><span class="fb-kind ${r.kind === 'reel' ? 'is-reel' : ''}">${kindName(r)}</span>${esc(titleOf(r))}</span>
       <span class="fb-bar-track"><span class="fb-bar" style="width:${Math.max(2, (val(r) / max) * 100).toFixed(1)}%"></span></span>
-      <span class="fb-bar-v">${count(val(r))}</span></button></li>`).join('')}</ol>` };
+      <span class="fb-bar-v">${count(val(r))}</span>${ig ? '</a>' : '</button>'}</li>`).join('')}</ol>` };
 }
 
-function split(posted) {
+function split(posted, ig) {
   const part = (list, name) => {
     const n = list.length;
     const views = list.reduce((s, r) => s + (r.views || 0), 0);
     return `<div><dt>${name}</dt><dd><b>${count(n)}</b> posted · <b>${count(n ? Math.round(views / n) : null)}</b> views each on average</dd></div>`;
   };
-  return `<dl class="facts">${part(posted.filter((r) => r.kind === 'reel'), 'Reels')}${part(posted.filter((r) => r.kind !== 'reel'), 'Videos')}</dl>`;
+  return `<dl class="facts">${part(posted.filter((r) => r.kind === 'reel'), 'Reels')}${part(posted.filter((r) => r.kind !== 'reel'), ig ? 'Posts and videos' : 'Videos')}</dl>`;
 }
 
 function hover(e) {
@@ -733,14 +770,14 @@ async function loadItems() {
   const id = fb.page.id;
   try {
     const [lib, stats] = await Promise.all([api(`/facebook/accounts/${id}/library`), api(`/accounts/${id}/stats`).catch(() => null)]);
-    if (fb.page?.id === id) { fb.items = lib.items; fb.stats = stats; fb.error = ''; }
+    if (fb.page?.id === id) { fb.items = lib.items; fb.stats = stats; fb.error = ''; fb.ig = null; }
   } catch (err) {
     if (fb.page?.id === id) { fb.error = err.message; fb.items = fb.items || []; }
   }
 }
 
 async function openPage(page) {
-  Object.assign(fb, { items: null, sync: null, stats: null, error: '', filter: 'all', q: '', shown: PAGE });
+  Object.assign(fb, { items: null, sync: null, stats: null, ig: null, error: '', filter: 'all', q: '', shown: PAGE });
   clearTimeout(follow.timer);
   redraw();
   let s;
@@ -810,6 +847,7 @@ export function bindFacebook(d) {
       showView('videos');
       renderList();
     } else if (t.dataset.fbMetric) { fb.metric = t.dataset.fbMetric; renderGrowth(); }
+    else if (t.dataset.fbPerf) { fb.perf = t.dataset.fbPerf; localStorage.setItem('pfFbPerf', fb.perf); renderGrowth(); }
     else if (t.dataset.fbSync !== undefined) startSync();
     else if (t.id === 'fb-sync-all') syncAll();
     else if (t.id === 'fb-more') { fb.shown += PAGE; renderList(); }

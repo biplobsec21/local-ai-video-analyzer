@@ -1107,6 +1107,8 @@ Three views:
 - **Performance**: followers, views in the last 7 days, average views of a reel, and likes and comments; a chart of
   followers or views over time (hover for a day's number, or show it as a table); the most watched this week; and
   reels against videos. The app keeps one set of numbers a day, at each sync, so the chart fills in day by day.
+  When the Page has an Instagram account, a switch at the top shows the same for it: its followers, views (with
+  `instagram_manage_insights`), likes and comments, and its most watched posts, which open on Instagram.
 
 A scheduled reel's panel has **Change time** too, but it opens the Page's scheduled posts in Meta Business Suite:
 Facebook has no way for apps to move a reel that is already scheduled. The next sync here shows the new time.

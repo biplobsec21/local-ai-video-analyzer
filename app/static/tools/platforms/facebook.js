@@ -30,6 +30,7 @@ const fb = {
   q: '',
   sort: localStorage.getItem('pfFbSort') || 'newest',
   shown: PAGE,
+  comingAll: false, // Coming up: every day, not just the next two
   metric: 'followers', // the chart
 };
 let deps = { onPages: () => {}, pickFile: () => {} };
@@ -38,7 +39,7 @@ let opened = false; // the main Page opens first, once; after that the one picke
 /* ---------- states, in Facebook's words ---------- */
 const STATE = {
   public: ['Published', 'ok', 'globe', 'Posted on the Page: everyone can see it.'],
-  private: ['Not posted', '', 'lock', 'On Facebook, but not posted on the Page (a draft, or only used inside another post).'],
+  private: ['Not posted', '', 'lock', 'On Facebook as “Only me”, not on the Page: a draft, or a copy used inside another post.'],
   scheduled: ['Scheduled', 'info', 'clock', 'Facebook posts it on the Page at its time.'],
   processing: ['Processing', 'info', 'clock', 'Facebook is still preparing the video.'],
   rejected: ['Failed', 'bad', 'x', 'Facebook couldn’t use this video.'],
@@ -126,7 +127,9 @@ function pageView() {
     </div>
     <div id="fb-view-videos" class="view" role="tabpanel" aria-labelledby="fb-tab-videos">
       ${uploadsCard()}
+      <section id="fb-coming" class="card fb-coming" aria-labelledby="fb-coming-h" hidden></section>
       <div class="card lib">
+        <div id="fb-lib-h" class="fb-lib-h" hidden></div>
         <div id="fb-bar" class="lib-bar" hidden>
           <div id="fb-filters" class="chips" role="group" aria-label="Show"></div>
           <div class="lib-tools">
@@ -180,8 +183,9 @@ function renderHero() {
   if (!el || !a) return;
   const off = a.status !== 'connected';
   const busy = Boolean(fb.sync?.running);
-  const list = fb.items || [];
+  const list = (fb.items || []).filter(inList('all'));
   const reels = list.filter((r) => r.kind === 'reel').length;
+  const later = (fb.items || []).filter((r) => r.state === 'scheduled').length;
   const fact = (n, one, many) => (n == null ? '' : `<span><b>${count(n)}</b> ${n === 1 ? one : many}</span>`);
   el.classList.toggle('has-cover', Boolean(a.cover));
   paint(el, `
@@ -190,7 +194,7 @@ function renderHero() {
     <div class="who">
       <h2>${esc(a.title || 'Facebook Page')}${a.main ? ' <span class="fb-cat fb-main">Main</span>' : ''}${a.category ? ` <span class="fb-cat">${esc(a.category)}</span>` : ''}</h2>
       <p class="facts-line">${ext(a.url, esc(a.handle || 'Open Page'), 'quiet')}${fact(a.followers, 'follower', 'followers')}${
-  fb.items ? `${fact(reels, 'reel', 'reels')}${fact(list.length - reels, 'video', 'videos')}` : fact(a.video_count, 'video', 'videos')}${fact(a.views, 'view', 'views')}</p>
+  fb.items ? `${fact(reels, 'reel', 'reels')}${fact(list.length - reels, 'video', 'videos')}${later ? fact(later, 'scheduled', 'scheduled') : ''}` : fact(a.video_count, 'video', 'videos')}${fact(a.views, 'view', 'views')}</p>
     </div>
     <div class="acts">
       <button class="btn primary" data-fb-post data-k="fb-hero-post" type="button" ${off ? 'disabled' : ''} title="Post a reel to this Page: now, at a time, or as a draft">
@@ -219,21 +223,35 @@ function renderNotices() {
 }
 
 /* ---------- videos and reels ---------- */
+/* The list has what is on the Page (or was). The scheduled ones are in Coming up above it, and they and the “Only me”
+   ones (not posted) show only under their own chip. */
+const APART = ['scheduled', 'private'];
+const inList = (k) => (r) => (APART.includes(r.state) ? k === r.state : !APART.includes(k));
+
 function renderList() {
+  renderComing();
   const el = $('#fb-list');
   if (!el) return;
   const all = fb.items || [];
   $('#fb-bar').hidden = !all.length;
+  const apart = all.some((r) => APART.includes(r.state));
+  const lh = $('#fb-lib-h');
+  lh.hidden = !apart;
+  const [hd, sub] = { scheduled: ['Scheduled', 'Every scheduled one, soonest first'],
+    private: ['Not posted', 'On Facebook as “Only me”: drafts and copies. Nobody else sees these.'] }[fb.filter]
+    || ['On the Page', 'Posted reels and videos, with their numbers'];
+  paint(lh, apart ? `<h3>${hd}</h3><small class="muted">${sub}</small>` : '');
   const q = fb.q.trim().toLowerCase();
   const found = all.filter((r) => !q || `${r.title || ''} ${r.description || ''}`.toLowerCase().includes(q));
   const active = FILTERS.filter(([k, , fn]) => k === 'all' || k === fb.filter || all.some(fn));
   paint($('#fb-filters'), active.map(([k, n, fn]) => `<button type="button" class="chip-btn" data-k="ff-${k}" data-fb-filter="${k}"
-      aria-pressed="${k === fb.filter}">${n} <em>${found.filter(fn).length}</em></button>`).join(''));
+      aria-pressed="${k === fb.filter}">${n} <em>${found.filter(inList(k)).filter(fn).length}</em></button>`).join(''));
   const qEl = $('#fb-q');
   if (qEl.value !== fb.q && document.activeElement !== qEl) qEl.value = fb.q;
   if (!all.length) { paint(el, emptyList()); return; }
   const fn = (FILTERS.find(([k]) => k === fb.filter) || FILTERS[0])[2];
-  const list = found.filter(fn).sort((SORT[fb.sort] || SORT.newest)[1]);
+  const list = found.filter(inList(fb.filter)).filter(fn)
+    .sort(fb.filter === 'scheduled' ? SORT.oldest[1] : (SORT[fb.sort] || SORT.newest)[1]);
   if (!list.length) {
     paint(el, `<div class="blank small-blank"><p>Nothing matches.</p><button class="btn small" type="button" data-fb-filter="all" data-fb-clear>Show all ${all.length}</button></div>`);
     return;
@@ -254,6 +272,66 @@ function emptyList() {
       <button class="btn primary" type="button" data-fb-sync>Sync with Facebook</button></div>`;
   }
   return `<div class="blank">${glyph('facebook')}<h3>No videos on this Page yet</h3><p>Reels and videos posted on the Page show here after the next sync.</p></div>`;
+}
+
+/* ---------- coming up: what is scheduled, by day ---------- */
+const DAY_MS = 86400000;
+const clockOf = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+function dayOf(ms) {
+  const d = new Date(ms);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const n = Math.round((new Date(d).setHours(0, 0, 0, 0) - today) / DAY_MS);
+  return [n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : d.toLocaleDateString(undefined, { weekday: 'long' }),
+    d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })];
+}
+function inTime(ms) {
+  const m = Math.round((ms - Date.now()) / 60000);
+  if (m < 1) return 'any minute';
+  if (m < 60) return `in ${m} min`;
+  if (m < 180) return `in ${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
+  if (m < 24 * 60) return `in ${Math.round(m / 60)} h`;
+  const d = Math.round(m / 1440);
+  return `in ${d} day${d === 1 ? '' : 's'}`;
+}
+
+function renderComing() {
+  const el = $('#fb-coming');
+  if (!el) return;
+  const list = (fb.items || []).filter((r) => r.state === 'scheduled' && r.publish_at)
+    .sort((a, b) => Date.parse(a.publish_at) - Date.parse(b.publish_at));
+  el.hidden = !list.length;
+  if (!list.length) { paint(el, ''); return; }
+  const days = new Map();
+  for (const r of list) {
+    const key = new Date(Date.parse(r.publish_at)).toDateString();
+    if (!days.has(key)) days.set(key, []);
+    days.get(key).push(r);
+  }
+  const shown = fb.comingAll ? [...days.values()] : [...days.values()].slice(0, 2);
+  const left = list.length - shown.reduce((n, rs) => n + rs.length, 0);
+  const first = Date.parse(list[0].publish_at);
+  const last = dayOf(Date.parse(list.at(-1).publish_at));
+  const reels = list.every((r) => r.kind === 'reel');
+  const change = (cls) => `<a class="${cls}" href="${esc(suite(fb.page, 'posts/scheduled_posts'))}" data-ext
+    title="Change the time in Meta Business Suite" aria-label="Change time in Meta Business Suite">${icon('clock')}<span>Change time</span> ${icon('ext')}</a>`;
+  paint(el, `
+    <div class="card-title fc-head"><span class="fc-ic">${icon('clock')}</span>
+      <div><h3 id="fb-coming-h">Coming up</h3>
+        <p class="muted small"><b>${plural(list.length, reels ? 'reel' : 'post')}</b> scheduled · next ${esc(inTime(first))} · until ${esc(`${last[0]} ${last[1]}`)}</p></div>
+      ${ext(suite(fb.page, 'posts/scheduled_posts'), '<span>Business Suite</span>', 'btn small quiet')}</div>
+    ${shown.map((rs) => { const [name, date] = dayOf(Date.parse(rs[0].publish_at)); return `<div class="fc-day">
+      <h4><b>${esc(name)}</b><span>${esc(date)}</span><em>${plural(rs.length, reels ? 'reel' : 'post')}</em></h4>
+      <ul class="fc-list">${rs.map((r) => { const at = Date.parse(r.publish_at); return `<li class="fc-row">
+        <button type="button" class="fc-main" data-fb-video="${esc(r.id)}" data-k="fc-${esc(r.id)}">
+          <span class="fc-time"><b>${esc(clockOf(at))}</b><small>${esc(inTime(at))}</small></span>
+          <span class="vpic fb-pic fc-pic">${r.thumbnail ? `<img src="${esc(r.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-fb-img>` : icon('img')}
+            <span class="fb-kind ${r.kind === 'reel' ? 'is-reel' : ''}">${kindName(r)}</span></span>
+          <span class="vtext"><b>${esc(titleOf(r))}</b><small>${[kindName(r), secs(r.duration), r.file?.name && r.file.how !== 'none' ? `File: ${r.file.reel || r.file.name}` : ''].filter(Boolean).map(esc).join(' · ')}</small></span>
+        </button>${change('btn small fc-change')}</li>`; }).join('')}</ul></div>`; }).join('')}
+    ${left || (fb.comingAll && days.size > 2) ? `<div class="fc-foot"><button type="button" class="btn small" data-fb-coming data-k="fc-more">${
+      left ? `Show all ${list.length} · ${plural(days.size, 'day')}` : 'Show the next two days only'}</button></div>` : ''}
+    <p class="fc-note muted small">Facebook doesn’t let apps move a scheduled post, so <b>Change time</b> opens your scheduled posts in Meta Business Suite. The next sync here shows the new time.</p>`);
 }
 
 function rowView(r) {
@@ -488,14 +566,14 @@ function unhover(e) {
 }
 
 /* ---------- sync ---------- */
-const STAGE = { waiting: 'Waiting for its turn', channel: 'Reading the Page', list: 'Finding its reels', videos: 'Reading its videos', saving: 'Saving' };
+const STAGE = { waiting: 'Waiting for its turn', channel: 'Reading the Page', list: 'Finding its reels', videos: 'Reading its videos', scheduled: 'Reading what’s scheduled', saving: 'Saving' };
 
 function syncLine() {
   const s = fb.sync;
   if (!s) return '<span class="sync-text muted">Checking the last sync…</span>';
   if (s.running) {
     const { stage, done } = s.running;
-    const pct = { waiting: 2, channel: 10, list: 25, videos: 45 + Math.min(45, (done || 0) / 10), saving: 97 }[stage] || 5;
+    const pct = { waiting: 2, channel: 10, list: 25, videos: 45 + Math.min(40, (done || 0) / 10), scheduled: 90, saving: 97 }[stage] || 5;
     return `<span class="sync-text"><b>${STAGE[stage] || 'Syncing'}…</b>${done && stage === 'videos' ? ` <span class="muted tnum">${done} so far</span>` : ''}</span>
       <span class="bar" role="progressbar" aria-label="Sync with Facebook" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"><span style="width:${pct}%"></span></span>`;
   }
@@ -706,6 +784,7 @@ export function bindFacebook(d) {
     else if (t.dataset.fbView) showView(t.dataset.fbView);
     else if (t.dataset.fbMain !== undefined) makeMain(t.dataset.fbMain ? Number(t.dataset.fbMain) : null);
     else if (t.dataset.fbVideo) { fb.files = null; openSide('fb-video', t.dataset.fbVideo); }
+    else if (t.dataset.fbComing !== undefined) { fb.comingAll = !fb.comingAll; renderList(); }
     else if (t.dataset.fbPost !== undefined) openPost();
     else if (t.dataset.fbFiles) findFiles(t.dataset.fbFiles);
     else if (t.dataset.fbLink !== undefined) linkFile(t.dataset.fbLink);

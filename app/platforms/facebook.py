@@ -20,6 +20,7 @@ that could be logged; addresses to graph.facebook.com are logged without their q
 
 import hashlib
 import hmac
+import json
 import logging
 import re
 import secrets
@@ -44,16 +45,26 @@ CALLBACK_PATH = "/api/platforms/facebook/callback"
 # Pages the person manages (pages_show_list), their numbers and picture (pages_read_engagement), and posting to them
 # (pages_manage_posts: posts, videos and reels)
 SCOPES = ("pages_show_list", "pages_read_engagement", "pages_manage_posts")
+# the Instagram account linked to a Page, and posting reels to it (instagram.py). Not required to connect Pages; asked for
+# only when Settings' Instagram button starts the sign-in (an app without the Instagram permissions would refuse the
+# whole sign-in otherwise). A Login for Business configuration sets its own permissions.
+INSTAGRAM_SCOPES = ("instagram_basic", "instagram_content_publish")
 PAGE_FIELDS = "id,name,username,link,picture.type(large){url},followers_count,fan_count,tasks,access_token"
 DETAIL_FIELDS = "id,name,username,link,picture.type(large){url},followers_count,fan_count,category,cover{source}"
 VIDEO_FIELDS = ("id,title,description,created_time,length,permalink_url,picture,thumbnails{uri,is_preferred},published,"
                 "scheduled_publish_time,status,views,likes.summary(true).limit(0),comments.summary(true).limit(0)")
 PAGE_SIZE = 100
+VIDEOS_PAGE = 25   # videos with their views, likes and comments: Meta refuses 100 at once ("reduce the amount of data")
+BY_ID = 25         # videos read by id in one batch request (the scheduled ones)
+# a scheduled video has no views yet; asked for one by one (the Page's videos list leaves out the scheduled ones)
+SCHEDULED_FIELDS = ("id,title,description,created_time,length,permalink_url,picture,thumbnails{uri,is_preferred},published,"
+                    "scheduled_publish_time,status")
 RATE_LIMIT = (4, 17, 32, 613, 80001)  # Meta's "too many calls" codes
 MAIN_KEY = "facebook_main"  # settings: the id of the Page that Platforms lists and opens first
 SIGN_IN_TTL = 15 * 60
 RUPLOAD = f"https://rupload.facebook.com/video-upload/{VERSION}"
 REEL_MIN, REEL_MAX = 3, 90                  # seconds: what Meta takes as a reel through the API
+STORY_MIN, STORY_MAX = 3, 60                # seconds: a video story (a Page's, and Instagram's)
 SCHEDULE_MIN, SCHEDULE_MAX = 15 * 60, 29 * 86400  # Meta: more than 10 minutes ahead, within 29 days
 POSTS_A_DAY = 30                            # Meta: reels published through the API per Page in 24 hours
 CHUNK = 1024 * 1024
@@ -145,8 +156,8 @@ def _proof(token: str, app: dict) -> str:
 
 # ---------- sign in ----------
 
-def start_sign_in(redirect_uri: str) -> str:
-    """The Facebook address to open in the browser."""
+def start_sign_in(redirect_uri: str, instagram: bool = False) -> str:
+    """The Facebook address to open in the browser. instagram: ask for the Instagram permissions too."""
     app = _app()
     state = secrets.token_urlsafe(24)
     now = time.time()
@@ -158,12 +169,13 @@ def start_sign_in(redirect_uri: str) -> str:
     if app.get("config_id"):
         params.update(config_id=app["config_id"], override_default_response_type="true")
     else:
-        params["scope"] = ",".join(SCOPES)
+        params["scope"] = ",".join(SCOPES + (INSTAGRAM_SCOPES if instagram else ()))
     return f"{DIALOG_URL}?{urlencode(params)}"
 
 
 def finish_sign_in(state: str, code: str) -> list[dict]:
-    """Swap the one-time code for a lasting token per Page and keep them. Returns the Pages connected."""
+    """Swap the one-time code for a lasting token per Page and keep them. Returns the Pages connected, each with
+    "instagram_ok": whether the sign-in allowed posting to Instagram (instagram.link_page)."""
     with _lock:
         pending = _pending.pop(state or "", None)
     if not pending or time.time() - pending["at"] > SIGN_IN_TTL:
@@ -202,7 +214,7 @@ def finish_sign_in(state: str, code: str) -> list[dict]:
         info["email"] = me.get("name")  # who signed in for this Page, shown next to it
         pk = store.save_account(PLATFORM, info)
         store.set_sign_in(pk, None)  # a Page token from a long-lived user token has no end date
-        done.append(store.get_account(pk))
+        done.append({**store.get_account(pk), "instagram_ok": all(s in granted for s in INSTAGRAM_SCOPES)})
     return done
 
 
@@ -252,6 +264,21 @@ def _call(method: str, path: str, token: str, app: dict, params: dict | None = N
     raise FacebookError(_message(data, "Facebook said no"), r.status_code, code)
 
 
+def page_scopes(account: dict) -> set[str] | None:
+    """The permissions this Page's saved sign-in has now (Meta's debug_token, asked with the app's own token), or None
+    when Meta couldn't say. Read only."""
+    token, app = page_token(account), _app()
+    try:
+        with _http() as h:
+            r = h.get(f"{GRAPH}/debug_token", params={"input_token": token, "access_token": f"{app['app_id']}|{app['app_secret']}"})
+    except httpx.TransportError:
+        return None
+    d = (_json(r) or {}).get("data") or {}
+    if r.status_code != 200 or not d.get("is_valid"):
+        return None
+    return set(d.get("scopes") or [])
+
+
 def _page_info(p: dict) -> dict:
     pic = ((p.get("picture") or {}).get("data") or {}).get("url")
     followers = p.get("followers_count")
@@ -290,11 +317,75 @@ def reel_ids(account: dict, token: str, after: str | None = None) -> tuple[set[s
     return {str(v["id"]) for v in d.get("data", []) if v.get("id")}, _next(d)
 
 
+_page_sizes: dict[str, int] = {}  # Page id -> the videos page size Meta last took (asked for again next time)
+
+
+def _too_much(e: FacebookError) -> bool:
+    return "reduce the amount of data" in (e.message or "").lower()
+
+
 def videos_page(account: dict, token: str, reels: set[str], after: str | None = None) -> tuple[list[dict], str | None]:
-    """One page of the Page's videos (reels included), newest first, in the shape store.save_sync takes."""
-    d = _call("GET", f"{account['account_id']}/videos", token, _app(),
-              {"fields": VIDEO_FIELDS, "limit": PAGE_SIZE, **({"after": after} if after else {})}, account)
+    """One page of the Page's published videos (reels included), newest first, in the shape store.save_sync takes.
+    When Meta says it is too much data at once, the same page is asked for smaller (and the next ones too)."""
+    size = min(PAGE_SIZE, VIDEOS_PAGE, _page_sizes.get(account["account_id"], VIDEOS_PAGE))
+    while True:
+        try:
+            d = _call("GET", f"{account['account_id']}/videos", token, _app(),
+                      {"fields": VIDEO_FIELDS, "limit": size, **({"after": after} if after else {})}, account)
+            break
+        except FacebookError as e:
+            if isinstance(e, NeedsSignIn) or size <= 5 or not _too_much(e):
+                raise
+            size = max(5, size // 2)
+    _page_sizes[account["account_id"]] = size
     return [video_of(v, reels) for v in d.get("data", []) if v.get("id")], _next(d)
+
+
+def scheduled_ids(account: dict, token: str, after: str | None = None) -> tuple[list[str], str | None]:
+    """One page of the Page's scheduled posts: the ids of their videos and reels (scheduled here or in Meta Business
+    Suite). The videos list doesn't have them until they are posted."""
+    d = _call("GET", f"{account['account_id']}/scheduled_posts", token, _app(),
+              {"fields": "attachments{type,target{id}}", "limit": PAGE_SIZE, **({"after": after} if after else {})}, account)
+    ids = []
+    for post in d.get("data", []):
+        for a in ((post.get("attachments") or {}).get("data") or []):
+            vid = str((a.get("target") or {}).get("id") or "")
+            if vid and str(a.get("type") or "").startswith("video") and vid not in ids:
+                ids.append(vid)
+    return ids, _next(d)
+
+
+def videos_by_id(account: dict, token: str, ids: list[str], reels: set[str]) -> list[dict]:
+    """Some videos by their ids (at most BY_ID), in the shape store.save_sync takes, read in one batch request (Meta
+    dropped ?ids= in v26); one Meta can't read is left out."""
+    app = _app()
+    batch = [{"method": "GET", "relative_url": f"{i}?fields={SCHEDULED_FIELDS}"} for i in ids]
+    try:
+        with _http() as h:
+            r = h.post(f"{GRAPH}/", params={"appsecret_proof": _proof(token, app)},
+                       data={"batch": json.dumps(batch), "include_headers": "false"}, headers={"Authorization": f"Bearer {token}"})
+    except httpx.TransportError as e:
+        raise FacebookError("Couldn't reach Facebook. Check the internet connection, then try again.") from e
+    try:
+        answers = r.json()
+    except ValueError:
+        answers = None
+    if r.status_code != 200 or not isinstance(answers, list):
+        data = _json(r)
+        if _code(data) in (190, 102, 463, 467) or r.status_code == 401:
+            note = "Facebook ended this Page's sign-in (a changed password, a removed role or removed app access). Sign in again."
+            store.set_account_status(account["id"], "expired", note)
+            raise NeedsSignIn(note, r.status_code, _code(data))
+        raise FacebookError(_message(data, "Facebook said no"), r.status_code, _code(data))
+    out = []
+    for a in answers:
+        try:
+            v = json.loads((a or {}).get("body") or "{}") if (a or {}).get("code") == 200 else None
+        except ValueError:
+            v = None
+        if isinstance(v, dict) and v.get("id"):
+            out.append(video_of(v, reels))
+    return out
 
 
 def _next(d: dict) -> str | None:
@@ -331,7 +422,7 @@ def video_of(v: dict, reels: set[str]) -> dict:
     st = v.get("status") or {}
     phase = st.get("publishing_phase") or {}
     video_status = st.get("video_status")
-    published = bool(v.get("published"))
+    published = bool(v.get("published"))  # publish_status says "published" for "Only me" copies too: not on the Page
     scheduled = None if published else (_iso(v.get("scheduled_publish_time"))
                                         or (_iso(phase.get("publish_time")) if phase.get("publish_status") == "scheduled" else None))
     errors = [e.get("message") for k in ("uploading_phase", "processing_phase", "publishing_phase")
@@ -372,7 +463,11 @@ def video_of(v: dict, reels: set[str]) -> dict:
 def upload_reel(up: dict, account: dict, progress, cancel: threading.Event) -> str:
     """Send a queued upload to its Page as a reel and publish it: now (privacy "public"), at publish_at, or as a draft
     (privacy "draft"). Returns the reel's video id. An upload cut off before (its video id is in session_url) carries
-    on from what Facebook already has. progress(bytes_sent) is called as it goes; cancel stops it (Canceled)."""
+    on from what Facebook already has. progress(bytes_sent) is called as it goes; cancel stops it (Canceled).
+    A story (post_as "story") goes the same way to the Page's stories and is published at once (the queue holds a
+    scheduled one until its time); it returns the story's post id."""
+    story = up.get("post_as") == "story"
+    edge = "video_stories" if story else "video_reels"
     app = _app()
     token = page_token(account)
     path = Path(up["file_path"])
@@ -385,7 +480,7 @@ def upload_reel(up: dict, account: dict, progress, cancel: threading.Event) -> s
         if offset is None:  # Facebook dropped it: start again
             video_id, offset = None, 0
     if not video_id:
-        d = _call("POST", f"{account['account_id']}/video_reels", token, app, data={"upload_phase": "start"}, account=account)
+        d = _call("POST", f"{account['account_id']}/{edge}", token, app, data={"upload_phase": "start"}, account=account)
         video_id = str(d.get("video_id") or "")
         if not video_id:
             raise FacebookError("Facebook didn't start the upload (no video id came back). Try again.")
@@ -395,6 +490,13 @@ def upload_reel(up: dict, account: dict, progress, cancel: threading.Event) -> s
     progress(size)
     if cancel.is_set():
         raise Canceled()
+    if story:
+        d = _call("POST", f"{account['account_id']}/video_stories", token, app,
+                  data={"upload_phase": "finish", "video_id": video_id}, account=account)
+        if d.get("success") is False:
+            raise FacebookError(f"Facebook didn't post the story ({d.get('message') or 'no reason given'}). A story "
+                                f"takes a vertical video of {STORY_MIN} to {STORY_MAX} seconds.")
+        return str(d.get("post_id") or video_id)
     form = {"upload_phase": "finish", "video_id": video_id, "description": up.get("description") or ""}
     if up.get("title"):
         form["title"] = up["title"]
@@ -427,7 +529,9 @@ def _sent_so_far(video_id: str, token: str, app: dict, account: dict, size: int)
     return int(sent) if isinstance(sent, (int, float)) and 0 <= sent <= size else 0
 
 
-def _send(video_id: str, token: str, path: Path, offset: int, size: int, progress, cancel: threading.Event) -> None:
+def _send(video_id: str, token: str, path: Path, offset: int, size: int, progress, cancel: threading.Event,
+          url: str | None = None) -> None:
+    """Send the file (from offset) to rupload.facebook.com: a Page reel's video id, or an Instagram container's url."""
     def body():
         sent = offset
         with path.open("rb") as f:
@@ -441,7 +545,7 @@ def _send(video_id: str, token: str, path: Path, offset: int, size: int, progres
 
     try:
         with httpx.Client(transport=transport, timeout=httpx.Timeout(120, connect=20)) as h:
-            r = h.post(f"{RUPLOAD}/{video_id}", content=body(),
+            r = h.post(url or f"{RUPLOAD}/{video_id}", content=body(),
                        headers={"Authorization": f"OAuth {token}", "offset": str(offset), "file_size": str(size),
                                 "Content-Type": "application/octet-stream", "Content-Length": str(size - offset)})
     except httpx.TransportError as e:
@@ -451,10 +555,12 @@ def _send(video_id: str, token: str, path: Path, offset: int, size: int, progres
         raise FacebookError(_message(data, "Facebook didn't take the file"), r.status_code, _code(data))
 
 
-def posted_today(account_pk: int, now: float | None = None) -> int:
-    """Reels this app published, or has waiting to publish, on a Page in the last 24 hours (Meta allows 30)."""
+def posted_today(account_pk: int, now: float | None = None, stories: bool = False) -> int:
+    """Reels this app published, or has waiting to publish, on a Page in the last 24 hours (Meta allows 30). With
+    stories, its stories are counted too (Instagram's limit counts every post)."""
     since = (now or time.time()) - 86400
-    return sum(1 for u in store.all_uploads() if u["account_id"] == account_pk and (u["status"] in ("queued", "uploading") or (u["status"] == "done" and (u["finished_at"] or 0) > since)))
+    return sum(1 for u in store.all_uploads() if u["account_id"] == account_pk and (stories or u.get("post_as") != "story")
+               and (u["status"] in ("queued", "uploading") or (u["status"] == "done" and (u["finished_at"] or 0) > since)))
 
 
 def refresh_page(account: dict) -> dict:
@@ -472,6 +578,9 @@ def disconnect(account: dict) -> None:
     saved = keychain.get(_token_key(account["account_id"])) or {}
     keychain.delete(_token_key(account["account_id"]))
     store.set_account_status(account["id"], "disconnected")
+    for ig in store.accounts("instagram"):  # it posted through this Page's sign-in
+        if ig.get("link_id") == account["id"]:
+            store.set_account_status(ig["id"], "disconnected")
     user_id = saved.get("user_id")
     if not user_id:
         return

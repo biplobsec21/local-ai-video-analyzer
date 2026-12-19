@@ -92,3 +92,12 @@
 .st-app-form details { font-size: 13px; }
 .st-app-form summary { cursor: pointer; color: var(--accent); font-weight: 550; margin-bottom: 8px; }
 .st-app-form details p { margin-top: 4px; }
+
+/* Instagram: the account linked to a Page */
+.st-ig-chip { display: inline-flex; align-items: center; justify-self: start; gap: 0; margin-top: 5px; padding: 3px 10px 3px 5px;
+  border: 1px solid color-mix(in srgb, var(--ig) 35%, var(--line)); border-radius: 99px; background: color-mix(in srgb, var(--ig) 6%, var(--panel));
+  color: var(--ink-2); font-size: 12px; font-weight: 600; }
+.st-ig-chip:hover { border-color: var(--ig); }
+.st-ig-chip.warn { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); background: var(--warn-soft); }
+.st-ig-chip .fp-site { margin-right: 6px; }
+.st-sub { font-weight: 500; font-size: 13px; }

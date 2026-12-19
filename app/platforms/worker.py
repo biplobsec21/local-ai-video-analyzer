@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import facebook, store, youtube
+from . import facebook, instagram, store, youtube
 
 log = logging.getLogger("platforms.worker")
 THUMB_EVERY = 20          # seconds between looks at a video still processing
@@ -72,6 +72,8 @@ class UploadWorker:
             return
         if account["platform"] == facebook.PLATFORM:
             return self._run_facebook(up, account)
+        if account["platform"] == instagram.PLATFORM:
+            return self._run_instagram(up, account)
         last = {"t": 0.0}
 
         def progress(sent: int) -> None:
@@ -127,7 +129,30 @@ class UploadWorker:
             return
         store.update_upload(up["id"], status="done", video_id=video_id, bytes_sent=up["file_size"],
                             session_url=None, finished_at=time.time())
-        log.info("upload %s done: Facebook reel %s", up["id"], video_id)
+        log.info("upload %s done: Facebook %s %s", up["id"], up.get("post_as") or "reel", video_id)
+
+    def _run_instagram(self, up: dict, account: dict) -> None:
+        """A reel to Instagram: sent and processed, then published now or, back in the queue, at its time
+        (instagram.upload_reel; store.claim_next_upload takes it again then)."""
+        try:
+            media_id = instagram.upload_reel(up, account, self._progress(up), self._cancel)
+        except instagram.Waiting:
+            store.update_upload(up["id"], status="queued", bytes_sent=up["file_size"])
+            log.info("upload %s sent to Instagram; it is published at its time", up["id"])
+            return
+        except facebook.Canceled:
+            if self._stop.is_set():
+                store.update_upload(up["id"], status="queued")
+            else:
+                store.update_upload(up["id"], status="canceled", session_url=None)
+            return
+        except facebook.FacebookError as e:
+            log.warning("upload %s failed: %s", up["id"], e.message)
+            store.update_upload(up["id"], status="failed", error=e.message)
+            return
+        store.update_upload(up["id"], status="done", video_id=media_id, bytes_sent=up["file_size"],
+                            session_url=None, finished_at=time.time())
+        log.info("upload %s done: Instagram post %s", up["id"], media_id)
 
     def _thumbnail(self, up: dict) -> None:
         """Set a finished upload's thumbnail once YouTube says the video is processed; look again later if not."""

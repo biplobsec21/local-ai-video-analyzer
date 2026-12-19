@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from .. import config, media
 from ..folders import places
 from ..reelgen import store as reel_store
-from . import details, facebook, match, schedule, store, timesheet, youtube
+from . import details, facebook, instagram, match, schedule, store, timesheet, youtube
 from . import sync as yt_sync
 from .worker import UploadWorker
 
@@ -28,7 +28,6 @@ syncer = yt_sync.SyncRunner()
 
 COMING = [
     {"id": "tiktok", "name": "TikTok", "soon": True},
-    {"id": "instagram", "name": "Instagram", "soon": True},
 ]
 MAX_FILE = 256 * 1024**3  # YouTube's limit
 # pages the Platforms page may open in the system browser (the desktop app's window can't open web links itself)
@@ -72,8 +71,12 @@ def _links(up: dict) -> tuple[str | None, str | None]:
     if not vid:
         return None, None
     a = store.get_account(up["account_id"]) or {}
+    if a.get("platform") == instagram.PLATFORM:
+        return instagram.links(a, vid)
     if a.get("platform") == facebook.PLATFORM:
         page = a["account_id"]
+        if up.get("post_as") == "story":  # a story is on the Page for a day
+            return a.get("uploads_list") or f"https://www.facebook.com/{page}", None
         return f"https://www.facebook.com/reel/{vid}", f"https://business.facebook.com/latest/posts/published_posts?asset_id={page}"
     return f"https://www.youtube.com/watch?v={vid}", f"https://studio.youtube.com/video/{vid}/edit"
 
@@ -92,6 +95,8 @@ def overview(request: Request):
             # Pages are connected in Settings and shown here; posting to them comes next ("posting": False)
             {"id": "facebook", "name": "Facebook", "posting": False, "app": facebook.app_info(),
              "redirect_uri": _fb_redirect(request), "accounts": _fb_pages()},
+            # Instagram accounts linked to the connected Pages: they post through the Page's sign-in
+            {"id": "instagram", "name": "Instagram", "accounts": _ig_accounts()},
             *COMING,
         ],
         "uploading": worker.current["id"] if worker.current else None,
@@ -211,8 +216,23 @@ def _fb_redirect(request: Request) -> str:
 
 def _fb_public(a: dict, main: str | None = None) -> dict:
     main = facebook.main_page() if main is None else main
+    ig = instagram.linked(a["id"])
     return {**a, "main": a["account_id"] == main, "synced_at": store.synced_at(a["id"]),
-            "url": a.get("uploads_list") or f"https://www.facebook.com/{a['account_id']}"}
+            "url": a.get("uploads_list") or f"https://www.facebook.com/{a['account_id']}",
+            "instagram": _ig_public(ig) if ig else None}
+
+
+def _ig_public(a: dict) -> dict:
+    """An Instagram account as the pages show it: can_post says the Page's sign-in lets the app post to it."""
+    return {k: a.get(k) for k in ("id", "account_id", "handle", "title", "thumbnail", "followers", "video_count", "status",
+                                  "link_id", "signed_in_at")} | {"can_post": bool(a.get("can_edit")),
+                                                                 "url": a.get("uploads_list")}
+
+
+def _ig_accounts() -> list[dict]:
+    pages = {a["id"]: a for a in store.accounts(facebook.PLATFORM) if a["status"] != "disconnected"}
+    return [{**_ig_public(a), "page": (pages.get(a["link_id"]) or {}).get("title")}
+            for a in store.accounts(instagram.PLATFORM) if a["status"] != "disconnected" and a.get("link_id") in pages]
 
 
 def _fb_pages() -> list[dict]:
@@ -256,10 +276,11 @@ def facebook_app_delete():
 
 
 @router.post("/facebook/connect")
-def facebook_connect(request: Request):
-    """Open Facebook's login dialog in the system browser; Facebook sends it back to /facebook/callback."""
+def facebook_connect(request: Request, instagram: bool = False):
+    """Open Facebook's login dialog in the system browser; Facebook sends it back to /facebook/callback.
+    instagram: ask for the Instagram permissions too (Settings' Instagram button)."""
     try:
-        url = facebook.start_sign_in(_fb_redirect(request))
+        url = facebook.start_sign_in(_fb_redirect(request), instagram)
     except facebook.FacebookError as e:
         _fb_fail(e)
     opened = False
@@ -282,15 +303,25 @@ def facebook_callback(state: str = "", code: str = "", error: str = "", error_re
         return _page("Not connected", str(e), False)
     names = [p.get("title") or "a Page" for p in pages]
     who = names[0] if len(names) == 1 else f"{len(names)} Pages"
-    return _page(f"Connected {who}", "You can close this tab and go back to the app. To add or remove Pages later, "
-                 "press Add Pages in Settings and choose Edit access on Facebook's page.", True)
+    igs = []
+    for p in pages:  # the Instagram account linked to each Page, if the sign-in may see it
+        try:
+            if ig := instagram.link_page(p, p.get("instagram_ok")):
+                igs.append(ig["handle"] or ig["title"] or "Instagram")
+        except facebook.FacebookError as e:
+            log.warning("Instagram not read for Page %s: %s", p["id"], e.message)
+    also = f" Instagram: {', '.join(igs)}." if igs else ""
+    return _page(f"Connected {who}", "You can close this tab and go back to the app." + also + " To add or remove Pages "
+                 "later, press Add Pages in Settings and choose Edit access on Facebook's page.", True)
 
 
 @router.post("/facebook/accounts/{account_pk}/refresh")
 def facebook_refresh(account_pk: int):
     a = _fb_account(account_pk)
     try:
-        return {"account": facebook.refresh_page(a)}
+        page = facebook.refresh_page(a)
+        instagram.link_page(page)  # and its Instagram account, if one was linked since
+        return {"account": page}
     except facebook.FacebookError as e:
         _fb_fail(e)
 
@@ -416,16 +447,51 @@ class FacebookUploadBody(BaseModel):
     publish_at: str | None = None    # with "scheduled": ISO time with offset, 15 minutes to 29 days ahead
     reel_export_id: int | None = None
     project_id: int | None = None
+    facebook_story: bool = False     # also share it to the Page's story (at the reel's time)
+    instagram: bool = False          # also post it to the Instagram account linked to the Page
+    instagram_caption: str | None = Field(default=None, max_length=10_000)  # None: the same caption as Facebook
+    instagram_when: str = "same"     # same (as Facebook) | now | scheduled
+    instagram_publish_at: str | None = None
+    instagram_story: bool = False    # also share it to the Instagram story (at Instagram's time)
 
 
 @router.post("/facebook/accounts/{account_pk}/uploads")
 def facebook_upload(account_pk: int, body: FacebookUploadBody):
-    """Queue a reel for a Page: it is sent, then published now, at publish_at, or kept as a draft (worker.py)."""
+    """Queue a reel for a Page: it is sent, then published now, at publish_at, or kept as a draft (worker.py). With
+    instagram, the reel is queued for the Page's Instagram account too, with the same caption and time or its own
+    (returned as "instagram_upload"); facebook_story and instagram_story share it to the stories as well, each at its
+    side's time (returned in "stories"). Instagram and stories can't be scheduled through Meta's API: this Mac posts
+    those at their time (store.claim_next_upload)."""
     a = _fb_account(account_pk)
     if a["status"] != "connected":
         raise HTTPException(409, a.get("status_note") or "Sign in to this Page again first.")
     if body.when not in ("now", "scheduled", "draft"):
         raise HTTPException(400, "Choose when it goes up: now, at a time, or as a draft.")
+    if body.instagram_when not in ("same", "now", "scheduled"):
+        raise HTTPException(400, "Choose when it goes up on Instagram: with Facebook, now, or at a time.")
+    if body.instagram_story and not body.instagram:
+        raise HTTPException(400, "Turn on Instagram to share it to the Instagram story.")
+    if body.facebook_story and body.when == "draft":
+        raise HTTPException(400, "A story can't wait as a draft. Post the reel now or schedule it, or leave the story off.")
+    ig = instagram.linked(a["id"]) if body.instagram else None
+    ig_text = (body.description if body.instagram_caption is None else body.instagram_caption).strip()
+    if body.instagram:
+        if not ig:
+            raise HTTPException(400, "This Page has no Instagram account linked here. Link one to the Page on Facebook, "
+                                     "then press Refresh next to the Page in Settings.")
+        if ig["status"] != "connected" or not ig.get("can_edit"):
+            raise HTTPException(403, "The Page's sign-in doesn't let this app post to Instagram yet. In Settings → "
+                                     "Instagram, follow the steps and sign in again.")
+        if body.when == "draft" and body.instagram_when == "same":
+            raise HTTPException(400, "Instagram doesn't keep drafts from apps. Give Instagram its own time, or turn "
+                                     "Instagram off for this draft.")
+        if not ig_text:
+            raise HTTPException(400, "Write the caption for Instagram.")
+        if why := instagram.check_caption(ig_text):
+            raise HTTPException(400, why)
+        if instagram.posted_today(ig["id"]) + 1 + body.instagram_story > instagram.POSTS_A_DAY:
+            raise HTTPException(429, f"Instagram lets an app publish {instagram.POSTS_A_DAY} posts a day to an account, "
+                                     "and this one has had that many in the last 24 hours.")
     path = Path(body.file_path).expanduser()
     if not path.is_file() or path.suffix.lower() not in config.VIDEO_EXTENSIONS:
         raise HTTPException(400, "Choose a video file (.mp4, .mov, …) that is still there.")
@@ -439,9 +505,22 @@ def facebook_upload(account_pk: int, body: FacebookUploadBody):
     if length and not facebook.REEL_MIN <= length <= facebook.REEL_MAX + 0.5:
         raise HTTPException(400, f"Facebook takes reels of {facebook.REEL_MIN} to {facebook.REEL_MAX} seconds through "
                                  f"the API; this video is {round(length)} seconds. Post a longer one in Meta Business Suite.")
+    if (body.facebook_story or body.instagram_story) and length and not facebook.STORY_MIN <= length <= facebook.STORY_MAX + 0.5:
+        raise HTTPException(400, f"A story takes a video of {facebook.STORY_MIN} to {facebook.STORY_MAX} seconds; this one "
+                                 f"is {round(length)} seconds. Leave the story off for it.")
+    if body.instagram_story and size > instagram.STORY_BYTES:
+        raise HTTPException(400, f"Instagram takes story videos of up to 100 MB; this one is {size / 1024 / 1024:.0f} MB. "
+                                 "Leave the Instagram story off for it.")
     publish_at = _publish_time(body.publish_at, facebook.SCHEDULE_MAX, "29 days") if body.when == "scheduled" else None
     if body.when == "scheduled" and not publish_at:
         raise HTTPException(400, "Pick the time it goes up.")
+    ig_at = publish_at
+    if body.instagram_when == "now":
+        ig_at = None
+    elif body.instagram_when == "scheduled":
+        ig_at = _publish_time(body.instagram_publish_at, facebook.SCHEDULE_MAX, "29 days")
+        if not ig_at:
+            raise HTTPException(400, "Pick the time it goes up on Instagram.")
     if facebook.posted_today(account_pk) >= facebook.POSTS_A_DAY:
         raise HTTPException(429, f"Facebook lets an app post {facebook.POSTS_A_DAY} reels a day to a Page, and this Page "
                                  "has had that many in the last 24 hours. Schedule this one for tomorrow instead.")
@@ -456,8 +535,22 @@ def facebook_upload(account_pk: int, body: FacebookUploadBody):
         "description": text, "privacy": "draft" if body.when == "draft" else "private" if publish_at else "public",
         "reel_export_id": body.reel_export_id, "project_id": _reel_of(path, fp, body.project_id),
         "publish_at": publish_at})
+    same = {"file_path": str(path), "file_name": path.name, "file_size": size, "fingerprint": fp, "title": title,
+            "reel_export_id": body.reel_export_id, "project_id": store.get_upload(up_id)["project_id"]}
+    ig_id, stories = None, []
+    if ig:
+        ig_id = store.add_upload(ig["id"], {**same, "description": ig_text, "privacy": "private" if ig_at else "public",
+                                            "publish_at": ig_at})
+    if body.facebook_story:  # a story has no caption
+        stories.append(store.add_upload(a["id"], {**same, "privacy": "private" if publish_at else "public",
+                                                  "publish_at": publish_at, "post_as": "story"}))
+    if ig and body.instagram_story:
+        stories.append(store.add_upload(ig["id"], {**same, "privacy": "private" if ig_at else "public",
+                                                   "publish_at": ig_at, "post_as": "story"}))
     worker.wake()
-    return _with_progress(store.get_upload(up_id))
+    return {**_with_progress(store.get_upload(up_id)),
+            "instagram_upload": _with_progress(store.get_upload(ig_id)) if ig_id else None,
+            "stories": [_with_progress(store.get_upload(i)) for i in stories]}
 
 
 @router.get("/accounts/{account_pk}/stats")
@@ -766,7 +859,7 @@ def reel_map():
             log.exception("could not read Reel Generator projects")
     other = []
     for up in ups:
-        if up["status"] == "canceled":
+        if up["status"] == "canceled" or up.get("post_as") == "story":  # (a story is gone after a day)
             continue
         pid = up.get("project_id")
         if pid is None:  # uploaded before reels were recorded: look it up once and keep it

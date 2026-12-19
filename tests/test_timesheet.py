@@ -30,6 +30,11 @@ def video(pk, vid, **kw):
         c.execute(f"INSERT INTO videos({','.join(row)}) VALUES({','.join('?' * len(row))})", list(row.values()))
 
 
+def synced(pk, at):
+    with store.connect() as c:
+        c.execute("INSERT INTO syncs(account_id, started_at, finished_at) VALUES(?,?,?)", (pk, at - 5, at))
+
+
 def upload(pk, title, status="done", **kw):
     u = store.add_upload(pk, {"file_path": f"/{title}.mp4", "file_name": f"{title}.mp4", "file_size": 1, "title": title,
                               "privacy": kw.pop("privacy", "private"), "publish_at": kw.pop("publish_at", None)})
@@ -41,7 +46,7 @@ class SheetTest(unittest.TestCase):
     def setUp(self):
         store.init()
         with store.connect() as c:
-            for t in ("videos", "uploads", "accounts"):
+            for t in ("videos", "uploads", "syncs", "accounts"):
                 c.execute(f"DELETE FROM {t}")
         self.yt = store.save_account("youtube", {"account_id": "UC" + "a" * 22, "handle": "@mine", "title": "Mine", "uploads_list": "UU1"})
         self.fb = store.save_account("facebook", {"account_id": PAGE_ID, "title": "Page"})
@@ -57,16 +62,20 @@ class SheetTest(unittest.TestCase):
         video(self.yt, "pub", published_at=ISO(NOW - 3600))
         video(self.yt, "sch", privacy="private", publish_at=ISO(NOW + 7200), published_at=ISO(NOW - 86400))
         video(self.yt, "late", privacy="private", publish_at=ISO(NOW - 7200))
+        video(self.yt, "due", privacy="private", publish_at=ISO(NOW - 600))  # its time came after the last sync
         video(self.yt, "priv", privacy="private", published_at=ISO(NOW - 500))
         video(self.yt, "proc", privacy="private", publish_at=ISO(NOW + 600), upload_status="uploaded")
         video(self.yt, "gone", removed_at=NOW - 10)
         video(self.gone, "other")  # a channel that isn't connected any more
+        synced(self.yt, NOW - 3600)
         d, by = self.sheet()
         st = {k.split(":")[1]: (i["status"], i["at"]) for k, i in by.items()}
         self.assertEqual(st, {"pub": ("published", NOW - 3600), "sch": ("scheduled", NOW + 7200), "late": ("late", NOW - 7200),
+                              "due": ("due", NOW - 600),
                               "priv": ("private", NOW - 500), "proc": ("scheduled", NOW + 600)})
         self.assertEqual([i["at"] for i in d["items"]], sorted(i["at"] for i in d["items"]))
         self.assertEqual([a["id"] for a in d["accounts"]], [self.yt, self.fb])
+        self.assertEqual(d["accounts"][0]["synced_at"], NOW - 3600)
         self.assertEqual(by[f"{self.yt}:sch"]["studio_url"], "https://studio.youtube.com/video/sch/edit")
         self.assertEqual(by[f"{self.yt}:pub"]["url"], "https://www.youtube.com/watch?v=pub")
 
@@ -86,6 +95,16 @@ class SheetTest(unittest.TestCase):
         self.assertEqual(sent["file_name"], "sent.mp4")
         v1 = by[f"{self.yt}:v1"]
         self.assertEqual(v1["file_name"], "synced.mp4")  # the video knows the upload it came from
+
+    def test_a_passed_time_is_late_only_once_a_sync_after_it_saw_it_private(self):
+        video(self.yt, "v", privacy="private", publish_at=ISO(NOW - 3600))
+        upload(self.yt, "sent", video_id="v9", publish_at=NOW - 3600, finished_at=NOW - 7200)  # no sync found it
+        status = lambda: sorted((i["title"], i["status"]) for i in self.sheet()[1].values())  # noqa: E731
+        self.assertEqual(status(), [("sent", "due"), ("v", "due")])  # never synced
+        synced(self.yt, NOW - 3590)  # too soon after: YouTube may not have switched it yet
+        self.assertEqual(status(), [("sent", "due"), ("v", "due")])
+        synced(self.yt, NOW - 60)
+        self.assertEqual(status(), [("sent", "late"), ("v", "late")])
 
     def test_facebook(self):
         video(self.fb, "r1", kind="reel", title=None, description="A reel\nwith two lines", url="https://www.facebook.com/reel/r1")

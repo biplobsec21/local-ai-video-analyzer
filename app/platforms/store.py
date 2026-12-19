@@ -43,7 +43,9 @@ CREATE TABLE IF NOT EXISTS accounts (
     cover         TEXT,                    -- Facebook: the Page's cover photo (an address that Meta changes now and then)
     signed_in_at  REAL,                    -- the last sign-in (unknown for channels connected before this was kept)
     sign_in_ends  REAL,                    -- when Google ends that sign-in (apps in "Testing": 7 days); NULL = no end
-    can_edit      INTEGER,                 -- YouTube: the sign-in lets the app change its videos (a scheduled time)
+    can_edit      INTEGER,                 -- YouTube: the sign-in lets the app change its videos (a scheduled time);
+                                           -- Instagram: the Page's sign-in lets the app post to it
+    link_id       INTEGER,                 -- Instagram: the Facebook Page (accounts.id) it is linked to and posts through
     status        TEXT NOT NULL DEFAULT 'connected',  -- connected | expired (sign in again)
     status_note   TEXT,
     connected_at  REAL NOT NULL,
@@ -76,6 +78,7 @@ CREATE TABLE IF NOT EXISTS uploads (
     thumbnail_next REAL,                    -- when to look again whether the video is ready for its thumbnail
     hidden         INTEGER NOT NULL DEFAULT 0,  -- 1: taken off the uploads list (still on the map of where reels are)
     publish_at     REAL,                    -- scheduled: YouTube makes the (private) video public at this time
+    post_as        TEXT,                    -- NULL: a video or reel | story (Facebook and Instagram)
     created_at     REAL NOT NULL,
     updated_at     REAL NOT NULL,
     finished_at    REAL
@@ -210,7 +213,8 @@ def init() -> None:
         c.executescript(SCHEMA)
         have = {r["name"] for r in c.execute("PRAGMA table_info(accounts)")}
         for col, kind in (("email", "TEXT"), ("signed_in_at", "REAL"), ("sign_in_ends", "REAL"),
-                          ("views", "INTEGER"), ("category", "TEXT"), ("cover", "TEXT"), ("can_edit", "INTEGER")):
+                          ("views", "INTEGER"), ("category", "TEXT"), ("cover", "TEXT"), ("can_edit", "INTEGER"),
+                          ("link_id", "INTEGER")):
             if col not in have:
                 c.execute(f"ALTER TABLE accounts ADD COLUMN {col} {kind}")
         have = {r["name"] for r in c.execute("PRAGMA table_info(videos)")}
@@ -220,7 +224,7 @@ def init() -> None:
         have = {r["name"] for r in c.execute("PRAGMA table_info(uploads)")}
         for col, kind in (("project_id", "INTEGER"), ("thumbnail_path", "TEXT"), ("thumbnail_status", "TEXT"),
                           ("thumbnail_error", "TEXT"), ("thumbnail_next", "REAL"),
-                          ("hidden", "INTEGER NOT NULL DEFAULT 0"), ("publish_at", "REAL")):
+                          ("hidden", "INTEGER NOT NULL DEFAULT 0"), ("publish_at", "REAL"), ("post_as", "TEXT")):
             if col not in have:
                 c.execute(f"ALTER TABLE uploads ADD COLUMN {col} {kind}")
         # an upload cut off by quitting the app carries on from where the platform says it got to
@@ -315,6 +319,11 @@ def set_sign_in(account_pk: int, ends_at: float | None, can_edit: bool | None = 
             c.execute("UPDATE accounts SET can_edit=? WHERE id=?", (int(can_edit), account_pk))
 
 
+def set_link(account_pk: int, link_id: int | None) -> None:
+    with connect() as c:
+        c.execute("UPDATE accounts SET link_id=? WHERE id=?", (link_id, account_pk))
+
+
 def set_can_edit(account_pk: int, can_edit: bool) -> None:
     with connect() as c:
         c.execute("UPDATE accounts SET can_edit=? WHERE id=?", (int(can_edit), account_pk))
@@ -353,12 +362,12 @@ def add_upload(account_pk: int, item: dict) -> int:
         cur = c.execute(
             """INSERT INTO uploads(account_id, file_path, file_name, file_size, fingerprint, title, description, tags_json,
                                    privacy, category_id, made_for_kids, reel_export_id, project_id, publish_at,
-                                   created_at, updated_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                   post_as, created_at, updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (account_pk, item["file_path"], item["file_name"], item["file_size"], item.get("fingerprint"), item["title"],
              item.get("description", ""), json.dumps(item.get("tags", []), ensure_ascii=False), item["privacy"],
              item.get("category_id", "22"), int(bool(item.get("made_for_kids"))), item.get("reel_export_id"),
-             item.get("project_id"), item.get("publish_at"), now, now),
+             item.get("project_id"), item.get("publish_at"), item.get("post_as"), now, now),
         )
         return cur.lastrowid
 
@@ -378,9 +387,21 @@ def get_upload(upload_id: int) -> dict | None:
     return _upload(row) if row else None
 
 
-def claim_next_upload() -> dict | None:
+INSTAGRAM_SEND_AHEAD = 30 * 60  # instagram.SEND_AHEAD
+
+
+def claim_next_upload(now: float | None = None) -> dict | None:
+    """The next queued upload, now marked uploading. Instagram can't schedule, and neither can a Page's story, so
+    those wait in the queue: a scheduled Instagram post is taken INSTAGRAM_SEND_AHEAD before its time to be sent, and
+    once sent (its container in session_url) again at its time, to be published; a Facebook story is taken at its time."""
+    now = now or time.time()
     with connect() as c:
-        row = c.execute("SELECT * FROM uploads WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+        row = c.execute(
+            """SELECT u.* FROM uploads u JOIN accounts a ON a.id = u.account_id WHERE u.status='queued' AND (
+                 (a.platform != 'instagram' AND COALESCE(u.post_as, '') != 'story') OR u.publish_at IS NULL
+                 OR u.publish_at <= ? + CASE WHEN a.platform = 'instagram' AND COALESCE(u.session_url, '') = ''
+                                             THEN ? ELSE 0 END)
+               ORDER BY u.id LIMIT 1""", (now, INSTAGRAM_SEND_AHEAD)).fetchone()
         if not row:
             return None
         c.execute("UPDATE uploads SET status='uploading', error=NULL, updated_at=? WHERE id=?", (time.time(), row["id"]))

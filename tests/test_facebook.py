@@ -24,6 +24,10 @@ from app.platforms import facebook, keychain, routes, store
 APP_ID, SECRET = "1234567890", "0123456789abcdef0123456789abcdef"
 
 
+def _scheduled(v: dict) -> bool:
+    return not v.get("published") and bool(v.get("scheduled_publish_time"))
+
+
 class FakeFacebook:
     def __init__(self):
         self.granted = list(facebook.SCOPES)
@@ -43,14 +47,17 @@ class FakeFacebook:
                                                                       "publish_time": "2026-12-17T18:00:04+0000"}},
              "views": 140, "likes": {"summary": {"total_count": 12}}, "comments": {"summary": {"total_count": 2}}},
             {"id": "v2", "title": "Friday talk", "created_time": "2026-12-16T10:00:00+0000", "length": 362.1,
-             "permalink_url": "https://www.facebook.com/111/videos/v2/", "published": False,
-             "status": {"video_status": "ready"}, "views": 0},
+             "permalink_url": "https://www.facebook.com/111/videos/v2/", "published": False,  # "Only me": Meta still
+             "status": {"video_status": "ready", "publishing_phase": {"status": "complete", "publish_status": "published"}},
+             "views": 0},  # says publish_status "published" for it, but it isn't on the Page
             {"id": "v3", "description": "Coming Friday", "created_time": "2026-12-18T08:00:00+0000", "published": False,
              "scheduled_publish_time": 1797800000, "status": {"video_status": "ready"}, "permalink_url": "/reel/v3/"},
             {"id": "v4", "description": "", "created_time": "2026-12-18T09:00:00+0000", "published": False,
              "status": {"video_status": "processing"}, "permalink_url": "/111/videos/v4/"},
         ]}
         self.reels = {"111": ["v1", "v3"]}
+        self.most = 100  # the most videos Facebook gives in one page before it says "reduce the amount of data"
+        self.scheduled_error = False
         self.sent = {}  # reel id -> bytes Facebook has
         self.posted = {}  # reel id -> the finish call's form
         self.cut_at = None  # bytes after which the connection drops once
@@ -120,13 +127,33 @@ class FakeFacebook:
                 return httpx.Response(400, json={"error": {"message": "Unsupported get request.", "code": 100}})
             return httpx.Response(200, json={"status": {"video_status": "uploading", "uploading_phase": {
                 "status": "in_progress", "bytes_transfered": len(self.sent[vid])}}})
+        if path == "" and r.method == "POST":  # a batch of reads by id (the scheduled videos)
+            import json as _json
+            out = []
+            for q in _json.loads(body["batch"][0]):
+                vid, _, query = q["relative_url"].partition("?")
+                assert q["method"] == "GET" and "fields=" in query
+                v = next((v for vs in self.videos.values() for v in vs if v["id"] == vid), None)
+                out.append({"code": 200, "body": _json.dumps(v)} if v else {"code": 404, "body": '{"error":{"code":100}}'})
+            return httpx.Response(200, json=out)
+        if path.endswith("/scheduled_posts"):
+            page = path.split("/")[0]
+            if self.scheduled_error:
+                return httpx.Response(400, json={"error": {"message": "Unsupported get request.", "code": 100}})
+            rows = [{"id": f"{page}_p{v['id']}", "attachments": {"data": [{"type": "video_inline", "target": {"id": v["id"]}}]}}
+                    for v in self.videos.get(page, []) if _scheduled(v)]
+            return httpx.Response(200, json={"data": rows})
         if path.endswith("/videos") or path.endswith("/video_reels"):
             page, edge = path.split("/")
             if token in self.dead:
                 return httpx.Response(400, json={"error": {"message": "Session has expired", "code": 190}})
-            rows = self.videos.get(page, []) if edge == "videos" else [{"id": i} for i in self.reels.get(page, [])]
+            # as on Facebook: the videos list leaves out the scheduled ones
+            rows = [v for v in self.videos.get(page, []) if not _scheduled(v)] if edge == "videos" \
+                else [{"id": i} for i in self.reels.get(page, [])]
             start = int(r.url.params.get("after") or 0)
             size = int(r.url.params["limit"])
+            if edge == "videos" and size > self.most:
+                return httpx.Response(500, json={"error": {"message": "Please reduce the amount of data you're asking for, then retry your request", "code": 1}})
             more = start + size < len(rows)
             return httpx.Response(200, json={"data": rows[start:start + size], "paging": {
                 "cursors": {"after": str(start + size)}, **({"next": "https://graph.facebook.com/next"} if more else {})}})
@@ -339,7 +366,8 @@ class PageSync(unittest.TestCase):
         s = self.api.get(f"/api/platforms/facebook/accounts/{page['id']}/sync").json()
         self.assertIsNone(s["history"][0]["error"])
         self.assertEqual((s["history"][0]["result"]["reels"], s["history"][0]["result"]["first"]), (2, True))
-        self.assertEqual(s["history"][0]["calls"], 1 + 1 + 2)  # the Page, its reels, two pages of videos
+        # the Page, its reels, the videos (the scheduled one isn't listed), its scheduled posts, those read by id
+        self.assertEqual(s["history"][0]["calls"], 1 + 1 + 1 + 1 + 1)
         self.assertTrue(all(c[0] == "GET" for c in self.fb.calls if "videos" in c[1] or "reels" in c[1]))
 
     def test_the_next_sync_says_what_changed_and_keeps_daily_numbers(self):
@@ -377,6 +405,43 @@ class PageSync(unittest.TestCase):
         self.assertEqual(store.get_account(page["id"])["status"], "expired")
         self.assertEqual(len(self.library(page["id"])), 4)
         self.assertEqual(self.api.post(f"/api/platforms/facebook/accounts/{page['id']}/sync").status_code, 409)
+
+    def test_too_much_data_at_once_asks_for_less(self):
+        page = self.connected()
+        self.fb.videos["111"] += [{**self.fb.videos["111"][0], "id": f"x{i}"} for i in range(30)]
+        self.fb.most = 10  # Facebook refuses bigger pages with all the numbers
+        facebook._page_sizes.clear()
+        self.addCleanup(facebook._page_sizes.clear)
+        with mock.patch.object(facebook, "PAGE_SIZE", 100):
+            routes.syncer.run(page["id"])
+        self.assertIsNone(store.syncs(page["id"])[0]["error"])
+        self.assertEqual(len(self.library(page["id"])), 34)
+        sizes = [int(c[2]["limit"]) for c in self.fb.calls if c[1] == "111/videos"]
+        self.assertEqual(sizes, [25, 12, 6, 6, 6, 6, 6, 6], "halved until Facebook takes it, then kept")
+
+    def test_scheduled_reels_come_from_the_scheduled_posts(self):
+        page = self.connected()
+        self.sync(page["id"])
+        v3 = self.library(page["id"])["v3"]
+        self.assertEqual((v3["state"], v3["kind"], v3["title"]), ("scheduled", "reel", "Coming Friday"))
+        self.assertEqual(v3["publish_at"], facebook._iso(1797800000))
+        batch = [c for c in self.fb.calls if c[0] == "POST" and c[1] == ""]
+        self.assertEqual(len(batch), 1)
+        # once it is posted it is in the videos list, and still the same video here
+        self.fb.videos["111"][2].update(published=True, scheduled_publish_time=None)
+        self.sync(page["id"])
+        self.assertEqual(self.library(page["id"])["v3"]["state"], "public")
+
+    def test_unreadable_scheduled_posts_call_nothing_gone(self):
+        page = self.connected()
+        self.sync(page["id"])
+        self.fb.scheduled_error = True
+        self.fb.videos["111"].pop(0)  # v1 really is gone, but the list wasn't read whole
+        self.sync(page["id"])
+        last = store.syncs(page["id"])[0]
+        self.assertIsNone(last["error"])
+        lib = self.library(page["id"])
+        self.assertEqual((lib["v1"]["state"], lib["v3"]["state"]), ("public", "scheduled"), "kept as they were")
 
     def test_removing_a_page_forgets_its_videos(self):
         page = self.connected()

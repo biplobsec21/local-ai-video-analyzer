@@ -4,7 +4,9 @@
    (Google's sign-in opens in the browser and the page waits for it), signing in again, making one the main channel,
    syncing and removing; and the Google app (OAuth client file) every sign-in goes through. Facebook Pages connect
    through the user's own Meta app (app/platforms/facebook.py): its App ID and secret are added here, then Facebook's
-   login opens in the browser and every Page shared there is connected. Instagram and TikTok are not connected yet:
+   login opens in the browser and every Page shared there is connected. Instagram accounts come with the Pages they are
+   linked to (no login of their own): the Instagram tab lists them and says how to let the app post to them. TikTok
+   is not connected yet:
    their cards say what connecting will do and what it needs. */
 import { esc } from '../../shared/html.js';
 import { $, ago, api, ask, count, ext, glyph, icon, openExternal, paint, plural, send, toast } from '../platforms/util.js';
@@ -12,9 +14,7 @@ import { $, ago, api, ask, count, ext, glyph, icon, openExternal, paint, plural,
 const PLATFORMS = [
   { id: 'youtube', name: 'YouTube' },
   { id: 'facebook', name: 'Facebook' },
-  { id: 'instagram', name: 'Instagram', what: 'Post your reels to your Instagram account.',
-    needs: ['An Instagram professional account (Business or Creator)', 'A Meta developer app (the same one as Facebook)'],
-    link: ['https://developers.facebook.com/', 'Meta for Developers'] },
+  { id: 'instagram', name: 'Instagram' },
   { id: 'tiktok', name: 'TikTok', what: 'Post your videos to your TikTok account.',
     needs: ['A TikTok developer app with Login Kit and Content Posting',
       'TikTok’s review of that app: until then, TikTok keeps posts from it private'],
@@ -35,7 +35,8 @@ const yt = () => st.data?.platforms.find((p) => p.id === 'youtube') || null;
 const fb = () => st.data?.platforms.find((p) => p.id === 'facebook') || null;
 const channels = () => yt()?.accounts || [];
 const pages = () => fb()?.accounts || [];
-const accountsOf = (platform) => (platform === 'facebook' ? pages() : channels());
+const igs = () => st.data?.platforms.find((p) => p.id === 'instagram')?.accounts || [];
+const accountsOf = (platform) => (platform === 'facebook' ? pages() : platform === 'instagram' ? igs() : channels());
 
 async function load() {
   try {
@@ -55,13 +56,14 @@ function render() {
 
 function renderTiles() {
   paint($('#tiles'), PLATFORMS.map((p) => {
-    const live = p.id === 'youtube' || p.id === 'facebook';
+    const live = ['youtube', 'facebook', 'instagram'].includes(p.id);
     const list = live ? accountsOf(p.id) : [];
     const n = list.length;
-    const bad = list.some((a) => a.status !== 'connected');
+    const bad = list.some((a) => a.status !== 'connected' || (p.id === 'instagram' && !a.can_post));
     const ready = p.id === 'youtube' ? yt()?.client : fb()?.app;
-    const line = !live ? 'Not connected yet' : !st.data ? 'Loading…' : !ready ? 'Not set up'
-      : n ? plural(n, p.id === 'youtube' ? 'channel' : 'Page') : `No ${p.id === 'youtube' ? 'channel' : 'Page'} yet`;
+    const word = { youtube: 'channel', facebook: 'Page', instagram: 'account' }[p.id];
+    const line = !live ? 'Not connected yet' : !st.data ? 'Loading…' : !ready ? (p.id === 'instagram' ? 'Through Facebook' : 'Not set up')
+      : n ? plural(n, word) : `No ${word} yet`;
     return `<button class="st-tile ${p.id === st.on ? 'on' : ''}" type="button" role="tab" aria-selected="${p.id === st.on}"
         data-platform="${p.id}" data-k="t-${p.id}" data-site="${p.id}">
       <span class="mark">${glyph(p.id)}</span>
@@ -75,7 +77,7 @@ function renderPanel() {
   const el = $('#panel');
   if (st.error && !st.data) { paint(el, `<p class="callout bad">${icon('warn')}<span>${esc(st.error)}</span></p>`); return; }
   if (!st.data) { paint(el, '<div class="card st-skel"></div>'); return; }
-  paint(el, st.on === 'youtube' ? youtubePanel() : st.on === 'facebook' ? facebookPanel()
+  paint(el, st.on === 'youtube' ? youtubePanel() : st.on === 'facebook' ? facebookPanel() : st.on === 'instagram' ? instagramPanel()
     : laterPanel(PLATFORMS.find((p) => p.id === st.on)));
 }
 
@@ -210,7 +212,7 @@ function facebookPanel() {
     : '<p class="muted st-empty">No Page connected yet. Press <b>Add Pages</b> and choose them on Facebook’s page.</p>';
   return `<div class="card st-card">${head}${waiting}<ul class="st-list" aria-label="Facebook Pages">${rows}</ul>
       <p class="callout">${icon('clock')}<span>Connected Pages show on Platforms → Facebook with their reels and numbers, the
-        main Page first. Posting reels to them from there is the next step being built; nothing is posted until then.</span></p></div>
+        main Page first, and <b>Post a reel</b> there posts to them (and to a linked Instagram account, see Instagram).</span></p></div>
     ${fbAppCard(p)}`;
 }
 
@@ -228,6 +230,9 @@ function pageRow(a) {
       <b>${esc(a.title || 'Page')}${a.main ? ' <span class="st-main">Main</span>' : ''}</b>
       <small>${facts || 'Facebook Page'}</small>
       <small class="muted">${state} ${a.email ? `Signed in as ${esc(a.email)}` : ''}${expired && a.status_note ? ` · ${esc(a.status_note)}` : ''}</small>
+      ${a.instagram ? `<button type="button" class="st-ig-chip ${a.instagram.can_post ? '' : 'warn'}" data-platform="instagram" title="See it under Instagram">
+        <span class="fp-site" data-site="instagram">${glyph('instagram')}</span>${esc(a.instagram.handle || a.instagram.title || 'Instagram')}
+        · ${a.instagram.can_post ? 'posts go there too' : 'allow posting'}</button>` : ''}
     </div>
     <div class="st-row-acts">
       ${expired ? '<button class="btn small primary" type="button" data-add="facebook">Sign in again</button>'
@@ -341,6 +346,76 @@ async function copy(text) {
   }
 }
 
+/* ---------- Instagram: through the Facebook Pages it is linked to ---------- */
+function instagramPanel() {
+  const p = fb();
+  if (!p) return '<div class="card st-card st-skel"></div>';
+  const list = igs();
+  const w = st.waiting?.platform === 'facebook' && st.waiting.instagram ? st.waiting : null;
+  const ready = list.length && list.every((a) => a.can_post);
+  const head = `<div class="st-head">
+      <span class="mark big" data-site="instagram">${glyph('instagram')}</span>
+      <div class="grow"><h3>Instagram</h3>
+        <p class="muted">${!p.app ? 'Instagram connects through Facebook: set up your Meta app on the Facebook tab first.'
+    : list.length ? `${plural(list.length, 'account')} linked to your Facebook ${list.length === 1 ? 'Page' : 'Pages'}.`
+      : 'No Instagram account found on your connected Pages yet.'}</p></div>
+      ${!p.app ? '<button class="btn primary" type="button" data-platform="facebook">Set up Facebook</button>'
+    : !w ? `<button class="btn ${ready ? '' : 'primary'}" type="button" data-add-ig data-k="ig-add">${ready ? 'Sign in again' : 'Allow Instagram'}</button>` : ''}
+    </div>`;
+  if (!p.app) return `<div class="card st-card">${head}</div>`;
+  const waiting = w ? `<div class="st-wait" role="status"><span class="spin" aria-hidden="true"></span>
+      <div class="grow"><b>Finish in your browser</b>
+        <p class="muted">On Facebook’s page choose <b>Edit access</b>, tick your Page <b>and its Instagram account</b>, and leave every
+          permission on. This page shows them as soon as you’re done.</p></div>
+      <a class="btn small" href="${esc(w.url)}" data-ext-raw>Open it again</a>
+      <button class="btn small" type="button" id="stop">Cancel</button></div>` : '';
+  const rows = list.map(igRow).join('');
+  return `<div class="card st-card">${head}${waiting}${rows ? `<ul class="st-list" aria-label="Instagram accounts">${rows}</ul>` : ''}
+      ${ready ? `<p class="callout">${icon('check')}<span>In Platforms → Facebook, <b>Post a reel</b> has <b>Also post to Instagram</b>:
+        the same video and caption go to both. Instagram can’t schedule posts from apps, so for a scheduled reel this Mac
+        sends it half an hour before and posts it at its time: leave the app running then.</span></p>` : ''}
+    </div>
+    ${ready ? '' : igSteps(p)}`;
+}
+
+function igRow(a) {
+  const pic = a.thumbnail ? `<img class="st-pic round" src="${esc(a.thumbnail)}" alt="" referrerpolicy="no-referrer">`
+    : `<span class="st-pic mark" data-site="instagram">${glyph('instagram')}</span>`;
+  const facts = [a.followers != null ? `${count(a.followers)} follower${a.followers === 1 ? '' : 's'}` : '',
+    a.video_count != null ? `${count(a.video_count)} post${a.video_count === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
+  const state = a.can_post ? '<span class="st-state"><i class="dot ok"></i>Can post</span>'
+    : '<span class="st-state warn"><i class="dot warn"></i>Can’t post yet: allow Instagram (steps below)</span>';
+  return `<li class="st-row">
+    ${pic}
+    <div class="st-who"><b>${esc(a.handle || a.title || 'Instagram')}${a.title && a.handle ? ` <span class="muted st-sub">${esc(a.title)}</span>` : ''}</b>
+      <small>${facts || 'Instagram professional account'}</small>
+      <small class="muted">${state} Through the Page ${esc(a.page || '')}</small></div>
+    <div class="st-row-acts">${a.url ? ext(a.url, 'Open') : ''}</div>
+  </li>`;
+}
+
+function igSteps(p) {
+  const cid = p.app?.config_id;
+  const app = `https://developers.facebook.com/apps/${encodeURIComponent(p.app.app_id)}/`;
+  return `<div class="card st-card st-small"><h4>Let the app post to Instagram (once)</h4>
+    <ol class="st-steps">
+      <li><b>Instagram is a professional account linked to your Page.</b> In the Instagram app: Settings → Account type
+        (Business or Creator). On Facebook: your Page → Settings → <b>Linked accounts</b> → Instagram.</li>
+      <li><b>Add two permissions to your Meta app</b> ${ext(app, 'Open your app', 'link')}:
+        <code>instagram_basic</code> and <code>instagram_content_publish</code>. In <b>Use cases</b>, press <b>Add use
+        cases</b>, add <b>Manage messaging &amp; content on Instagram</b>, then in its <b>Customize</b> page press
+        <b>Add</b> next to both.
+        ${cid ? `Your app signs in with a <b>Facebook Login for Business</b> configuration (${esc(cid)}): then open
+          <b>Facebook Login for Business → Configurations</b>, edit that configuration, tick both under <b>Permissions</b>, and save.`
+    : 'Add them where your app’s Facebook Login permissions are (its use case’s permissions).'}
+        While the app is in Development and you are its admin, Meta doesn’t need to review them. If the Page is in a Meta
+        business portfolio, add <code>ads_read</code> too.</li>
+      <li><b>Press Allow Instagram</b> above. On Facebook’s page choose <b>Edit access</b>, tick the Page and its Instagram
+        account, and leave every permission on.</li>
+    </ol>
+    <p class="muted small">Nothing is posted to Instagram until you turn on <b>Also post to Instagram</b> for a reel.</p></div>`;
+}
+
 function laterPanel(p) {
   return `<div class="card st-card">
     <div class="st-head"><span class="mark big" data-site="${p.id}">${glyph(p.id)}</span>
@@ -364,12 +439,12 @@ function choose(id) {
   render();
 }
 
-async function connect(platform) {
+async function connect(platform, instagram = false) {
   try {
     const before = new Map(accountsOf(platform).map((a) => [a.id, a.signed_in_at]));
-    const d = await send(`/${platform}/connect`, 'POST');
+    const d = await send(`/${platform}/connect${instagram ? '?instagram=true' : ''}`, 'POST');
     if (!d.opened) window.open(d.url, '_blank', 'noopener');
-    st.waiting = { platform, url: d.url, since: Date.now(), before };
+    st.waiting = { platform, url: d.url, since: Date.now(), before, instagram };
     render();
     watch();
   } catch (err) {
@@ -496,6 +571,7 @@ document.addEventListener('click', (e) => {
   if (!t) return;
   if (t.dataset.platform) choose(t.dataset.platform);
   else if (t.dataset.add) connect(t.dataset.add); // signing in again is the same: the site asks which account
+  else if (t.dataset.addIg !== undefined) connect('facebook', true); // the Page sign-in, with Instagram's permissions
   else if (t.dataset.fbRefresh) fbRefresh(Number(t.dataset.fbRefresh));
   else if (t.dataset.fbRemove) fbRemove(Number(t.dataset.fbRemove));
   else if (t.id === 'fb-app-edit') { st.fbForm = true; render(); $('#fb-app-id')?.focus(); }

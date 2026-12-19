@@ -1,7 +1,7 @@
 /* Time Sheet. Buttons, pills, facts, the side panel and Change time come from Platforms (platforms.css). */
 
 body[data-tool="time-sheet"] {
-  --yt: #e62117; --fb: #1877f2;
+  --yt: #e62117; --fb: #1877f2; --ig: #d62976;
   --sch: var(--info); --sch-soft: var(--info-soft);
   --pub: var(--accent); --pub-soft: var(--accent-soft);
 }
@@ -185,6 +185,29 @@ body[data-tool="time-sheet"] {
 .callout.bad { background: var(--bad-soft); }
 .callout.bad .ic { color: var(--bad); }
 
+/* ---------- the day's channels and Pages: one timeline at a time ---------- */
+.ts-lanes { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.ts-lane {
+  display: inline-flex; align-items: center; gap: 7px; height: 32px; max-width: 100%; padding: 0 5px 0 4px;
+  border: 1px solid var(--line); border-radius: 99px; background: var(--panel); color: var(--muted); font-size: 13px; font-weight: 600;
+  transition: border-color .15s, background .15s, color .15s;
+}
+.ts-lane.all { padding-left: 12px; }
+.ts-lane:hover { color: var(--ink); border-color: color-mix(in srgb, var(--site, var(--accent)) 45%, var(--line)); }
+.ts-lane[aria-pressed="true"] {
+  color: var(--ink); border-color: color-mix(in srgb, var(--site, var(--accent)) 55%, var(--line));
+  background: color-mix(in srgb, var(--site, var(--accent)) 9%, var(--panel));
+}
+.ts-lane-av { position: relative; display: grid; flex: none; }
+.ts-lane-av .ts-acc-site { left: auto; right: -4px; bottom: -3px; width: 12px; height: 12px; }
+.ts-lane-av .ts-acc-site .ic { width: 8px; height: 8px; }
+.ts-lane-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ts-lane em {
+  min-width: 22px; padding: 2px 7px; border-radius: 99px; background: var(--soft); color: var(--ink);
+  font-style: normal; font-size: 12px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums;
+}
+.ts-lane[aria-pressed="true"] em { background: var(--site, var(--accent)); color: #fff; }
+
 /* ---------- less room (by the page's own width: the sidebar takes some) ---------- */
 @container ts (max-width: 1040px) {
   .ts-main { grid-template-columns: minmax(0, 1fr); }
@@ -205,5 +228,8 @@ body[data-tool="time-sheet"] {
   .ts-dots { display: flex; flex-wrap: wrap; }
   .ts-week span { padding: 4px 0 6px; text-align: center; font-size: 11px; }
   .ts-it, .ts-now { grid-template-columns: 56px 16px minmax(0, 1fr); }
+  .ts-lanes { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .ts-lane { flex: none; height: 36px; }
+  .ts-lane-n { max-width: 150px; }
 }
 @media (prefers-reduced-motion: reduce) { .ts-stat, .ts-cell, .ts-card { transition: none; } }

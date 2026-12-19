@@ -263,6 +263,26 @@ class SyncRunner:
                 if not after:
                     whole = True
                     break
+
+            # the scheduled ones aren't in that list until they are posted
+            self._step(pk, "scheduled")
+            try:
+                ids, after = [], None
+                while len(ids) < MAX_VIDEOS:
+                    calls += 1
+                    got, after = facebook.scheduled_ids(account, token, after)
+                    ids += [i for i in got if i not in found and i not in ids]
+                    if not after:
+                        break
+                for i in range(0, len(ids), facebook.BY_ID):
+                    calls += 1
+                    found.update({v["id"]: v for v in facebook.videos_by_id(account, token, ids[i:i + facebook.BY_ID], reels)})
+                    self._step(pk, "scheduled", min(len(ids), i + facebook.BY_ID), len(ids))
+            except facebook.NeedsSignIn:
+                raise
+            except facebook.FacebookError as e:  # the posted ones are still worth keeping; nothing is called gone
+                log.warning("could not read the scheduled posts of Page %s: %s", account["account_id"], e.message)
+                whole = False
         except facebook.FacebookError as e:
             kind = "sign_in" if isinstance(e, facebook.NeedsSignIn) else "quota" if e.code in facebook.RATE_LIMIT \
                 else "offline" if not e.status else "other"

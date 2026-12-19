@@ -158,7 +158,7 @@ def link_account(account_pk: int, pool: list[File] | None = None) -> dict:
     links = store.video_files(account_pk)
     linked = 0
     for u in store.all_uploads():
-        if u["account_id"] != account_pk or u["status"] != "done" or not u.get("video_id"):
+        if u["account_id"] != account_pk or u["status"] != "done" or not u.get("video_id") or u.get("post_as") == "story":
             continue
         have = links.get((account_pk, u["video_id"]))
         if not have or have["how"] == "match":

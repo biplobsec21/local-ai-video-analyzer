@@ -317,8 +317,14 @@ the permissions `pages_show_list`, `pages_read_engagement` and `pages_manage_pos
    take away the app's access.
 
 Connected Pages show on the Platforms page under **Facebook**, where you post reels to them too.
-Instagram and TikTok have cards that say what
-connecting them will need. The first YouTube set-up, with its step-by-step guide, is on the Platforms page.
+
+**Instagram** connects through Facebook: the Instagram professional account linked to a Page is found when the Page
+is added or refreshed, and the **Instagram** tile lists it with the Page it comes through. To let the app post to it,
+add `instagram_basic` and `instagram_content_publish` to your Meta app (in **Use cases**, add **Manage messaging &
+content on Instagram** and press **Add** next to both; with Facebook Login for Business, also tick both in its
+configuration's permissions; while the app is in Development, Meta doesn't review them for its admins), then press
+**Allow Instagram** and tick the Page and its Instagram account on Facebook's page. The tile shows the steps until
+it can post. TikTok has a card that says what connecting it will need. The first YouTube set-up, with its step-by-step guide, is on the Platforms page.
 
 **In `.env`.** Copy [`.env.example`](.env.example) to `.env` and change what you need. The most useful ones:
 
@@ -408,7 +414,7 @@ home page are both built from one list.
 | `/download` | Download Any Content: Facebook and Instagram reels, TikTok and YouTube videos and Pinterest pins into folders you choose |
 | `/reel-generator` | Reel Generator: a narration plus footage from your analyzed library, with animated subtitles, exported as an MP4 |
 | `/exported-items` | Exported Items: every finished video on this Mac by folder, with the channels and playlists it is on |
-| `/platforms` | Platforms: your YouTube channels (upload, sync, plan) and Facebook Pages (reels, videos and how they do); TikTok and Instagram coming |
+| `/platforms` | Platforms: your YouTube channels (upload, sync, plan) and Facebook Pages (reels, videos and how they do), posting reels to a Page and its Instagram; TikTok coming |
 | `/image-generation` | Image Generation library: pictures and YouTube thumbnails made with ComfyUI on this Mac, from a prompt, reference pictures or a style |
 
 ```
@@ -1040,7 +1046,8 @@ API under `/api/exported-items`; the tests are `tests/test_exported.py`.
 ### Platforms
 
 Connect your channels, upload to them from this Mac and follow what is on them. YouTube works now; Facebook Pages
-connect in Settings and take reels from here too; TikTok and Instagram are listed as coming soon.
+connect in Settings and take reels from here too, and to the Instagram account linked to a Page; TikTok is listed as
+coming soon.
 **YouTube** and **Facebook** at the top right switch between the two (`/platforms?site=facebook` opens Facebook).
 
 **Facebook.** Your Pages are in a row at the top: the main Page first (it also opens first), then the most followed.
@@ -1056,6 +1063,21 @@ stopped) and Facebook publishes it; **Reels on their way** above the list shows 
 again, and the Page syncs by itself once a reel is up. Meta's limits are checked first: reels of 3 to 90 seconds,
 and 30 a day per Page from apps. Reels go up public; Facebook picks the cover from the video. Exported Items has
 **Post reel** for each Page too.
+
+**Also post to Instagram** (a switch in the panel, remembered) sends the video to the Page's linked Instagram
+account as a reel that shows in the feed too. Like Meta Business Suite, Instagram takes the **same caption** as
+Facebook or **its own**, and the **same time** as Facebook, **now**, or **its own time** (so a Facebook draft can
+still go up on Instagram). Instagram's API has no drafts and can't schedule: for a scheduled post this Mac sends it
+half an hour before and publishes it at its time, so the app must be running then (if it isn't, it posts as soon
+as the app is back). Instagram's limits are checked first: captions up to 2,200 characters, 30 hashtags, and 100
+posts a day from apps.
+
+**Also share to the story** (one for the Page, one for Instagram, each remembered) shares the same video to the
+story too, at that side's time and without the caption; stories show for 24 hours. Meta takes story videos of 3 to
+60 seconds (Instagram: up to 100 MB), so the option is greyed out, with the reason, for a longer reel. Neither
+side can schedule a story through the API, so this Mac posts a scheduled one at its time. Instagram posts and
+stories show in **Reels on their way** with their mark and a Story tag, and on the Time Sheet; stories are left
+out of the map of where reels are and of Exported Items.
 
 Each video also says which file on this Mac it is. Reels posted from here are known; for the ones posted some other
 way (by hand in Meta Business Suite, say), each sync looks for the file in Exported Items' list that is as long
@@ -1222,7 +1244,8 @@ The Reel Generator's reel list has an **Upload** button that opens the upload pa
 (`/platforms?file=<path>`).
 
 `data/platforms.db` holds `accounts` (connected channels: id, @handle, title, subscribers, status, and `can_edit`:
-whether the YouTube sign-in lets the app change a scheduled time), `uploads` (every
+whether the YouTube sign-in lets the app change a scheduled time, or for Instagram whether it may post; `link_id`:
+an Instagram account's Page), `uploads` (every
 file sent: title, description, tags, privacy, progress, the YouTube video id, `reel_export_id` linking to
 `reels.db` exports, `project_id` (the reel), the thumbnail sent and its state, and `hidden` for uploads taken off
 the list), `videos` and `playlists` (the last synced copy of each channel's), `file_details` (what was written by hand
@@ -1249,11 +1272,16 @@ every connected YouTube channel and Facebook Page:
 - **The day**: pick a day and its videos are shown as a timeline, with a **Now** line today, the channel or Page,
   Short, Reel or Video, the length and where each stands (Scheduled, Published, Private, Uploading, Upload failed or
   "Time passed, still private"). Use **←** and **→** for the day before or after, and **T** for today. The address
-  keeps the day (`/time-sheet?day=2026-12-24`).
+  keeps the day (`/time-sheet?day=2026-12-24`). Pills under the date show each channel and Page with how many it has
+  that day: pick one to see only its timeline (**All** shows them together; the pick is remembered).
+- **Checking passed times**: a time that passed after the last sync shows "Time passed, checking", not as late: the
+  page syncs that channel or Page (it only reads) and shows what it says. Only one still private after a sync that
+  came later is late.
 - **On top**: how many are coming up (and in the next 7 days), the next one to go out, how many were published this
   month, and what needs a look (late or failed). Click one to open it.
-- **Filters**: All, YouTube or Facebook; each channel and Page on or off; and Everything, Scheduled, Published or
-  Private & other, with how many of each this month. They are remembered.
+- **Filters**: All, YouTube or Facebook; each channel and Page on or off; and Posted & scheduled, Scheduled, Published or
+  Private & other, with how many of each this month. They are remembered. The days are posting times: a private video
+  (one with no time to go public) is shown only under Private & other, on the day it was uploaded.
 - **Click a video** and a panel slides in from the right with its picture, when it goes (or went) public and its
   details. A scheduled YouTube video has **Change time**, as on Platforms: pick one of the channel's free best times
   or any time, and it is moved on YouTube right away (a channel needs the sign-in that allows editing first; the

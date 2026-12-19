@@ -40,8 +40,8 @@ def _uploads() -> list[dict]:
     lists = {pk: platform_store.playlists(pk) for pk in accounts}
     out = []
     for u in platform_store.all_uploads():
-        if u["status"] == "canceled" or u["account_id"] not in accounts:
-            continue
+        if u["status"] == "canceled" or u["account_id"] not in accounts or u.get("post_as") == "story":
+            continue  # (a story is gone after a day)
         v = videos.get((u["account_id"], u["video_id"])) if u["video_id"] else None
         done = u["status"] == "done"
         out.append({
@@ -78,6 +78,8 @@ def _urls(account: dict, video_id: str | None, url: str | None = None) -> dict:
     """Where a video is on its platform: to watch it, and to manage it (YouTube Studio, Meta Business Suite)."""
     if not video_id:
         return {"url": None, "studio_url": None, "platform": account["platform"]}
+    if account["platform"] == "instagram":  # (a post's own address needs a call: the profile)
+        return {"url": account.get("uploads_list"), "studio_url": None, "platform": "instagram"}
     if account["platform"] == "facebook":
         return {"url": url or f"https://www.facebook.com/reel/{video_id}", "platform": "facebook",
                 "studio_url": f"https://business.facebook.com/latest/posts/published_posts?asset_id={account['account_id']}"}

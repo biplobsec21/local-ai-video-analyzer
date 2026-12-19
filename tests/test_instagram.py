@@ -1,0 +1,356 @@
+"""Instagram through the Facebook Page it is linked to: found at sign-in, posting allowed only with Instagram's two
+permissions, and a reel posted to it alongside the Page (container, file, processing, publish), now or, since
+Instagram's API can't schedule, by this app at its time. Meta is faked (httpx.MockTransport): nothing reaches it.
+
+    uv run python -m unittest tests.test_instagram -v
+"""
+
+import os
+import tempfile
+import time
+import unittest
+from unittest import mock
+from urllib.parse import parse_qs, urlsplit
+
+os.environ.setdefault("ANALYZER_DATA_DIR", tempfile.mkdtemp(prefix="instagram-tests-"))  # never the real library
+os.environ["PLATFORMS_SECRET_STORE"] = "file"  # never the Keychain
+os.environ["PLATFORMS_OPEN_BROWSER"] = "0"
+
+import httpx
+from fastapi.testclient import TestClient
+
+from app import main
+from app.platforms import facebook, instagram, keychain, routes, store, timesheet
+from tests.test_facebook import APP_ID, SECRET, FakeFacebook
+
+IG = "17841400000000001"
+
+
+class FakeMeta(FakeFacebook):
+    """FakeFacebook, with the Instagram account linked to Page 111 and Instagram's posting calls."""
+
+    def __init__(self):
+        super().__init__()
+        self.granted = list(facebook.SCOPES) + list(facebook.INSTAGRAM_SCOPES)
+        self.ig = {"111": {"id": IG, "username": "muslimcompass", "name": "The Muslim Compass",
+                           "profile_picture_url": "https://x/ig.jpg", "followers_count": 1200, "media_count": 40}}
+        self.containers: dict[str, dict] = {}
+        self.published: list[str] = []
+        self.looks = 1      # IN_PROGRESS this many times before FINISHED
+        self.fail = False   # processing ends in ERROR
+        self.stories: dict[str, str] = {}  # Page story video id -> its post id, once finished
+
+    def __call__(self, r: httpx.Request) -> httpx.Response:
+        if r.url.host == "rupload.facebook.com" and r.url.path.startswith(f"/ig-api-upload/{facebook.VERSION}/"):
+            cid = r.url.path.rsplit("/", 1)[-1]
+            assert r.headers["authorization"] == "OAuth PAGE-1", "the Page token, in the header"
+            assert r.headers["offset"] == "0"
+            self.containers[cid]["bytes"] = r.read()
+            assert len(self.containers[cid]["bytes"]) == int(r.headers["file_size"])
+            return httpx.Response(200, json={"success": True, "message": "Upload successful."})
+        if r.url.host == "rupload.facebook.com":  # a Page reel's file
+            return super().__call__(r)
+        path = r.url.path.split("/", 2)[-1]
+        token = (r.headers.get("authorization") or "").removeprefix("Bearer ")
+        fields = r.url.params.get("fields", "")
+        if path == "debug_token":  # what a Page's sign-in has (asked with the app's own token)
+            assert r.url.params["access_token"].startswith(APP_ID + "|") and r.url.params["input_token"] == "PAGE-1"
+            return httpx.Response(200, json={"data": {"is_valid": True, "type": "PAGE", "scopes": list(self.granted)}})
+        if path == "111/video_stories":  # a Page story: start, (file to rupload), finish
+            assert r.method == "POST" and token == "PAGE-1"
+            form = {k: v[0] for k, v in parse_qs(r.content.decode()).items()}
+            if form["upload_phase"] == "start":
+                self.started += 1
+                return httpx.Response(200, json={"video_id": f"r{self.started}", "upload_url": "x"})
+            assert form["upload_phase"] == "finish" and form["video_id"] in self.sent and set(form) == {"upload_phase", "video_id"}
+            self.stories[form["video_id"]] = f"story{len(self.stories) + 1}"
+            return httpx.Response(200, json={"success": True, "post_id": self.stories[form["video_id"]]})
+        if path in ("111", "222") and "instagram_business_account" in fields:
+            ig = self.ig.get(path)
+            return httpx.Response(200, json={"id": path, **({"instagram_business_account": ig} if ig else {})})
+        body = {k: v[0] for k, v in parse_qs(r.content.decode()).items()} if r.content else {}
+        if path == f"{IG}/media":
+            assert r.method == "POST" and token == "PAGE-1"
+            assert "caption" not in str(r.url), "the caption goes in the body"
+            cid = f"c{len(self.containers) + 1}"
+            self.containers[cid] = {**body, "bytes": b"", "looked": 0}
+            return httpx.Response(200, json={"id": cid, "uri": f"https://rupload.facebook.com/ig-api-upload/{facebook.VERSION}/{cid}"})
+        if path in self.containers and fields == "status_code,status":
+            c = self.containers[path]
+            if self.fail or c.get("error"):  # a container that failed stays failed
+                c["error"] = True
+                return httpx.Response(200, json={"status_code": "ERROR", "status": "Error: unsupported video"})
+            c["looked"] += 1
+            done = c["bytes"] and c["looked"] > self.looks
+            return httpx.Response(200, json={"status_code": "PUBLISHED" if path in self.published else "FINISHED" if done else "IN_PROGRESS"})
+        if path == f"{IG}/media_publish":
+            cid = body["creation_id"]
+            assert self.containers[cid]["bytes"] and cid not in self.published
+            self.published.append(cid)
+            return httpx.Response(200, json={"id": f"m{len(self.published)}"})
+        return super().__call__(r)
+
+
+class Instagram(unittest.TestCase):
+    def setUp(self):
+        store.init()
+        with store.connect() as c:
+            c.execute("DELETE FROM uploads")
+            c.execute("DELETE FROM accounts")
+        for name in (facebook.APP_KEY, "facebook-page-111", "facebook-page-222"):
+            keychain.delete(name)
+        self.fb = FakeMeta()
+        for p in (mock.patch.object(facebook, "transport", httpx.MockTransport(self.fb)), mock.patch.object(instagram, "POLL", 0)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.api = TestClient(main.app)  # not entered: the background workers don't start
+
+    def connect(self, **app):
+        self.assertEqual(self.api.post("/api/platforms/facebook/app", json={"app_id": APP_ID, "app_secret": SECRET, **app}).status_code, 200)
+        url = self.api.post("/api/platforms/facebook/connect").json()["url"]
+        state = parse_qs(urlsplit(url).query)["state"][0]
+        page = self.api.get("/api/platforms/facebook/callback", params={"state": state, "code": "abc"})
+        self.assertEqual(page.status_code, 200)
+        return page.text
+
+    def page(self, aid="111"):
+        return next(a for a in store.accounts("facebook") if a["account_id"] == aid)
+
+    def video(self, size=200_000):
+        f = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False, dir=os.environ["ANALYZER_DATA_DIR"])
+        f.write(os.urandom(size))
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        return f.name
+
+    def queue(self, pk, **body):
+        with mock.patch.object(routes.media, "probe", return_value={"duration": 30.0}):
+            return self.api.post(f"/api/platforms/facebook/accounts/{pk}/uploads", json=body)
+
+    def at(self, seconds):
+        return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() + seconds))
+
+    def run_queue(self, now=None):
+        while up := store.claim_next_upload(now):
+            routes.worker._run(up)
+
+    # ---------- connecting ----------
+
+    def test_the_linked_account_comes_with_the_page(self):
+        text = self.connect()
+        self.assertIn("@muslimcompass", text)
+        ig = store.accounts("instagram")[0]
+        self.assertEqual((ig["account_id"], ig["handle"], ig["link_id"], ig["can_edit"], ig["status"]),
+                         (IG, "@muslimcompass", self.page()["id"], 1, "connected"))
+        self.assertEqual(ig["uploads_list"], "https://www.instagram.com/muslimcompass/")
+        self.assertEqual(len(store.accounts("instagram")), 1, "Page 222 has none")
+        over = {p["id"]: p for p in self.api.get("/api/platforms").json()["platforms"]}
+        self.assertEqual([(a["handle"], a["can_post"], a["page"]) for a in over["instagram"]["accounts"]],
+                         [("@muslimcompass", True, "The Muslim Compass")])
+        pages = {a["account_id"]: a for a in over["facebook"]["accounts"]}
+        self.assertEqual(pages["111"]["instagram"]["handle"], "@muslimcompass")
+        self.assertIsNone(pages["222"]["instagram"])
+        self.assertNotIn("PAGE-1", self.api.get("/api/platforms").text)
+
+    def test_without_instagrams_permissions_it_is_shown_but_cant_post(self):
+        self.fb.granted = list(facebook.SCOPES)
+        self.connect()
+        self.assertEqual(store.accounts("instagram")[0]["can_edit"], 0)
+        r = self.queue(self.page()["id"], file_path=self.video(), description="Patience", when="now", instagram=True)
+        self.assertEqual(r.status_code, 403)
+        self.assertIn("Instagram", r.json()["detail"])
+        self.assertEqual(store.all_uploads(), [], "nothing queued, not even for Facebook")
+        # allowed later: signing in again says so
+        self.fb.granted += list(facebook.INSTAGRAM_SCOPES)
+        self.connect()
+        self.assertEqual(store.accounts("instagram")[0]["can_edit"], 1)
+
+    def test_instagrams_permissions_are_asked_for_only_from_its_button(self):
+        self.api.post("/api/platforms/facebook/app", json={"app_id": APP_ID, "app_secret": SECRET})
+        plain = parse_qs(urlsplit(self.api.post("/api/platforms/facebook/connect").json()["url"]).query)["scope"][0]
+        both = parse_qs(urlsplit(self.api.post("/api/platforms/facebook/connect?instagram=true").json()["url"]).query)["scope"][0]
+        self.assertNotIn("instagram", plain)
+        self.assertEqual(both.split(","), list(facebook.SCOPES) + ["instagram_basic", "instagram_content_publish"])
+
+    def test_a_refresh_finds_an_account_linked_since(self):
+        self.ig_later = self.fb.ig.pop("111")
+        self.connect()
+        self.assertEqual(store.accounts("instagram"), [])
+        self.fb.ig["111"] = self.ig_later
+        self.assertEqual(self.api.post(f"/api/platforms/facebook/accounts/{self.page()['id']}/refresh").status_code, 200)
+        ig = store.accounts("instagram")[0]
+        self.assertEqual((ig["handle"], ig["can_edit"]), ("@muslimcompass", 1), "Meta says the sign-in may post")
+
+    def test_a_refresh_asks_meta_whether_it_may_post(self):
+        self.fb.granted = list(facebook.SCOPES)
+        self.connect()
+        self.assertEqual(store.accounts("instagram")[0]["can_edit"], 0)
+        self.fb.granted += list(facebook.INSTAGRAM_SCOPES)  # allowed on Meta's side since
+        self.api.post(f"/api/platforms/facebook/accounts/{self.page()['id']}/refresh")
+        self.assertEqual(store.accounts("instagram")[0]["can_edit"], 1)
+        self.fb.granted = list(facebook.SCOPES)  # and taken away again
+        self.api.post(f"/api/platforms/facebook/accounts/{self.page()['id']}/refresh")
+        self.assertEqual(store.accounts("instagram")[0]["can_edit"], 0)
+
+    def test_removing_the_page_removes_its_instagram(self):
+        self.connect()
+        self.api.post(f"/api/platforms/facebook/accounts/{self.page()['id']}/disconnect")
+        self.assertEqual(store.accounts("instagram")[0]["status"], "disconnected")
+        over = {p["id"]: p for p in self.api.get("/api/platforms").json()["platforms"]}
+        self.assertEqual(over["instagram"]["accounts"], [])
+
+    # ---------- posting ----------
+
+    def test_posted_to_the_page_and_to_instagram(self):
+        self.connect()
+        path = self.video()
+        r = self.queue(self.page()["id"], file_path=path, description="Patience\nA reminder #islam", when="now", instagram=True)
+        self.assertEqual(r.status_code, 200, r.text)
+        ig_up = r.json()["instagram_upload"]
+        self.assertEqual((ig_up["title"], ig_up["privacy"], ig_up["status"]), ("Patience", "public", "queued"))
+        self.run_queue()
+        self.assertEqual(store.get_upload(r.json()["id"])["status"], "done")
+        up = store.get_upload(ig_up["id"])
+        self.assertEqual((up["status"], up["video_id"], up["error"], up["session_url"]), ("done", "m1", None, None))
+        c = self.fb.containers["c1"]
+        self.assertEqual({k: c[k] for k in ("media_type", "upload_type", "caption", "share_to_feed")},
+                         {"media_type": "REELS", "upload_type": "resumable", "caption": "Patience\nA reminder #islam", "share_to_feed": "true"})
+        self.assertEqual(c["bytes"], open(path, "rb").read())
+        self.assertEqual(self.fb.published, ["c1"])
+        listed = self.api.get(f"/api/platforms/uploads?account_id={up['account_id']}").json()["items"][0]
+        self.assertEqual(listed["url"], "https://www.instagram.com/muslimcompass/")
+
+    def test_a_scheduled_reel_is_sent_before_its_time_and_posted_at_it(self):
+        self.connect()
+        now = time.time()
+        when = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now + 3600))
+        r = self.queue(self.page()["id"], file_path=self.video(), description="Friday", when="scheduled", publish_at=when, instagram=True)
+        self.assertEqual(r.status_code, 200, r.text)
+        ig_id = r.json()["instagram_upload"]["id"]
+        self.run_queue()  # Facebook schedules it itself; Instagram's waits
+        self.assertEqual(store.get_upload(r.json()["id"])["status"], "done")
+        self.assertEqual((store.get_upload(ig_id)["status"], self.fb.containers), ("queued", {}))
+        sheet = {i["upload_id"]: i for i in timesheet.sheet()["items"]}
+        self.assertEqual((sheet[ig_id]["platform"], sheet[ig_id]["status"]), ("instagram", "scheduled"))
+        self.run_queue(now + 3600 - instagram.SEND_AHEAD + 60)  # half an hour before: sent and processed, not posted
+        up = store.get_upload(ig_id)
+        self.assertEqual((up["status"], up["session_url"], up["bytes_sent"]), ("queued", "c1", up["file_size"]))
+        self.assertEqual(self.fb.published, [])
+        self.assertIsNone(store.claim_next_upload(now + 3600 - 60), "not taken again before its time")
+        with store.connect() as c:  # its time comes
+            c.execute("UPDATE uploads SET publish_at=? WHERE id=?", (time.time() - 1, ig_id))
+        self.run_queue()
+        self.assertEqual((store.get_upload(ig_id)["status"], self.fb.published, len(self.fb.containers)), ("done", ["c1"], 1))
+
+    def test_what_instagram_wont_take(self):
+        self.connect()
+        pk, path = self.page()["id"], self.video()
+        draft = self.queue(pk, file_path=path, description="Draft", when="draft", instagram=True)
+        self.assertEqual(draft.status_code, 400)
+        tags = self.queue(pk, file_path=path, description=" ".join(f"#t{i}" for i in range(31)), when="now", instagram=True)
+        self.assertEqual(tags.status_code, 400)
+        long = self.queue(pk, file_path=path, description="x" * 2201, when="now", instagram=True)
+        self.assertEqual(long.status_code, 400)
+        none = self.queue(self.page("222")["id"], file_path=path, description="Hi", when="now", instagram=True)
+        self.assertEqual(none.status_code, 400)
+        self.assertEqual(store.all_uploads(), [])
+
+    def test_a_video_instagram_refuses_fails_and_a_retry_starts_over(self):
+        self.connect()
+        r = self.queue(self.page()["id"], file_path=self.video(), description="Hi", when="now", instagram=True)
+        ig_id = r.json()["instagram_upload"]["id"]
+        self.fb.fail = True
+        self.run_queue()
+        up = store.get_upload(ig_id)
+        self.assertEqual(up["status"], "failed")
+        self.assertIn("unsupported video", up["error"])
+        self.fb.fail = False
+        self.assertEqual(self.api.post(f"/api/platforms/uploads/{ig_id}/retry").status_code, 200)
+        self.run_queue()
+        self.assertEqual((store.get_upload(ig_id)["status"], self.fb.published), ("done", ["c2"]))
+
+
+    # ---------- its own caption and time, and stories ----------
+
+    def test_its_own_caption_and_time_and_both_stories(self):
+        self.connect()
+        r = self.queue(self.page()["id"], file_path=self.video(), description="For Facebook", when="scheduled",
+                       publish_at=self.at(3600), facebook_story=True, instagram=True, instagram_caption=" For Instagram #ig ",
+                       instagram_when="scheduled", instagram_publish_at=self.at(7200), instagram_story=True)
+        self.assertEqual(r.status_code, 200, r.text)
+        d = r.json()
+        fb_at, ig = d["publish_at"], store.get_upload(d["instagram_upload"]["id"])
+        self.assertEqual(ig["description"], "For Instagram #ig")
+        self.assertAlmostEqual(ig["publish_at"] - fb_at, 3600, delta=2)
+        stories = {s["account_id"]: store.get_upload(s["id"]) for s in d["stories"]}
+        fb_story, ig_story = stories[self.page()["id"]], stories[ig["account_id"]]
+        self.assertEqual((fb_story["post_as"], fb_story["description"], fb_story["publish_at"]), ("story", "", fb_at))
+        self.assertEqual((ig_story["post_as"], ig_story["publish_at"]), ("story", ig["publish_at"]))
+        # now: Facebook schedules its reel itself; the Page story, and Instagram, wait
+        self.run_queue()
+        self.assertEqual(store.get_upload(d["id"])["status"], "done")
+        self.assertEqual([store.get_upload(i)["status"] for i in (fb_story["id"], ig["id"], ig_story["id"])], ["queued"] * 3)
+        self.assertEqual((self.fb.stories, self.fb.containers), ({}, {}))
+        items = {i["upload_id"]: i for i in timesheet.sheet()["items"]}
+        self.assertEqual((items[fb_story["id"]]["kind"], items[fb_story["id"]]["status"]), ("story", "scheduled"))
+        self.assertEqual(items[ig_story["id"]]["platform"], "instagram")
+        # the Page story goes at the reel's time, not before
+        self.run_queue(fb_at - 60)
+        self.assertEqual(self.fb.stories, {})
+        self.run_queue(fb_at + 1)
+        self.assertEqual(store.get_upload(fb_story["id"])["status"], "done")
+        self.assertEqual(store.get_upload(fb_story["id"])["video_id"], "story1")
+        self.assertEqual(self.fb.containers, {}, "Instagram's time is an hour later")
+        # Instagram: both sent half an hour before its time, then posted at it
+        self.run_queue(ig["publish_at"] - instagram.SEND_AHEAD + 60)
+        self.assertEqual(len(self.fb.containers), 2)
+        kinds = {c["media_type"]: c for c in self.fb.containers.values()}
+        self.assertEqual(kinds["REELS"]["caption"], "For Instagram #ig")
+        self.assertNotIn("caption", kinds["STORIES"], "a story has no caption")
+        self.assertNotIn("share_to_feed", kinds["STORIES"])
+        with store.connect() as c:
+            c.execute("UPDATE uploads SET publish_at=? WHERE id IN (?, ?)", (time.time() - 1, ig["id"], ig_story["id"]))
+        self.run_queue()
+        self.assertEqual([store.get_upload(i)["status"] for i in (ig["id"], ig_story["id"])], ["done", "done"])
+        self.assertEqual(len(self.fb.published), 2)
+        items = {i["upload_id"]: i for i in timesheet.sheet()["items"]}
+        self.assertEqual([items[i]["status"] for i in (fb_story["id"], ig["id"], ig_story["id"])], ["published"] * 3)
+        # stories aren't counted as Facebook reels, and aren't on the map of where reels are
+        self.assertEqual(facebook.posted_today(self.page()["id"]), 1)
+        self.assertEqual(instagram.posted_today(ig["account_id"]), 2)
+        self.assertNotIn(fb_story["id"], [u["upload_id"] for u in self.api.get("/api/platforms/map").json()["other"]])
+
+    def test_a_draft_on_facebook_can_still_go_to_instagram(self):
+        self.connect()
+        pk, path = self.page()["id"], self.video()
+        same = self.queue(pk, file_path=path, description="Draft", when="draft", instagram=True)
+        self.assertEqual(same.status_code, 400, "Instagram has no drafts: it needs its own time")
+        story = self.queue(pk, file_path=path, description="Draft", when="draft", facebook_story=True)
+        self.assertEqual(story.status_code, 400)
+        ok = self.queue(pk, file_path=path, description="Draft", when="draft", instagram=True, instagram_when="now")
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.run_queue()
+        self.assertEqual(self.fb.posted[store.get_upload(ok.json()["id"])["video_id"]]["video_state"], "DRAFT")
+        self.assertEqual((store.get_upload(ok.json()["instagram_upload"]["id"])["status"], len(self.fb.published)), ("done", 1))
+
+    def test_what_a_story_wont_take(self):
+        self.connect()
+        pk, path = self.page()["id"], self.video()
+        with mock.patch.object(routes.media, "probe", return_value={"duration": 75.0}):
+            long = self.api.post(f"/api/platforms/facebook/accounts/{pk}/uploads",
+                                 json={"file_path": path, "description": "Hi", "facebook_story": True})
+        self.assertEqual(long.status_code, 400)
+        self.assertIn("60 seconds", long.json()["detail"])
+        with mock.patch.object(instagram, "STORY_BYTES", 1000):
+            big = self.queue(pk, file_path=path, description="Hi", instagram=True, instagram_story=True)
+        self.assertEqual(big.status_code, 400)
+        self.assertIn("100 MB", big.json()["detail"])
+        alone = self.queue(pk, file_path=path, description="Hi", instagram_story=True)
+        self.assertEqual(alone.status_code, 400)
+        empty = self.queue(pk, file_path=path, description="Hi", instagram=True, instagram_caption="  ")
+        self.assertEqual(empty.status_code, 400)
+        self.assertEqual(store.all_uploads(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

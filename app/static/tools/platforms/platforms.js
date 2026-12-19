@@ -774,7 +774,7 @@ function renderMap() {
     ${m.other.map((u) => `<tr><th scope="row"><b>${esc(u.title)}</b><small class="muted">${esc(u.file_name)}</small></th>
       ${chans.map((c) => cell(u.account_id === c.id ? [u] : [])).join('')}</tr>`).join('')}` : '';
   paint(el, `<table class="map-table"><thead>${head}</thead><tbody>${body}${other}</tbody></table>
-    ${soon.length ? `<p class="muted small map-soon">${soon.map((p) => esc(p.name)).join(', ').replace(/, ([^,]*)$/, ' and $1')} get a column here once they can be connected.</p>` : ''}`);
+    ${soon.length ? `<p class="muted small map-soon">${soon.map((p) => esc(p.name)).join(', ').replace(/, ([^,]*)$/, ' and $1')} ${soon.length > 1 ? 'get' : 'gets'} a column here once ${soon.length > 1 ? 'they' : 'it'} can be connected.</p>` : ''}`);
 }
 
 function renderVideoPane() {
@@ -975,9 +975,13 @@ async function load() {
   }
 }
 
-/* The platforms line: YouTube and Facebook are picked here; the others are coming. */
+/* The platforms line: YouTube and Facebook are picked here; Instagram is posted to from Facebook's panel; the
+   others are coming. */
 function renderPlatforms() {
   paint($('#platforms'), state.data.platforms.map((p) => {
+    if (p.id === 'instagram') {
+      return `<li class="soon" data-site="instagram" title="Post a reel on Facebook has Also post to Instagram">${glyph(p.id)}<span>${esc(p.name)}</span><small>With Facebook</small></li>`;
+    }
     if (p.soon) return `<li class="soon" data-site="${p.id}">${glyph(p.id)}<span>${esc(p.name)}</span><small>Soon</small></li>`;
     const list = p.accounts || [];
     const dot = list.length ? `<i class="dot ${list.some((a) => a.status !== 'connected') ? 'warn' : 'ok'}"></i>` : '';

@@ -510,9 +510,10 @@ class Matching(unittest.TestCase):
         exported_store.init()
         with exported_store.connect() as c:
             c.execute("DELETE FROM files")
-        for i, (name, length) in enumerate(rows):
+        for i, (name, length, *wide) in enumerate(rows):
+            w, h = (1920, 1080) if wide else (1080, 1920)
             exported_store.save_file({"path": f"/Users/x/Export/{name}", "size": 1000 + i, "mtime": 1.0 + i,
-                                      "checksum": f"sum{i}", "duration": length, "width": 1080, "height": 1920})
+                                      "checksum": f"sum{i}", "duration": length, "width": w, "height": h})
 
     def test_reels_are_linked_to_their_files(self):
         self.files(("patience-in-hardship-reminder.mp4", 31.87), ("patience-in-hardship-reminder-facebook.mp4", 31.9),
@@ -549,18 +550,45 @@ class Matching(unittest.TestCase):
         self.sync(page["id"])
         self.assertIsNone(self.library(page["id"])["v1"]["file"])
 
-    def test_a_file_goes_to_one_video_at_most(self):
+    def test_a_reel_posted_twice_gets_its_file_both_times(self):
         self.files(("patience-in-hardship-reminder.mp4", 31.9))
-        twin = {**self.fb.videos["111"][0], "id": "v5"}  # the same reel posted twice
-        self.fb.videos["111"].append(twin)
+        v1 = self.fb.videos["111"][0]
+        self.fb.videos["111"].append({**v1, "id": "v5"})  # posted again as it was
+        page = self.connected()
+        self.sync(page["id"])
+        name = "patience-in-hardship-reminder.mp4"
+        lib = self.library(page["id"])
+        self.assertEqual((lib["v1"]["file"]["name"], lib["v5"]["file"]["name"]), (name, name))
+        self.fb.videos["111"] += [
+            {**v1, "id": "v6", "description": "Be patient: a reminder about patience in hardship"},  # caption rewritten
+            {**v1, "id": "v7", "description": ""},  # no caption at all
+            {**v1, "id": "v8", "description": "", "length": 31.4},  # no caption, and not as long: another reel
+        ]
+        self.sync(page["id"])
+        lib = self.library(page["id"])
+        self.assertEqual((lib["v6"]["file"]["name"], lib["v7"]["file"]["name"], lib["v8"]["file"]), (name, name, None))
+        self.assertEqual({lib[v]["file"]["how"] for v in ("v1", "v5", "v6", "v7")}, {"match"})
+
+    def test_a_reel_gets_the_vertical_export(self):
+        self.files(("patience-in-hardship-reminder.mp4", 31.9, "wide"), ("9_16-patience-in-hardship-reminder.mp4", 31.9))
+        page = self.connected()
+        self.sync(page["id"])
+        self.assertEqual(self.library(page["id"])["v1"]["file"]["name"], "9_16-patience-in-hardship-reminder.mp4")
+
+    def test_parts_of_a_series_dont_share_a_file(self):
+        self.files(("who-was-abu-bakr-part-3.mp4", 422.5))
+        v1 = self.fb.videos["111"][0]
+        part3 = {**v1, "id": "p3", "title": "Who was Abu Bakr? Part 3", "description": "", "length": 422.5}
+        part7 = {**part3, "id": "p7", "title": "Who was Abu Bakr? Part 7"}
+        self.fb.videos["111"] += [part3, part7]
         page = self.connected()
         self.sync(page["id"])
         lib = self.library(page["id"])
-        self.assertEqual((lib["v1"]["file"], lib["v5"]["file"]), (None, None))  # as good as each other: you say which
-        twin["length"] = 31.5  # now v1 fits better
+        self.assertEqual((lib["p3"]["file"], lib["p7"]["file"]), (None, None))  # as long as each other: you say which
+        part7["length"] = 422.0  # now part 3 fits better, and part 7 is no repost of it
         self.sync(page["id"])
         lib = self.library(page["id"])
-        self.assertEqual((lib["v1"]["file"]["name"], lib["v5"]["file"]), ("patience-in-hardship-reminder.mp4", None))
+        self.assertEqual((lib["p3"]["file"]["name"], lib["p7"]["file"]), ("who-was-abu-bakr-part-3.mp4", None))
 
     def test_found_reels_show_in_exported_items(self):
         self.files(("patience-in-hardship-reminder.mp4", 31.9))

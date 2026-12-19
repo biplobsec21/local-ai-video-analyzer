@@ -1060,8 +1060,11 @@ and 30 a day per Page from apps. Reels go up public; Facebook picks the cover fr
 Each video also says which file on this Mac it is. Reels posted from here are known; for the ones posted some other
 way (by hand in Meta Business Suite, say), each sync looks for the file in Exported Items' list that is as long
 (within a second) and shares at least three words of its caption with the file's name, YouTube title or reel
-(`app/platforms/match.py`). Of several exports of one reel, the one with "facebook" in its name wins; when two
-different files fit as well, or two videos fit one file, nothing is guessed. Open a video and press **Find its file**
+(`app/platforms/match.py`). Of several exports of one reel, the one with "facebook" in its name wins, then a
+vertical one. A reel posted twice gets the same file both times, even when the repost's caption was rewritten or left
+empty: the two have to be equally long (to the hundredth of a second), and parts of a series with different numbers in
+their titles never count as reposts. When two different files fit as well, or two different videos fit one file,
+nothing is guessed. Open a video and press **Find its file**
 (or **Change**) to pick it yourself from the files about as long, or say **None of these**; a later sync never undoes
 what you picked. The reels found this way show in Exported Items, on the map of where each reel is, and in
 the upload panel's "Already up" note.

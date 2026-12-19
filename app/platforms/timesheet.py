@@ -35,8 +35,8 @@ def _passed(at: float | None, synced: float | None) -> str:
 
 
 def _links(a: dict, video_id: str | None, url: str | None, status: str, story: bool = False) -> dict:
-    if a["platform"] == "instagram":  # (a post's own address needs a call: the profile)
-        return {"url": a.get("uploads_list"), "studio_url": None}
+    if a["platform"] == "instagram":  # a synced post has its own address; one sent from here, the profile until then
+        return {"url": url or a.get("uploads_list"), "studio_url": None}
     if story:  # a story is on the Page for a day
         return {"url": a.get("uploads_list") or f"https://www.facebook.com/{a['account_id']}", "studio_url": None}
     if not video_id:

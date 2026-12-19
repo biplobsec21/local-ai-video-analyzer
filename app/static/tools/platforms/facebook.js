@@ -609,6 +609,16 @@ function result(s) {
   }).join('')}</ul>` : '<p>Nothing changed since the sync before.</p>'}`;
 }
 
+/* The Page's Instagram account is synced with it (right after it): its posts, for the Time Sheet. */
+function igSync() {
+  const ig = fb.sync?.account?.instagram || fb.page?.instagram;
+  if (!ig) return '';
+  return `<section class="side-note"><h3>Instagram</h3>
+    <p class="muted small">${esc(ig.handle || ig.title || 'Its Instagram account')} is synced with this Page: each post with its time, caption,
+      likes and comments, read through the Page (views need one more Meta permission). Nothing on Instagram changes.</p>
+    <p class="small">${ig.synced_at ? `Synced ${ago(ig.synced_at)} · ${plural(ig.video_count || 0, 'post')}` : 'Not synced yet: it is, with the Page’s next sync.'}</p></section>`;
+}
+
 sideKind('fb-sync', () => {
   const s = fb.sync;
   if (!s || !fb.page) return null;
@@ -627,7 +637,8 @@ sideKind('fb-sync', () => {
       <p>Sync reads the Page’s name, picture and followers, and each reel and video with its state, views, likes and comments. It never changes or deletes
         anything on Facebook. A Page also syncs by itself when you open it after ${STALE / 3600} hours, and keeps one set of numbers a day for Performance.</p>
       ${last?.calls ? `<p>The last sync made ${plural(last.calls, 'request')} to Facebook.</p>` : ''}
-    </section>` };
+    </section>
+    ${igSync()}` };
 });
 
 sideKind('fb-page', () => {

@@ -9,7 +9,11 @@ A sync costs 1 quota unit for the channel, 2 for every 50 videos, 1 for the list
 (1 more per 50 videos in it), of the project's 10,000 a day.
 
 A Facebook Page's sync reads the Page (name, picture, followers, category), the ids of its reels and its videos with
-their state, views, likes and comments: 1 call, plus 1 for every 100 reels and 1 for every 100 videos.
+their state, views, likes and comments: 1 call, plus 1 for every 100 reels, 1 for every 25 videos and, for the scheduled
+ones (which that list leaves out), 1 for every 100 scheduled posts and 1 for every 25 of their videos.
+
+An Instagram account's sync (started with its Page's) reads the account and its posts through the Page's sign-in: 1
+call, plus 1 for every 50 posts.
 """
 
 import logging
@@ -17,7 +21,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import facebook, match, store, youtube
+from . import facebook, instagram, match, store, youtube
 
 log = logging.getLogger("platforms.sync")
 
@@ -166,6 +170,9 @@ class SyncRunner:
         if account["platform"] == facebook.PLATFORM:
             self.run_facebook(pk, account)
             return
+        if account["platform"] == instagram.PLATFORM:
+            self.run_instagram(pk, account)
+            return
         started, calls = time.time(), 0
         try:
             self._step(pk, "channel")
@@ -233,6 +240,45 @@ class SyncRunner:
                            result):
             log.info("synced %s: %d videos, %d playlists, %d changes, %d requests", account["account_id"], len(found),
                      len(lists), len(result["changes"]), calls)
+
+    def run_instagram(self, pk: int, account: dict) -> None:
+        """An Instagram account, through its Page's sign-in: its details, then its posts (newest first)."""
+        started, calls = time.time(), 0
+        try:
+            token = facebook.page_token(instagram.page_of(account))
+            self._step(pk, "channel")
+            calls += 1
+            info = instagram.account_details(account, token)
+            before = {v["id"]: v for v in store.videos(pk)}
+            # (a story is gone from Instagram after a day, and never in its posts: not one to call removed)
+            sent = {vid: up for vid, up in store.sent_videos(pk).items() if up.get("post_as") != "story"}
+            found, after, whole = {}, None, False
+            while len(found) < MAX_VIDEOS:
+                self._step(pk, "videos", len(found), info["video_count"])
+                calls += 1
+                got, after = instagram.media_page(account, token, after)
+                found.update({v["id"]: v for v in got})
+                if not after:
+                    whole = True
+                    break
+        except facebook.FacebookError as e:
+            kind = "sign_in" if isinstance(e, facebook.NeedsSignIn) else "quota" if e.code in facebook.RATE_LIMIT \
+                else "offline" if not e.status else "other"
+            text = ("Instagram says this app made too many calls for now. Wait an hour, then sync again."
+                    if kind == "quota" else e.message)
+            log.warning("sync of Instagram %s failed: %s", account["account_id"], text)
+            store.save_failed_sync(pk, started, calls, text, kind)
+            return
+        self._step(pk, "saving")
+        fresh = {vid for vid, up in sent.items() if started - (up.get("finished_at") or 0) < JUST_SENT}
+        gone = {vid for vid in (*before, *sent) if vid not in found and vid not in fresh} if whole else set()
+        result = compare(before, sent, found, gone, first=store.synced_at(pk) is None)
+        result["reels"] = sum(1 for v in found.values() if v["kind"] == "reel")
+        if info["followers"] is not None and account["followers"] is not None:
+            result["followers"] = info["followers"] - account["followers"]
+        if store.save_sync(pk, info, list(found.values()), sorted(gone), set(sent), [], started, calls, result):
+            log.info("synced Instagram %s: %d posts (%d reels), %d changes, %d requests", account["account_id"],
+                     len(found), result["reels"], len(result["changes"]), calls)
 
     def run_facebook(self, pk: int, account: dict) -> None:
         """A Page: its details, which videos are reels, then every video (newest first)."""

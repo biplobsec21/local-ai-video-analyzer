@@ -85,7 +85,7 @@ const byDay = () => {
   return m;
 };
 const titleOf = (it) => it.title?.trim() || (it.platform === 'facebook' ? 'Reel with no caption' : 'Untitled');
-const kindOf = (it) => (it.kind === 'story' ? 'Story' : it.platform === 'instagram' ? 'Reel' : it.platform === 'facebook' ? (it.kind === 'video' ? 'Video' : 'Reel')
+const kindOf = (it) => (it.kind === 'story' ? 'Story' : it.platform === 'instagram' ? (it.kind === 'post' ? 'Post' : it.kind === 'video' ? 'Video' : 'Reel') : it.platform === 'facebook' ? (it.kind === 'video' ? 'Video' : 'Reel')
   : it.duration && it.duration <= 180 ? 'Short' : it.duration ? 'Video' : '');
 const avatar = (a, cls = 'ts-av') => (a?.thumbnail
   ? `<img class="${cls}" src="${esc(a.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'${cls} none'}))">`
@@ -274,7 +274,7 @@ function paintDay() {
       <span class="ts-time"><b>${esc(clock(x.at))}</b><small>${esc(x.at > now ? inTime(x.at) : '')}</small></span>
       <span class="ts-rail" aria-hidden="true"><i></i></span>
       <button type="button" class="ts-card" data-item="${esc(x.key)}" data-k="it-${esc(x.key)}">
-        <span class="ts-thumb ${x.platform === 'facebook' ? 'tall' : ''}">${x.thumbnail
+        <span class="ts-thumb ${x.platform === 'facebook' || x.platform === 'instagram' ? 'tall' : ''}">${x.thumbnail
           ? `<img src="${esc(x.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}${glyph(x.platform)}</span>
         <span class="ts-card-text"><b>${esc(titleOf(x))}</b>
           <span class="ts-meta">${avatar(a, 'ts-av sm')}<span>${esc(a?.title || '')}</span>${kindOf(x) ? `<span>· ${esc(kindOf(x))}${x.duration ? ` ${esc(secs(x.duration))}` : ''}</span>` : ''}</span>

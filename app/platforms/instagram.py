@@ -13,6 +13,10 @@ it (status_code FINISHED), then publish the container. Instagram's API can't sch
 stays in the queue until SEND_AHEAD before its time (store.claim_next_upload), is sent and processed, then waits
 (still queued, with its container in session_url) and is published by this app at its time. A container lasts 24
 hours; one that expired or failed is made again.
+
+A sync (sync.py, started with its Page's) reads the account and its posts (/{ig-user}/media: only the posted ones; it
+says nothing of posts scheduled in Business Suite) with their time, caption, picture, likes and comments. Views need the
+instagram_manage_insights permission, which the app doesn't ask for, so they stay empty. Nothing on Instagram changes.
 """
 
 import logging
@@ -27,6 +31,9 @@ log = logging.getLogger("platforms.instagram")
 PLATFORM = "instagram"
 SCOPES = facebook.INSTAGRAM_SCOPES
 ACCOUNT_FIELDS = "id,username,name,profile_picture_url,followers_count,media_count"
+MEDIA_FIELDS = ("id,caption,media_type,media_product_type,timestamp,permalink,thumbnail_url,media_url,like_count,"
+                "comments_count")
+MEDIA_PAGE = 50
 SEND_AHEAD = store.INSTAGRAM_SEND_AHEAD  # a scheduled reel is sent this long before its time, then published at it
 POSTS_A_DAY = 100           # Meta: posts published through the API per account in 24 hours
 CAPTION_MAX, HASHTAGS_MAX = 2200, 30
@@ -101,6 +108,44 @@ def check_caption(text: str) -> str | None:
     return None
 
 
+# ---------- reading (a sync) ----------
+
+def account_details(account: dict, token: str) -> dict:
+    """The account as a sync saves it (followers, how many posts, its picture), read again."""
+    d = facebook._call("GET", account["account_id"], token, facebook._app(), {"fields": ACCOUNT_FIELDS}, page_of(account))
+    return {**_info(d), "views": None}
+
+
+def media_page(account: dict, token: str, after: str | None = None) -> tuple[list[dict], str | None]:
+    """One page of the account's posts, newest first, as the videos table keeps them."""
+    d = facebook._call("GET", f"{account['account_id']}/media", token, facebook._app(),
+                       {"fields": MEDIA_FIELDS, "limit": MEDIA_PAGE, **({"after": after} if after else {})}, page_of(account))
+    return [post_of(m) for m in d.get("data", []) if m.get("id")], facebook._next(d)
+
+
+def post_of(m: dict) -> dict:
+    """One Instagram post in the videos table's words: everything listed is posted, so public."""
+    text = (m.get("caption") or "").strip()
+    product, kind = m.get("media_product_type"), m.get("media_type")
+    return {
+        "id": str(m["id"]),
+        "title": (text.splitlines()[0][:100].strip() if text else "") or None,
+        "description": text or None,
+        "published_at": facebook._iso(m.get("timestamp")),
+        "thumbnail": m.get("thumbnail_url") or (m.get("media_url") if kind != "VIDEO" else None),
+        "privacy": "public",
+        "publish_at": None,
+        "upload_status": "processed",
+        "problem": None,
+        "views": None,
+        "likes": m.get("like_count") if isinstance(m.get("like_count"), int) else None,
+        "comments": m.get("comments_count") if isinstance(m.get("comments_count"), int) else None,
+        "duration": None,  # (Instagram doesn't say)
+        "kind": "reel" if product == "REELS" else "video" if kind == "VIDEO" else "post",
+        "url": m.get("permalink"),
+    }
+
+
 # ---------- posting a reel ----------
 
 def upload_reel(up: dict, account: dict, progress, cancel: threading.Event) -> str:
@@ -170,7 +215,9 @@ def _wait_processed(cid: str, token: str, app: dict, page: dict, cancel: threadi
 
 
 def links(account: dict, media_id: str | None) -> tuple[str | None, str | None]:
-    """Where a post is: the account's profile (a post's own address needs a call), and Business Suite's content page."""
+    """Where a post is: its own address once a sync has read it (else the account's profile), and Business Suite's
+    content page."""
     page = store.get_account(account.get("link_id") or 0) or {}
     suite = f"https://business.facebook.com/latest/content_calendar?asset_id={page['account_id']}" if page else None
-    return account.get("uploads_list"), suite if media_id else None
+    seen = next((v.get("url") for v in store.videos(account["id"]) if v["id"] == media_id), None) if media_id else None
+    return seen or account.get("uploads_list"), suite if media_id else None

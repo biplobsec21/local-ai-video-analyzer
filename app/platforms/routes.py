@@ -226,7 +226,8 @@ def _ig_public(a: dict) -> dict:
     """An Instagram account as the pages show it: can_post says the Page's sign-in lets the app post to it."""
     return {k: a.get(k) for k in ("id", "account_id", "handle", "title", "thumbnail", "followers", "video_count", "status",
                                   "link_id", "signed_in_at")} | {"can_post": bool(a.get("can_edit")),
-                                                                 "url": a.get("uploads_list")}
+                                                                 "url": a.get("uploads_list"),
+                                                                 "synced_at": store.synced_at(a["id"])}
 
 
 def _ig_accounts() -> list[dict]:
@@ -351,8 +352,13 @@ def facebook_sync(account_pk: int):
     a = _fb_account(account_pk)
     if a["status"] != "connected":
         raise HTTPException(409, a.get("status_note") or "Sign in to this Page again first.")
-    syncer.start([account_pk])
+    syncer.start([account_pk, *_ig_of([account_pk])])
     return {"running": syncer.progress(account_pk)}
+
+
+def _ig_of(page_pks: list[int]) -> list[int]:
+    """The connected Instagram accounts of these Pages: synced with them."""
+    return [ig["id"] for pk in page_pks if (ig := instagram.linked(pk)) and ig["status"] == "connected"]
 
 
 @router.post("/facebook/sync")
@@ -360,8 +366,34 @@ def facebook_sync_all():
     pks = [a["id"] for a in store.accounts(facebook.PLATFORM) if a["status"] == "connected"]
     if not pks:
         raise HTTPException(409, "No Page is connected. Add Pages in Settings first.")
-    syncer.start(pks)
+    syncer.start([*pks, *_ig_of(pks)])
     return {"accounts": pks}
+
+
+def _ig_account(account_pk: int) -> dict:
+    a = store.get_account(account_pk)
+    if not a or a["platform"] != instagram.PLATFORM:
+        raise HTTPException(404, "That Instagram account isn't connected here.")
+    return a
+
+
+@router.post("/instagram/accounts/{account_pk}/sync")
+def instagram_sync(account_pk: int):
+    """Read this Instagram account and its posts again (through its Page), in the background. Nothing on Instagram
+    changes."""
+    a = _ig_account(account_pk)
+    if a["status"] != "connected":
+        raise HTTPException(409, a.get("status_note") or "Sign in to its Facebook Page again first.")
+    syncer.start([account_pk])
+    return {"running": syncer.progress(account_pk)}
+
+
+@router.get("/instagram/accounts/{account_pk}/sync")
+def instagram_sync_status(account_pk: int):
+    a = _ig_account(account_pk)
+    running = syncer.progress(account_pk)
+    return {"running": running, "synced_at": store.synced_at(account_pk), "account": _ig_public(a),
+            "history": store.syncs(account_pk, 6)}
 
 
 @router.get("/facebook/accounts/{account_pk}/sync")

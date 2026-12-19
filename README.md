@@ -324,7 +324,10 @@ add `instagram_basic` and `instagram_content_publish` to your Meta app (in **Use
 content on Instagram** and press **Add** next to both; with Facebook Login for Business, also tick both in its
 configuration's permissions; while the app is in Development, Meta doesn't review them for its admins), then press
 **Allow Instagram** and tick the Page and its Instagram account on Facebook's page. The tile shows the steps until
-it can post. TikTok has a card that says what connecting it will need. The first YouTube set-up, with its step-by-step guide, is on the Platforms page.
+it can post. **Sync with Facebook** syncs the Page's Instagram account too, reading only: each post with its time,
+caption, picture, likes and comments, so they show on the Time Sheet. Views would need Meta's `instagram_manage_insights`
+permission, which the app doesn't ask for. Meta's list of posts has only published ones, so an Instagram post
+scheduled in Business Suite shows once it is out. TikTok has a card that says what connecting it will need. The first YouTube set-up, with its step-by-step guide, is on the Platforms page.
 
 **In `.env`.** Copy [`.env.example`](.env.example) to `.env` and change what you need. The most useful ones:
 

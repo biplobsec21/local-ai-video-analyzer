@@ -39,6 +39,7 @@ class FakeMeta(FakeFacebook):
         self.looks = 1      # IN_PROGRESS this many times before FINISHED
         self.fail = False   # processing ends in ERROR
         self.stories: dict[str, str] = {}  # Page story video id -> its post id, once finished
+        self.posts: list[dict] = []  # what Instagram lists as the account's posts (newest first)
 
     def __call__(self, r: httpx.Request) -> httpx.Response:
         if r.url.host == "rupload.facebook.com" and r.url.path.startswith(f"/ig-api-upload/{facebook.VERSION}/"):
@@ -69,6 +70,17 @@ class FakeMeta(FakeFacebook):
             ig = self.ig.get(path)
             return httpx.Response(200, json={"id": path, **({"instagram_business_account": ig} if ig else {})})
         body = {k: v[0] for k, v in parse_qs(r.content.decode()).items()} if r.content else {}
+        if path in (IG, f"{IG}/media") and r.method == "GET" and token in self.dead:
+            return httpx.Response(400, json={"error": {"message": "Session has expired", "code": 190}})
+        if path == IG and r.method == "GET":  # the account, read again by a sync
+            assert token == "PAGE-1" and fields == instagram.ACCOUNT_FIELDS
+            return httpx.Response(200, json={**self.ig["111"], "media_count": len(self.posts)})
+        if path == f"{IG}/media" and r.method == "GET":  # its posts, a page at a time
+            assert token == "PAGE-1" and fields == instagram.MEDIA_FIELDS
+            start, size = int(r.url.params.get("after") or 0), int(r.url.params["limit"])
+            more = start + size < len(self.posts)
+            return httpx.Response(200, json={"data": self.posts[start:start + size], "paging": {
+                "cursors": {"after": str(start + size)}, **({"next": "https://graph.facebook.com/next"} if more else {})}})
         if path == f"{IG}/media":
             assert r.method == "POST" and token == "PAGE-1"
             assert "caption" not in str(r.url), "the caption goes in the body"
@@ -133,6 +145,12 @@ class Instagram(unittest.TestCase):
     def run_queue(self, now=None):
         while up := store.claim_next_upload(now):
             routes.worker._run(up)
+
+    def post(self, mid, product="REELS", kind="VIDEO", **kw):
+        return {"id": mid, "caption": f"{mid} caption\nmore", "media_type": kind, "media_product_type": product,
+                "timestamp": "2026-12-18T10:31:20+0000", "permalink": f"https://www.instagram.com/reel/{mid}/",
+                **({"thumbnail_url": f"https://x/{mid}.jpg"} if kind == "VIDEO" else {"media_url": f"https://x/{mid}.jpg"}),
+                "like_count": 7, "comments_count": 2, **kw}
 
     # ---------- connecting ----------
 
@@ -241,6 +259,60 @@ class Instagram(unittest.TestCase):
             c.execute("UPDATE uploads SET publish_at=? WHERE id=?", (time.time() - 1, ig_id))
         self.run_queue()
         self.assertEqual((store.get_upload(ig_id)["status"], self.fb.published, len(self.fb.containers)), ("done", ["c1"], 1))
+
+    # ---------- reading it back ----------
+
+    def test_a_page_sync_reads_its_instagram_posts_for_the_time_sheet(self):
+        self.connect()
+        page = self.page()
+        ig = instagram.linked(page["id"])
+        r = self.queue(page["id"], file_path=self.video(), description="Patience", when="now", instagram=True)
+        self.run_queue()  # posted from here as m1
+        self.fb.posts = [self.post("m1"), self.post("p2", "FEED", "IMAGE", timestamp="2026-12-17T08:00:00+0000"),
+                         self.post("p3", like_count=None)]
+        with mock.patch.object(routes.syncer, "start") as start:  # the Page's sync takes its Instagram along
+            self.assertEqual(self.api.post(f"/api/platforms/facebook/accounts/{page['id']}/sync").status_code, 200)
+        start.assert_called_once_with([page["id"], ig["id"]])
+        with mock.patch.object(instagram, "MEDIA_PAGE", 2):  # pages through the posts
+            routes.syncer.run(ig["id"])
+        s = self.api.get(f"/api/platforms/instagram/accounts/{ig['id']}/sync").json()
+        self.assertIsNone(s["history"][0]["error"])
+        self.assertEqual((s["history"][0]["result"]["reels"], s["history"][0]["calls"]), (2, 1 + 2))
+        self.assertEqual(s["account"]["video_count"], 3)
+        posts = {v["id"]: v for v in store.videos(ig["id"])}
+        self.assertEqual({k: (v["kind"], v["privacy"], v["likes"]) for k, v in posts.items()},
+                         {"m1": ("reel", "public", 7), "p2": ("post", "public", 7), "p3": ("reel", "public", None)})
+        self.assertEqual((posts["m1"]["title"], posts["m1"]["published_at"], posts["m1"]["url"], posts["p2"]["thumbnail"]),
+                         ("m1 caption", "2026-12-18T10:31:20Z", "https://www.instagram.com/reel/m1/", "https://x/p2.jpg"))
+        # on the Time Sheet once each (the one posted from here is the synced post), at the time it went out
+        items = [i for i in timesheet.sheet()["items"] if i["platform"] == "instagram"]
+        self.assertEqual(sorted((i["video_id"], i["status"], i["url"]) for i in items),
+                         [("m1", "published", "https://www.instagram.com/reel/m1/"),
+                          ("p2", "published", "https://www.instagram.com/reel/p2/"),
+                          ("p3", "published", "https://www.instagram.com/reel/p3/")])
+        self.assertEqual(next(i for i in items if i["video_id"] == "m1")["file_name"], os.path.basename(store.get_upload(r.json()["instagram_upload"]["id"])["file_path"]))
+        listed = self.api.get(f"/api/platforms/uploads?account_id={ig['id']}").json()["items"][0]
+        self.assertEqual(listed["url"], "https://www.instagram.com/reel/m1/")  # its own address now
+
+        self.fb.posts = [self.post("p2", "FEED", "IMAGE")]  # two taken down on Instagram
+        store.update_upload(r.json()["instagram_upload"]["id"], finished_at=time.time() - 3600)  # (not just sent)
+        routes.syncer.run(ig["id"])
+        posts = {v["id"]: v for v in store.videos(ig["id"])}
+        self.assertEqual(set(posts), {"m1", "p2"})  # the one posted from here stays, marked removed
+        self.assertTrue(posts["m1"]["removed_at"])
+        self.assertEqual(sorted(c["kind"] for c in store.syncs(ig["id"])[0]["result"]["changes"]), ["removed", "removed"])
+        self.assertEqual((self.fb.published, len(self.fb.containers)), (["c1"], 1), "a sync only reads")
+
+    def test_an_instagram_sync_that_fails_keeps_the_last_copy(self):
+        self.connect()
+        ig = instagram.linked(self.page()["id"])
+        self.fb.posts = [self.post("p1")]
+        routes.syncer.run(ig["id"])
+        self.fb.dead.add("PAGE-1")
+        routes.syncer.run(ig["id"])
+        self.assertEqual(store.syncs(ig["id"])[0]["error_kind"], "sign_in")
+        self.assertEqual([v["id"] for v in store.videos(ig["id"])], ["p1"])
+        self.assertEqual(self.api.post("/api/platforms/instagram/accounts/999/sync").status_code, 404)
 
     def test_what_instagram_wont_take(self):
         self.connect()

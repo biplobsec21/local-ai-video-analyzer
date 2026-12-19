@@ -6,7 +6,7 @@
    YouTube's. */
 import { esc } from '../../shared/html.js';
 import { $, ago, api, count, ext, glyph, icon, openSide, paint, plural, renderSide, secs, send, sideKind, toast, when } from './util.js';
-import { bindPost, loadUploads, openPost, stopUploads, uploadsCard } from './fbpost.js';
+import { bindPost, igScheduled, loadUploads, openPost, renderBusy, stopUploads, uploadsCard } from './fbpost.js';
 import { loadPlan, planCard } from './plan.js';
 
 const VIEWS = [['videos', 'Videos & reels'], ['times', 'Best times'], ['growth', 'Performance']];
@@ -32,7 +32,8 @@ const fb = {
   shown: PAGE,
   comingAll: false, // Coming up: every day, not just the next two
   metric: 'followers', // the chart
-  perf: localStorage.getItem('pfFbPerf') === 'instagram' ? 'instagram' : 'page', // Performance: the Page's numbers or its Instagram's
+  // Videos & reels and Performance show the Page or (the switch on top) the Instagram account linked to it
+  src: (localStorage.getItem('pfFbSrc') || localStorage.getItem('pfFbPerf')) === 'instagram' ? 'instagram' : 'page',
   ig: null, // its Instagram's, loaded when shown: { id, items, stats, synced_at }
 };
 let deps = { onPages: () => {}, pickFile: () => {} };
@@ -62,7 +63,19 @@ const FILTERS = [
   ['processing', 'Processing', (r) => r.state === 'processing'],
   ['rejected', 'Failed', (r) => r.state === 'rejected'],
 ];
-const gainOf = (r) => fb.stats?.gained?.[r.id] ?? null;
+const gainOf = (r) => (r.ig ? fb.ig?.stats : fb.stats)?.gained?.[r.id] ?? null;
+const igOn = () => fb.src === 'instagram' && Boolean(fb.page?.instagram);
+const igName = (ig) => (ig.handle ? `@${ig.handle.replace(/^@/, '')}` : ig.title || 'Instagram');
+/* The switch between the Page and its Instagram account, on Videos & reels and Performance. */
+function srcPick(n) {
+  const ig = fb.page?.instagram;
+  if (!ig) return '';
+  const on = igOn();
+  const num = (v) => (v == null ? '' : ` <em>${count(v)}</em>`);
+  return `<div class="chips fb-perf-src" role="group" aria-label="Facebook Page or Instagram">
+    <button type="button" class="chip-btn" data-fb-src="page" aria-pressed="${!on}" data-k="fs-page">${glyph('facebook')}Facebook Page${num(n?.page)}</button>
+    <button type="button" class="chip-btn" data-fb-src="instagram" aria-pressed="${on}" data-k="fs-ig">${glyph('instagram')}Instagram ${esc(igName(ig))}${num(n?.ig)}</button></div>`;
+}
 const SORT = {
   newest: ['Newest', (a, b) => timeOf(b) - timeOf(a)],
   oldest: ['Oldest', (a, b) => timeOf(a) - timeOf(b)],
@@ -128,6 +141,7 @@ function pageView() {
       ${VIEWS.map(([id, name]) => `<button type="button" role="tab" id="fb-tab-${id}" data-fb-view="${id}" aria-controls="fb-view-${id}">${name}</button>`).join('')}
     </div>
     <div id="fb-view-videos" class="view" role="tabpanel" aria-labelledby="fb-tab-videos">
+      <div id="fb-src"></div>
       ${uploadsCard()}
       <section id="fb-coming" class="card fb-coming" aria-labelledby="fb-coming-h" hidden></section>
       <div class="card lib">
@@ -231,23 +245,28 @@ const APART = ['scheduled', 'private'];
 const inList = (k) => (r) => (APART.includes(r.state) ? k === r.state : !APART.includes(k));
 
 function renderList() {
-  renderComing();
   const el = $('#fb-list');
   if (!el) return;
-  const all = fb.items || [];
+  const ig = fb.page?.instagram;
+  const onIg = igOn();
+  if (onIg && fb.ig?.id !== ig.id) loadIg(ig);
+  paint($('#fb-src'), srcPick({ page: fb.items ? fb.items.filter(inList('all')).length : null, ig: fb.ig?.items?.length ?? ig?.video_count }));
+  renderComing();
+  const all = (onIg ? fb.ig?.items : fb.items) || [];
   $('#fb-bar').hidden = !all.length;
-  const apart = all.some((r) => APART.includes(r.state));
+  const apart = onIg || all.some((r) => APART.includes(r.state));
   const lh = $('#fb-lib-h');
   lh.hidden = !apart;
-  const [hd, sub] = { scheduled: ['Scheduled', 'Every scheduled one, soonest first'],
-    private: ['Not posted', 'On Facebook as “Only me”: drafts and copies. Nobody else sees these.'] }[fb.filter]
+  const [hd, sub] = onIg ? ['On Instagram', 'Posted reels and posts, with their numbers. Meta lists only what is out: a post scheduled in Business Suite shows after it goes up.']
+    : { scheduled: ['Scheduled', 'Every scheduled one, soonest first'],
+      private: ['Not posted', 'On Facebook as “Only me”: drafts and copies. Nobody else sees these.'] }[fb.filter]
     || ['On the Page', 'Posted reels and videos, with their numbers'];
   paint(lh, apart ? `<h3>${hd}</h3><small class="muted">${sub}</small>` : '');
   const q = fb.q.trim().toLowerCase();
   const found = all.filter((r) => !q || `${r.title || ''} ${r.description || ''}`.toLowerCase().includes(q));
   const active = FILTERS.filter(([k, , fn]) => k === 'all' || k === fb.filter || all.some(fn));
   paint($('#fb-filters'), active.map(([k, n, fn]) => `<button type="button" class="chip-btn" data-k="ff-${k}" data-fb-filter="${k}"
-      aria-pressed="${k === fb.filter}">${n} <em>${found.filter(inList(k)).filter(fn).length}</em></button>`).join(''));
+      aria-pressed="${k === fb.filter}">${onIg && k === 'videos' ? 'Posts' : n} <em>${found.filter(inList(k)).filter(fn).length}</em></button>`).join(''));
   const qEl = $('#fb-q');
   if (qEl.value !== fb.q && document.activeElement !== qEl) qEl.value = fb.q;
   if (!all.length) { paint(el, emptyList()); return; }
@@ -263,6 +282,15 @@ function renderList() {
 }
 
 function emptyList() {
+  if (igOn()) {
+    if (!fb.ig?.items) return `<div class="vlist skel-list" aria-label="Loading posts">${'<div class="vrow skel"><span class="vpic"></span><span class="vtext"><i></i><i></i></span></div>'.repeat(3)}</div>`;
+    if (fb.ig.error) return `<div class="blank">${icon('warn')}<h3>Couldn’t load the posts</h3><p>${esc(fb.ig.error)}</p></div>`;
+    if (!fb.ig.synced_at) {
+      return `<div class="blank">${icon('refresh')}<h3>Not synced yet</h3><p>Its Instagram account syncs with the Page: its posts, views, likes and comments. It only reads.</p>
+        <button class="btn primary" type="button" data-fb-sync>Sync with Facebook</button></div>`;
+    }
+    return `<div class="blank">${glyph('instagram')}<h3>No posts on Instagram yet</h3><p>Posts show here after the next sync, once they are out.</p></div>`;
+  }
   if (fb.items === null && !fb.error) {
     return `<div class="vlist skel-list" aria-label="Loading videos">${'<div class="vrow skel"><span class="vpic"></span><span class="vtext"><i></i><i></i></span></div>'.repeat(5)}</div>`;
   }
@@ -300,6 +328,7 @@ function inTime(ms) {
 function renderComing() {
   const el = $('#fb-coming');
   if (!el) return;
+  if (igOn()) { comingIg(el); return; }
   const list = (fb.items || []).filter((r) => r.state === 'scheduled' && r.publish_at)
     .sort((a, b) => Date.parse(a.publish_at) - Date.parse(b.publish_at));
   el.hidden = !list.length;
@@ -336,7 +365,41 @@ function renderComing() {
     <p class="fc-note muted small">Facebook doesn’t let apps move a scheduled post, so <b>Change time</b> opens your scheduled posts in Meta Business Suite. The next sync here shows the new time.</p>`);
 }
 
+/* Instagram has no scheduling for apps: a reel posted from here at a time waits on this Mac, which sends it half an
+   hour before and posts it then (fbpost.js). Those are the only scheduled ones the app knows of. */
+function comingIg(el) {
+  const list = igScheduled();
+  el.hidden = !list.length;
+  if (!list.length) { paint(el, ''); return; }
+  const days = new Map();
+  for (const u of list) {
+    const key = new Date(u.publish_at * 1000).toDateString();
+    if (!days.has(key)) days.set(key, []);
+    days.get(key).push(u);
+  }
+  const shown = fb.comingAll ? [...days.values()] : [...days.values()].slice(0, 2);
+  const left = list.length - shown.reduce((n, us) => n + us.length, 0);
+  const last = dayOf(list.at(-1).publish_at * 1000);
+  paint(el, `
+    <div class="card-title fc-head"><span class="fc-ic">${icon('clock')}</span>
+      <div><h3 id="fb-coming-h">Coming up on Instagram</h3>
+        <p class="muted small"><b>${plural(list.length, 'reel')}</b> scheduled from this app · next ${esc(inTime(list[0].publish_at * 1000))} · until ${esc(`${last[0]} ${last[1]}`)}</p></div></div>
+    ${shown.map((us) => { const [name, date] = dayOf(us[0].publish_at * 1000); return `<div class="fc-day">
+      <h4><b>${esc(name)}</b><span>${esc(date)}</span><em>${plural(us.length, 'reel')}</em></h4>
+      <ul class="fc-list">${us.map((u) => { const at = u.publish_at * 1000; const sent = u.file_size && u.bytes_sent >= u.file_size; return `<li class="fc-row" data-fp-id="${u.id}">
+        <div class="fc-main">
+          <span class="fc-time"><b>${esc(clockOf(at))}</b><small>${esc(inTime(at))}</small></span>
+          <span class="vpic fb-pic fc-pic">${glyph('instagram')}<span class="fb-kind is-reel">Reel</span></span>
+          <span class="vtext"><b title="${esc(u.file_path)}">${esc(u.title)}</b><small>${esc(sent ? 'Sent to Instagram, posted at its time' : 'Waits on this Mac: sent 30 minutes before its time')}</small></span>
+        </div><button class="btn small fc-change" data-fp-act="cancel" data-k="fci-${u.id}" type="button">Cancel</button></li>`; }).join('')}</ul></div>`; }).join('')}
+    ${left || (fb.comingAll && days.size > 2) ? `<div class="fc-foot"><button type="button" class="btn small" data-fb-coming data-k="fc-more">${
+      left ? `Show all ${list.length} · ${plural(days.size, 'day')}` : 'Show the next two days only'}</button></div>` : ''}
+    <p class="fc-note muted small">Keep this app running at those times: this Mac posts them. Reels scheduled in Meta Business Suite aren’t listed:
+      Meta doesn’t show them to apps, so they appear under On Instagram once they are out.</p>`);
+}
+
 function rowView(r) {
+  if (r.ig) return igRow(r);
   const g = gainOf(r);
   const bits = [r.state === 'scheduled' && r.publish_at ? `Posts ${when(r.publish_at)}` : ago(r.published_at), secs(r.duration),
     r.likes ? plural(r.likes, 'like') : '', r.comments ? plural(r.comments, 'comment') : ''].filter(Boolean);
@@ -348,6 +411,19 @@ function rowView(r) {
       <span class="vviews" title="Views">${r.views == null ? '' : `${icon('eye')}${count(r.views)}<span class="sr"> views</span>`}</span>
       <span class="vgo">${icon('next')}</span>
     </button></li>`;
+}
+
+function igRow(r) {
+  const g = gainOf(r);
+  const bits = [ago(r.published_at), r.likes ? plural(r.likes, 'like') : '', r.comments ? plural(r.comments, 'comment') : ''].filter(Boolean);
+  return `<li><a class="vrow" href="${esc(r.url || '#')}" target="_blank" rel="noopener" data-k="fi-${esc(r.id)}" title="Open on Instagram">
+      <span class="vpic fb-pic">${r.thumbnail ? `<img src="${esc(r.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-fb-img>` : glyph('instagram')}
+        <span class="fb-kind ${r.kind === 'reel' ? 'is-reel' : ''}">${kindName(r)}</span></span>
+      <span class="vtext"><b>${esc(titleOf(r))}</b><small>${bits.map(esc).join(' · ')}</small>${g ? `<span class="vnote fb-up">+${count(g)} views this week</span>` : ''}</span>
+      ${pill('public')}
+      <span class="vviews" title="Views">${r.views == null ? '' : `${icon('eye')}${count(r.views)}<span class="sr"> views</span>`}</span>
+      <span class="vgo">${icon('ext')}</span>
+    </a></li>`;
 }
 
 /* Which file on this Mac the video is (match.py): posted from here, found, or picked by hand. */
@@ -433,13 +509,11 @@ function renderGrowth() {
   const el = $('#fb-growth');
   if (!el) return;
   const ig = fb.page?.instagram;
-  const onIg = fb.perf === 'instagram' && Boolean(ig);
+  const onIg = igOn();
   if (onIg && fb.ig?.id !== ig.id) loadIg(ig);
   const src = onIg ? { items: fb.ig?.items, stats: fb.ig?.stats, acct: { ...ig, ...(fb.ig?.acct || {}) }, synced: fb.ig?.synced_at }
     : { items: fb.items, stats: fb.stats, acct: fb.page, synced: fb.sync?.synced_at };
-  const pick = ig ? `<div class="chips fb-perf-src" role="group" aria-label="Whose numbers">
-      <button type="button" class="chip-btn" data-fb-perf="page" aria-pressed="${!onIg}" data-k="fp-page">${glyph('facebook')}Facebook Page</button>
-      <button type="button" class="chip-btn" data-fb-perf="instagram" aria-pressed="${onIg}" data-k="fp-ig">${glyph('instagram')}Instagram ${esc(ig.handle ? `@${ig.handle.replace(/^@/, '')}` : '')}</button></div>` : '';
+  const pick = srcPick();
   if (onIg && !src.items) {
     paint(el, `${pick}<div class="card blank">${icon('clock')}<h3>Loading Instagram…</h3></div>`);
     return;
@@ -496,11 +570,11 @@ async function loadIg(ig) {
   fb.ig = { id: ig.id, items: null, stats: null };
   try {
     const [lib, stats] = await Promise.all([api(`/instagram/accounts/${ig.id}/library`), api(`/accounts/${ig.id}/stats`).catch(() => null)]);
-    if (fb.ig?.id === ig.id) Object.assign(fb.ig, { items: lib.items, stats, synced_at: lib.synced_at });
+    if (fb.ig?.id === ig.id) Object.assign(fb.ig, { items: lib.items.map((v) => ({ ...v, ig: true })), stats, synced_at: lib.synced_at });
   } catch (err) {
     if (fb.ig?.id === ig.id) Object.assign(fb.ig, { items: [], error: err.message });
   }
-  if (fb.ig?.id === ig.id) renderGrowth();
+  if (fb.ig?.id === ig.id) { renderList(); renderGrowth(); }
 }
 
 /* One line, one measure, one axis: followers or views a day. A point a day is kept at each sync, so it fills in. */
@@ -827,7 +901,8 @@ function selectPage(id) {
 export function bindFacebook(d) {
   deps = { ...deps, ...d };
   // a reel sent: read the Page again a little later, so it shows in the list
-  bindPost({ pickFile: (cb) => deps.pickFile(cb), pages: () => fb.pages, page: () => fb.page,
+  bindPost({ pickFile: (cb) => deps.pickFile(cb), pages: () => fb.pages, page: () => fb.page, igComing: igOn,
+    onUploads: () => { if (igOn()) renderComing(); },
     onDone: () => setTimeout(() => { if (fb.page && !fb.sync?.running) startSync(true); }, 4000) });
   document.addEventListener('click', (e) => {
     const t = e.target.closest('button');
@@ -847,7 +922,12 @@ export function bindFacebook(d) {
       showView('videos');
       renderList();
     } else if (t.dataset.fbMetric) { fb.metric = t.dataset.fbMetric; renderGrowth(); }
-    else if (t.dataset.fbPerf) { fb.perf = t.dataset.fbPerf; localStorage.setItem('pfFbPerf', fb.perf); renderGrowth(); }
+    else if (t.dataset.fbSrc) {
+      fb.src = t.dataset.fbSrc;
+      localStorage.setItem('pfFbSrc', fb.src);
+      Object.assign(fb, { filter: 'all', shown: PAGE });
+      renderList(); renderGrowth(); renderBusy();
+    }
     else if (t.dataset.fbSync !== undefined) startSync();
     else if (t.id === 'fb-sync-all') syncAll();
     else if (t.id === 'fb-more') { fb.shown += PAGE; renderList(); }

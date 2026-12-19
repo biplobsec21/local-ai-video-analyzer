@@ -1101,13 +1101,17 @@ Three views:
 - **Videos & reels**: every reel and video on the Page with its state (*Published*, *Not posted*, *Scheduled*,
   *Processing*, *Failed*), views, likes and comments, and the views it gained this week. Filter, search (press `/`)
   and sort (newest, most views, most views this week, most likes…); click one for its details and text.
+  When the Page has an Instagram account, a switch at the top (**Facebook Page** / **Instagram**, shared with
+  Performance) lists its posts the same way, each opening on Instagram, and **Coming up on Instagram** shows the reels
+  this app posts there at a time (Cancel stops one). Reels scheduled in Meta Business Suite can't be listed: Meta
+  shows apps only posts that are out, so they appear after they go up.
 - **Best times**: the same planner as YouTube's (below), for this Page: its own audience, the reels already
   scheduled on it (from here or Meta Business Suite) counted in, and a time clicked opens **Post a reel** set to it.
   What's trending on YouTube is read through your YouTube channel.
 - **Performance**: followers, views in the last 7 days, average views of a reel, and likes and comments; a chart of
   followers or views over time (hover for a day's number, or show it as a table); the most watched this week; and
   reels against videos. The app keeps one set of numbers a day, at each sync, so the chart fills in day by day.
-  When the Page has an Instagram account, a switch at the top shows the same for it: its followers, views (with
+  The same switch shows the Page's Instagram account: its followers, views (with
   `instagram_manage_insights`), likes and comments, and its most watched posts, which open on Instagram.
 
 A scheduled reel's panel has **Change time** too, but it opens the Page's scheduled posts in Meta Business Suite:

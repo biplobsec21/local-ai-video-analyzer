@@ -41,7 +41,8 @@ const post = {
   fbStory: localStorage.getItem('pfFbStory') === '1', // also share to the Page's story
   igStory: localStorage.getItem('pfIgStory') === '1', // also share to the Instagram story
 };
-let deps = { pickFile: () => {}, onDone: () => {}, pages: () => [], page: () => null };
+// onUploads: the list changed; igComing: the page shows the Instagram reels waiting for their time itself (Coming up)
+let deps = { pickFile: () => {}, onDone: () => {}, pages: () => [], page: () => null, onUploads: () => {}, igComing: () => false };
 
 const localInput = (iso) => {
   const d = new Date(iso);
@@ -467,10 +468,14 @@ export async function loadUploads(soon = false) {
   if (busy || soon || waiting) post.timer = setTimeout(loadUploads, busy ? 1500 : soon ? 4000 : 30000);
 }
 
-export function stopUploads() { clearTimeout(post.timer); post.uploads = []; }
+export function stopUploads() { clearTimeout(post.timer); post.uploads = []; deps.onUploads(); }
 
-function renderBusy() {
-  const list = post.uploads.filter((u) => BUSY[u.status]);
+const igWaiting = (u) => u.ig && u.post_as !== 'story' && u.status === 'queued' && u.publish_at && u.publish_at * 1000 > Date.now();
+/* The Instagram reels this Mac posts at their time (Instagram has no scheduling for apps), soonest first. */
+export const igScheduled = () => post.uploads.filter(igWaiting).sort((a, b) => a.publish_at - b.publish_at);
+
+export function renderBusy() {
+  const list = post.uploads.filter((u) => BUSY[u.status] && !(deps.igComing() && igWaiting(u)));
   paint($('#fp-busy'), !list.length ? '' : `<section class="card busy" aria-labelledby="fp-busy-h"><h3 id="fp-busy-h">Reels on their way</h3>
     ${list.map((u) => {
     let [label, tone] = BUSY[u.status];
@@ -498,6 +503,7 @@ function renderBusy() {
         <button class="icon-btn" data-fp-act="remove" data-k="fpx-${u.id}" type="button" title="Remove from this list" aria-label="Remove ${esc(u.title)} from this list">${icon('x')}</button>`}</div>
     </article>`;
   }).join('')}</section>`);
+  deps.onUploads();
 }
 
 async function act(btn) {

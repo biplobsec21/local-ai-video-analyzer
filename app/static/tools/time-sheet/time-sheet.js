@@ -204,6 +204,24 @@ function paintFilters() {
     </div>`;
 }
 
+/* The few a day shows: the first of each platform that day, then the rest by time, so one platform's many posts
+   (a busy Facebook day) never hide another's (Instagram) behind “+N more”. Kept in time order. */
+function pick(list, n) {
+  const seen = new Set();
+  const first = list.filter((x) => !seen.has(x.platform) && seen.add(x.platform));
+  const out = new Set(first.slice(0, n));
+  for (const x of list) { if (out.size >= n) break; out.add(x); }
+  return list.filter((x) => out.has(x));
+}
+/* How many each platform has that day, next to the date: one number when there is one platform. */
+function tally(list) {
+  const by = new Map();
+  for (const x of list) by.set(x.platform, (by.get(x.platform) || 0) + 1);
+  if (by.size < 2) return list.length ? `<em class="ts-n">${list.length}</em>` : '';
+  const order = Object.keys(SITES);
+  return `<small class="ts-sites">${[...by].sort(([a], [b]) => order.indexOf(a) - order.indexOf(b)).map(([p, c]) => `<i data-site="${p}" title="${esc(`${c} on ${SITES[p] || p}`)}">${glyph(p)}${c}</i>`).join('')}</small>`;
+}
+
 function paintGrid() {
   const m = S.month;
   const names = [...Array(7)].map((_, i) => new Date(2024, 0, 7 + FIRST + i)); // 7 Jan 2024 was a Sunday
@@ -221,17 +239,19 @@ function paintGrid() {
     const list = map.get(k) || [];
     const other = d.getMonth() !== m.getMonth();
     const sch = list.filter((x) => ST[x.status]?.[3] === 'sch').length;
-    const label = `${longDay(k)}${list.length ? `, ${plural(list.length, 'item')}${sch ? `, ${sch} scheduled` : ''}` : ', nothing'}`;
+    const sites = Object.keys(SITES).filter((p) => list.some((x) => x.platform === p));
+    const label = `${longDay(k)}${list.length ? `, ${plural(list.length, 'item')}${sch ? `, ${sch} scheduled` : ''}${sites.length > 1
+      ? ` (${sites.map((p) => `${list.filter((x) => x.platform === p).length} ${SITES[p] || p}`).join(', ')})` : ''}` : ', nothing'}`;
     if (i % 7 === 0) html += '<div class="ts-row" role="row">';
     html += `<div class="ts-cell ${other ? 'other' : ''} ${k === today ? 'today' : ''} ${k === S.day ? 'on' : ''} ${k < today ? 'past' : ''}" role="gridcell" data-day="${k}">
       <button type="button" class="ts-date" data-day="${k}" data-k="d-${k}" aria-label="${esc(label)}" aria-pressed="${k === S.day}">
-        <span>${d.getDate()}</span>${list.length ? `<em class="ts-n">${list.length}</em>` : ''}</button>
-      <div class="ts-evs">${list.slice(0, PER_CELL).map((x) => `<button type="button" class="ts-ev ${ST[x.status]?.[3] || 'oth'}"
+        <span>${d.getDate()}</span>${tally(list)}</button>
+      <div class="ts-evs">${pick(list, PER_CELL).map((x) => `<button type="button" class="ts-ev ${ST[x.status]?.[3] || 'oth'}"
           data-item="${esc(x.key)}" data-site="${x.platform}" data-k="ev-${esc(x.key)}" title="${esc(`${clock(x.at)} · ${titleOf(x)} · ${accountOf(x)?.title || ''} · ${ST[x.status]?.[0] || x.status}`)}">
           ${glyph(x.platform)}<b>${esc(clockShort(x.at))}</b><span>${esc(titleOf(x))}</span></button>`).join('')}
         ${list.length > PER_CELL ? `<button type="button" class="ts-more" data-day="${k}" data-k="more-${k}">+${list.length - PER_CELL} more</button>` : ''}
       </div>
-      <div class="ts-dots" aria-hidden="true">${list.slice(0, 5).map((x) => `<i class="${ST[x.status]?.[3] || 'oth'}" data-site="${x.platform}"></i>`).join('')}</div>
+      <div class="ts-dots" aria-hidden="true">${pick(list, 5).map((x) => `<i class="${ST[x.status]?.[3] || 'oth'}" data-site="${x.platform}"></i>`).join('')}</div>
     </div>`;
     if (i % 7 === 6) html += '</div>';
   }

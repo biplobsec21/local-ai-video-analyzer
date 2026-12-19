@@ -1277,7 +1277,9 @@ or `none` when you said none of them). `app/platforms/sync.py` does the syncing.
 Open **Time Sheet** in the sidebar (`/time-sheet`) to see, day by day, everything that went out or goes out next on
 every connected YouTube channel and Facebook Page:
 
-- **The month**: each day lists its videos by time (8pm, 11:30am), marked with YouTube or Facebook. Scheduled ones
+- **The month**: each day lists its videos by time (8pm, 11:30am), marked with YouTube, Facebook or Instagram, with
+  how many each platform has next to the date; the few a day shows include one of each platform's, so an Instagram
+  reel isn't hidden behind a busy Facebook day's "+N more". Scheduled ones
   are outlined, published ones filled, and private or still-uploading ones grey. On a narrow window each day shows
   dots instead.
 - **The day**: pick a day and its videos are shown as a timeline, with a **Now** line today, the channel or Page,

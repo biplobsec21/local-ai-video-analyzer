@@ -683,6 +683,34 @@ def list_uploads(account_id: int | None = None, limit: int = 50):
             "uploading": worker.current["id"] if worker.current else None}
 
 
+class PublishAtBody(BaseModel):
+    publish_at: str  # ISO time with offset, 15 minutes to 6 months ahead
+
+
+@router.put("/youtube/accounts/{account_pk}/videos/{video_id}/publish-at")
+def change_publish_at(account_pk: int, video_id: str, body: PublishAtBody):
+    """Move a scheduled video to a new time, on YouTube itself (videos.update, its status only). It needs a sign-in
+    that lets the app edit videos: one made before that was asked for gets 403, and the page offers to sign in again."""
+    a = _account(account_pk)
+    if a["status"] != "connected":
+        raise HTTPException(401, "Sign in to YouTube again first.")
+    if not a.get("can_edit"):
+        raise HTTPException(403, youtube.NO_EDIT)
+    at = _publish_time(body.publish_at)
+    try:
+        iso = youtube.reschedule(a, video_id, at)
+    except youtube.YouTubeError as e:
+        if e.reason == "needsEdit":
+            raise HTTPException(403, e.message) from e
+        if e.reason in ("notScheduled", "videoNotFound"):
+            raise HTTPException(409, e.message) from e
+        _fail(e)
+    at = yt_sync.timestamp(iso) or at
+    store.set_publish_at(a["id"], video_id, iso, at)
+    log.info("account %s: video %s now goes public at %s", a["id"], video_id, iso)
+    return {"video_id": video_id, "publish_at": iso, "at": at}
+
+
 @router.post("/uploads/{upload_id}/retry")
 def retry_upload(upload_id: int):
     if not store.requeue_upload(upload_id):

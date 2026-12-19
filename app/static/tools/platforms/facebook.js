@@ -326,7 +326,9 @@ sideKind('fb-video', (id) => {
   const help = r.state === 'rejected' ? `<p class="callout bad">${icon('warn')}<span>${esc(r.problem || STATE.rejected[3])}</span></p>` : '';
   return { title: titleOf(r), body: `
     <div class="side-pic">${r.thumbnail ? `<img src="${esc(r.thumbnail)}" alt="" referrerpolicy="no-referrer" data-fb-img>` : icon('img')}</div>
-    <div class="side-acts">${ext(r.url, r.kind === 'reel' ? 'Watch the reel' : 'Watch', 'btn')}${ext(r.studio_url, 'Business Suite', 'btn')}</div>
+    <div class="side-acts">${ext(r.url, r.kind === 'reel' ? 'Watch the reel' : 'Watch', 'btn')}${r.state === 'scheduled' && fb.page
+      ? ext(suite(fb.page, 'posts/scheduled_posts'), `${icon('clock')} Change time`, 'btn')
+      : ext(r.studio_url, 'Business Suite', 'btn')}</div>
     ${help}
     <dl class="nums">
       <div><dt>Views</dt><dd>${count(r.views)}</dd></div><div><dt>Likes</dt><dd>${count(r.likes)}</dd></div>
@@ -335,7 +337,8 @@ sideKind('fb-video', (id) => {
     <section><h3>On Facebook</h3><dl class="facts">
       ${fact('Type', kindName(r))}
       ${fact('State', `${pill(r.state)}<small>${STATE[r.state]?.[3] || ''}</small>`)}
-      ${fact('Posts', r.state === 'scheduled' && r.publish_at ? esc(when(r.publish_at)) : '')}
+      ${fact('Posts', r.state === 'scheduled' && r.publish_at ? `${esc(when(r.publish_at))}<small>Facebook doesn’t let apps move a
+        scheduled reel, so <b>Change time</b> opens it in Meta Business Suite. The next sync here shows the new time.</small>` : '')}
       ${fact(r.state === 'public' ? 'Posted' : 'Added', r.published_at ? esc(when(r.published_at)) : '')}
       ${fact('Checked', ago(r.synced_at))}
     </dl></section>

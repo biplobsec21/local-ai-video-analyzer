@@ -1081,6 +1081,9 @@ Three views:
   followers or views over time (hover for a day's number, or show it as a table); the most watched this week; and
   reels against videos. The app keeps one set of numbers a day, at each sync, so the chart fills in day by day.
 
+A scheduled reel's panel has **Change time** too, but it opens the Page's scheduled posts in Meta Business Suite:
+Facebook has no way for apps to move a reel that is already scheduled. The next sync here shows the new time.
+
 **The page.** Your channels are in a row at the top; click one to switch. Its card has **New upload**, **Sync with
 YouTube** and channel settings, and below it are five views (each has its own address, for example
 `/platforms#reels`):
@@ -1090,6 +1093,13 @@ YouTube** and channel settings, and below it are five views (each has its own ad
   details in a panel on the right. The **Upload time** pill shows only the videos of some days (today, yesterday, the
   last 7 or 30 days, coming up, or one date) and of an hour of the day, for example everything that goes out at 5 pm.
   It goes by when a video was uploaded or made public, and for a scheduled one by when it goes public.
+  A scheduled video's panel has **Change time**: pick one of the channel's free best times or any time (15 minutes
+  to 6 months ahead) and **Save new time** moves it on YouTube right away; the list and Best times follow at once.
+  This is the one thing the app changes on YouTube besides uploading, and only the video's time (its status: the
+  title, description and the rest stay as they are). It needs a sign-in that lets the app edit videos: the sign-in
+  asks for it since this was added, and a channel signed in before that offers **Sign in again** (or Studio) when
+  you press it. Channel settings say which a channel has. Clicking a scheduled short in **Best times** opens the
+  same panel.
 - **Playlists**: the channel's playlists, private ones too. Click one for its videos in order; a video's details say
   which playlists it is in.
 - **Best times**: when to post, and what is planned. Click a time for the reason and **Schedule an upload**, which
@@ -1109,8 +1119,7 @@ YouTube** and channel settings, and below it are five views (each has its own ad
 **Sync with YouTube** brings in what changed on YouTube itself: videos published, scheduled, renamed, made private or
 deleted in YouTube Studio, plus views, likes, comments, subscribers and playlists.
 
-- It only reads. It never changes or deletes anything on YouTube, and it uses the permission you already gave, so
-  there is no new sign-in.
+- It only reads. It never changes or deletes anything on YouTube (only **Change time** does, when you press it).
 - The line under the channel's name says when it last synced and what changed; click it for the full list, earlier
   syncs and **Sync all channels**.
 - Opening a channel syncs it by itself when the last sync is more than 6 hours old.
@@ -1206,13 +1215,14 @@ upload's state (✓ with its privacy and a Watch link, uploading, failed with th
 rejected by YouTube, as of the last sync) and whether its thumbnail was set. Reels not uploaded yet have an
 **Upload** link. Videos that aren't a reel are listed apart. **Remove from upload list**, in a video's details, makes
 the app forget the upload in Videos but keeps it on this map; nothing changes on YouTube. The Reel Generator's reel
-list marks uploaded reels **On YouTube** (hover for the channels). Uploads made before this was added are matched
+list marks uploaded reels **On YouTube**, **On Facebook** or both (hover for the channels and Pages). Uploads made before this was added are matched
 to their reel the first time the map is shown.
 
 The Reel Generator's reel list has an **Upload** button that opens the upload panel with the exported file chosen
 (`/platforms?file=<path>`).
 
-`data/platforms.db` holds `accounts` (connected channels: id, @handle, title, subscribers, status), `uploads` (every
+`data/platforms.db` holds `accounts` (connected channels: id, @handle, title, subscribers, status, and `can_edit`:
+whether the YouTube sign-in lets the app change a scheduled time), `uploads` (every
 file sent: title, description, tags, privacy, progress, the YouTube video id, `reel_export_id` linking to
 `reels.db` exports, `project_id` (the reel), the thumbnail sent and its state, and `hidden` for uploads taken off
 the list), `videos` and `playlists` (the last synced copy of each channel's), `file_details` (what was written by hand

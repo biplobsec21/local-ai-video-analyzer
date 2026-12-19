@@ -25,6 +25,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -42,6 +43,10 @@ API = "https://www.googleapis.com/youtube/v3"
 UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
 THUMBNAIL_URL = "https://www.googleapis.com/upload/youtube/v3/thumbnails/set"
 SCOPES = ("https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.readonly")
+# also asked for, not required: changing a video (only its scheduled time, from Platforms). Without it the app can
+# still upload and read; a scheduled time is then changed in YouTube Studio.
+EDIT_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"
+EDIT_SCOPES = {EDIT_SCOPE, "https://www.googleapis.com/auth/youtube"}
 # also asked for, not required: the email of the Google account that signs in, shown next to its channel
 IDENTITY_SCOPES = ("openid", "email")
 CLIENT_KEY = "youtube-client"
@@ -176,7 +181,7 @@ def start_sign_in(redirect_uri: str) -> str:
         "client_id": c["client_id"],
         "redirect_uri": redirect_uri,
         "response_type": "code",
-        "scope": " ".join(SCOPES + IDENTITY_SCOPES),
+        "scope": " ".join(SCOPES + (EDIT_SCOPE,) + IDENTITY_SCOPES),
         "access_type": "offline",
         "prompt": "consent select_account",
         "include_granted_scopes": "true",
@@ -219,7 +224,8 @@ def finish_sign_in(state: str, code: str) -> dict:
     pk = store.save_account(PLATFORM, info)
     # Google sends refresh_token_expires_in only for sign-ins that end on a date (apps in "Testing": 7 days)
     lasts = tok.get("refresh_token_expires_in")
-    store.set_sign_in(pk, time.time() + float(lasts) if isinstance(lasts, (int, float)) and lasts > 0 else None)
+    store.set_sign_in(pk, time.time() + float(lasts) if isinstance(lasts, (int, float)) and lasts > 0 else None,
+                      can_edit=bool(EDIT_SCOPES & granted))
     return store.get_account(pk)
 
 
@@ -716,6 +722,50 @@ REASONS = {
     "forbidden": "YouTube doesn't let this channel set custom thumbnails yet: verify the channel with a phone "
                  "number at youtube.com/verify, then send the thumbnail again.",
 }
+
+
+# ---------- changing a scheduled time ----------
+
+NO_EDIT = ("To change the time from here, sign in to YouTube again once and allow the app to edit your videos "
+           "(Google asks on its page). Or change it in YouTube Studio.")
+
+
+def reschedule(account: dict, video_id: str, at: float) -> str:
+    """Move a scheduled video (private, with a time to go public, never published) to a new time. Only its status is
+    sent: YouTube resets embeddable, publicStatsViewable and license when they are left out, so they go back as they
+    are. Returns the new time as YouTube keeps it."""
+    items = _get(account, "videos", {"part": "status", "id": video_id}).get("items") or []
+    if not items:
+        raise YouTubeError(REASONS["videoNotFound"], 404, "videoNotFound")
+    st = items[0].get("status") or {}
+    if st.get("privacyStatus") != "private" or not st.get("publishAt"):
+        raise YouTubeError("This video isn't scheduled any more (it may be public already). Sync to see it as it is "
+                           "now.", 409, "notScheduled")
+    iso = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    status = {"privacyStatus": "private", "publishAt": iso}
+    for k in ("embeddable", "publicStatsViewable", "license"):
+        if k in st:
+            status[k] = st[k]
+    for attempt in (0, 1):
+        token = access_token(account, force=attempt == 1)
+        try:
+            with _http() as h:
+                r = h.put(f"{API}/videos", params={"part": "status"}, json={"id": video_id, "status": status},
+                          headers={"Authorization": f"Bearer {token}"})
+        except httpx.TransportError as e:
+            raise YouTubeError("Couldn't reach YouTube. Check the internet connection, then try again.", 0,
+                               "offline") from e
+        if r.status_code == 401 and attempt == 0:
+            continue
+        data = _json(r)
+        if r.status_code == 200:
+            return (data.get("status") or {}).get("publishAt") or iso
+        err = _api_error(r.status_code, data)
+        if err.reason in ("insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"):
+            store.set_can_edit(account["id"], False)
+            raise YouTubeError(NO_EDIT, 403, "needsEdit")
+        raise err
+    raise YouTubeError("YouTube didn't accept the sign-in.", 401)
 
 
 # ---------- thumbnail ----------

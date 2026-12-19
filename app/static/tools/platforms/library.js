@@ -4,6 +4,7 @@
 import { esc } from '../../shared/html.js';
 import { $, API, ago, api, ask, bytes, count, ext, icon, openSide, paint, plural, renderSide, secs, send, sideKind,
   toast, when } from './util.js';
+import { isScheduled, retimeButton, retimeFor, retimeSection } from './retime.js';
 
 const PAGE = 40; // rows shown at first
 const STALE = 6 * 3600; // opening a channel synced longer ago than this syncs it by itself
@@ -315,6 +316,7 @@ function renderBusy() {
 sideKind('video', (id) => {
   const r = rows().find((x) => x.id === id);
   if (!r) return null;
+  retimeFor(id);
   const u = r.up;
   const [, , , meaning] = STATE[r.state] || ['', '', '', ''];
   const fact = (k, v) => (v ? `<div><dt>${k}</dt><dd>${v}</dd></div>` : '');
@@ -330,17 +332,18 @@ sideKind('video', (id) => {
   const reel = u?.project_id ? deps.reelName(u.project_id) : '';
   return { title: r.title, body: `
     <div class="side-pic">${r.pic ? `<img src="${esc(r.pic)}" alt="" referrerpolicy="no-referrer">` : icon('img')}</div>
-    <div class="side-acts">${gone ? '' : `${ext(r.url, 'Watch', 'btn')}${ext(r.studio_url, 'Edit in Studio', 'btn')}`}</div>
+    <div class="side-acts">${gone ? '' : `${ext(r.url, 'Watch', 'btn')}${ext(r.studio_url, 'Edit in Studio', 'btn')}${retimeButton(r)}`}</div>
     ${help}
     ${gone ? '' : `<dl class="nums">
       <div><dt>Views</dt><dd>${count(r.views)}</dd></div><div><dt>Likes</dt><dd>${count(r.likes)}</dd></div>
       <div><dt>Comments</dt><dd>${count(r.comments)}</dd></div><div><dt>Length</dt><dd>${secs(r.duration) || '—'}</dd></div></dl>`}
     <section><h3>On YouTube</h3><dl class="facts">
       ${fact('Visibility', `${pill(r)}${help ? '' : `<small>${meaning}</small>`}`)}
-      ${fact('Goes public', r.state === 'scheduled' && r.publish_at ? esc(when(r.publish_at)) : '')}
+      ${fact('Goes public', isScheduled(r) ? esc(when(r.publish_at)) : '')}
       ${fact(r.state === 'public' ? 'Published' : 'Added', gone ? '' : esc(when(r.time * 1000)))}
       ${fact('Checked', r.unsynced ? 'Not yet: this is how it was sent. Sync to see how it is now.' : ago(r.synced_at))}
     </dl></section>
+    ${retimeSection(r, lib.account)}
     ${inLists.length ? `<section><h3>In playlists</h3><div class="side-acts">${inLists.map((p) => `<button type="button" class="btn small" data-playlist="${esc(p.id)}" data-k="in-${esc(p.id)}">${icon('list')} ${esc(p.title)}</button>`).join('')}</div></section>` : ''}
     ${u ? `<section data-id="${u.id}"><h3>Uploaded from here</h3><dl class="facts">
       ${fact('Sent', `${esc(when((u.finished_at || u.created_at) * 1000))} as ${u.publish_at ? `scheduled for ${esc(when(u.publish_at * 1000))}` : esc(u.privacy)}`)}
@@ -545,6 +548,15 @@ export async function openLibrary(account) {
   if (s.running) follow(account.id, true);
   else if ((now - (s.synced_at || 0) > STALE && (now - tried > 1800 || account.signed_in_at > tried))
     || (lib.playlists === null && s.synced_at && !s.history[0]?.error)) startSync(true); // (synced before playlists were read)
+}
+
+/* A scheduled video moved to a new time from here (retime.js): as YouTube now has it, without waiting for a sync. */
+export function setPublishAt(videoId, iso, at) {
+  const v = (lib.items || []).find((x) => x.id === videoId);
+  if (v) v.publish_at = iso; // the upload keeps the time it was sent with
+  else lib.uploads.filter((u) => u.video_id === videoId).forEach((u) => { u.publish_at = at; }); // not synced yet
+  renderLibrary();
+  renderSide();
 }
 
 /* The same channel with new details (signed in again, say). */

@@ -6,8 +6,9 @@
    Secrets never reach this page. */
 import { esc } from '../../shared/html.js';
 import { openThumbEditor } from '../../shared/thumb-editor.js';
-import { bindLibrary, lateCount, libraryView, playlistsView, openLibrary, renderLibrary, serverIsOld, setAccount, setUploads, showFilter,
-  startSync, stateName, syncLine, syncState } from './library.js';
+import { bindLibrary, lateCount, libraryView, playlistsView, openLibrary, renderLibrary, serverIsOld, setAccount, setPublishAt,
+  setUploads, showFilter, startSync, stateName, syncLine, syncState } from './library.js';
+import { bindRetime } from './retime.js';
 import { bindFacebook, leaveFacebook, postReel, renderFacebook, setFacebook } from './facebook.js';
 import { bindPlan, bindRadar, loadPlan, loadRadar, loadScheduled, planAccount, planCard, radarCard, upcomingSlots } from './plan.js';
 import { $, API, I, ago, api, ask, bindSide, bytes, closeSide, count, ext, glyph, icon, openExternal, openSide, paint, plural,
@@ -382,7 +383,10 @@ sideKind('channel', () => {
     : left > 0 ? `<p class="callout ${left <= 2 ? 'warn' : ''}">${icon('clock')}<span><b>Ends ${day(a.sign_in_ends)} (${inDays(left)}).</b> Your Google app is in <b>Testing</b>, so
           Google ends sign-ins after 7 days. Publish the app (Audience → <b>Publish app</b>), then sign in again here: the new sign-in has no end date.</span></p>`
       : left === 0 ? `<p class="ok-line">${icon('check')} Stays signed in: no end date</p>` : ''}
-      <dl class="facts"><div><dt>Google account</dt><dd>${a.email ? esc(a.email) : 'Not known yet. Sign in again to show it.'}</dd></div></dl>
+      <dl class="facts"><div><dt>Google account</dt><dd>${a.email ? esc(a.email) : 'Not known yet. Sign in again to show it.'}</dd></div>
+        <div><dt>Scheduled times</dt><dd>${a.can_edit ? 'Can be changed from here' : 'Changed in YouTube Studio'}<small>${a.can_edit
+    ? 'The sign-in lets the app edit videos; it only ever moves a scheduled time.'
+    : 'Sign in again and allow the app to edit your videos to change them from here.'}</small></dd></div></dl>
       <div class="side-acts">
         ${state.waiting ? '<span class="chip"><span class="spin" aria-hidden="true"></span>Waiting for the browser…</span>'
     : `<button id="yt-resign" class="btn ${off || left > 0 ? 'primary' : ''}" type="button" title="Sign in with the same account and pick this channel">Sign in again</button>`}
@@ -1293,6 +1297,12 @@ bindLibrary({
     renderHero();
     if (last && !last.error) { loadMap(); loadScheduled(); slotsCache = { account: null, items: [] }; }
   },
+});
+bindRetime({
+  account: () => state.account,
+  connect, // sign in again, allowing the app to edit videos
+  // a scheduled video was moved: the list, the upload card and the planner's taken times
+  onChanged: (videoId, d) => { setPublishAt(videoId, d.publish_at, d.at); loadScheduled(); loadUploads(); slotsCache = { account: null, items: [] }; },
 });
 bindFacebook({
   pickFile: (cb) => openPicker(cb),

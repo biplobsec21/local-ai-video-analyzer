@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     cover         TEXT,                    -- Facebook: the Page's cover photo (an address that Meta changes now and then)
     signed_in_at  REAL,                    -- the last sign-in (unknown for channels connected before this was kept)
     sign_in_ends  REAL,                    -- when Google ends that sign-in (apps in "Testing": 7 days); NULL = no end
+    can_edit      INTEGER,                 -- YouTube: the sign-in lets the app change its videos (a scheduled time)
     status        TEXT NOT NULL DEFAULT 'connected',  -- connected | expired (sign in again)
     status_note   TEXT,
     connected_at  REAL NOT NULL,
@@ -209,7 +210,7 @@ def init() -> None:
         c.executescript(SCHEMA)
         have = {r["name"] for r in c.execute("PRAGMA table_info(accounts)")}
         for col, kind in (("email", "TEXT"), ("signed_in_at", "REAL"), ("sign_in_ends", "REAL"),
-                          ("views", "INTEGER"), ("category", "TEXT"), ("cover", "TEXT")):
+                          ("views", "INTEGER"), ("category", "TEXT"), ("cover", "TEXT"), ("can_edit", "INTEGER")):
             if col not in have:
                 c.execute(f"ALTER TABLE accounts ADD COLUMN {col} {kind}")
         have = {r["name"] for r in c.execute("PRAGMA table_info(videos)")}
@@ -306,10 +307,25 @@ def get_account(account_pk: int) -> dict | None:
     return dict(row) if row else None
 
 
-def set_sign_in(account_pk: int, ends_at: float | None) -> None:
-    """A fresh sign-in, and when Google said it ends (None: it doesn't)."""
+def set_sign_in(account_pk: int, ends_at: float | None, can_edit: bool | None = None) -> None:
+    """A fresh sign-in, when Google said it ends (None: it doesn't), and whether it lets the app change videos."""
     with connect() as c:
         c.execute("UPDATE accounts SET signed_in_at=?, sign_in_ends=? WHERE id=?", (time.time(), ends_at, account_pk))
+        if can_edit is not None:
+            c.execute("UPDATE accounts SET can_edit=? WHERE id=?", (int(can_edit), account_pk))
+
+
+def set_can_edit(account_pk: int, can_edit: bool) -> None:
+    with connect() as c:
+        c.execute("UPDATE accounts SET can_edit=? WHERE id=?", (int(can_edit), account_pk))
+
+
+def set_publish_at(account_pk: int, video_id: str, iso: str, at: float) -> None:
+    """A scheduled video's new time, changed from here, in the synced copy. The upload that sent it keeps the time it
+    was sent with ("Sent … as scheduled for"), unless no sync has seen the video yet: then the upload is all there is."""
+    with connect() as c:
+        if not c.execute("UPDATE videos SET publish_at=? WHERE account_id=? AND id=?", (iso, account_pk, video_id)).rowcount:
+            c.execute("UPDATE uploads SET publish_at=? WHERE account_id=? AND video_id=?", (at, account_pk, video_id))
 
 
 def set_account_status(account_pk: int, status: str, note: str | None = None) -> None:

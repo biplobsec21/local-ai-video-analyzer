@@ -33,13 +33,13 @@ const saved = JSON.parse(localStorage.getItem('tsFilters') || '{}');
 const S = {
   data: null, error: '', loading: false,
   site: saved.site || 'all',        // all | youtube | facebook
-  hide: new Set(saved.hide || []),  // account ids left out
+  only: saved.only || null,         // the one account id shown, or null for all of them
   show: saved.show || 'all',        // all | sch | pub | oth
   lane: saved.lane ?? 'all',        // the day's timeline: every channel and Page ('all'), or one account id
   day: '', month: null,             // the chosen day (YYYY-MM-DD) and the month shown (a Date on its 1st)
   cur: null,                        // the item in the side panel (its key)
 };
-const keep = () => localStorage.setItem('tsFilters', JSON.stringify({ site: S.site, hide: [...S.hide], show: S.show, lane: S.lane }));
+const keep = () => localStorage.setItem('tsFilters', JSON.stringify({ site: S.site, only: S.only, show: S.show, lane: S.lane }));
 
 /* ---------- days and times (this Mac's time zone) ---------- */
 const pad = (n) => String(n).padStart(2, '0');
@@ -72,7 +72,8 @@ const FIRST = (() => { try { return new Intl.Locale(navigator.language).weekInfo
 
 /* ---------- what is shown ---------- */
 const accountOf = (it) => S.data?.accounts.find((a) => a.id === it.account_id);
-const shownAccount = (a) => (S.site === 'all' || a.platform === S.site) && !S.hide.has(a.id);
+const shownAccount = (a) => (S.site === 'all' || a.platform === S.site) && (!S.only || a.id === S.only);
+const checkOnly = () => { if (S.only && !S.data?.accounts.some((a) => a.id === S.only && (S.site === 'all' || a.platform === S.site))) S.only = null; }; // removed, or on another platform
 const passesAccount = (it) => { const a = accountOf(it); return a && shownAccount(a); };
 const passes = (it) => passesAccount(it) && (S.show === 'all' ? onTimeline(it) : ST[it.status]?.[3] === S.show);
 const byDay = () => {
@@ -99,6 +100,7 @@ async function load(quiet = false) {
   if (!quiet && !S.data) paintAll();
   try {
     S.data = await api('/timesheet');
+    checkOnly();
     S.error = '';
   } catch (err) {
     S.error = err.message;
@@ -196,8 +198,9 @@ function paintFilters() {
     </div>
     <div class="ts-accs" role="group" aria-label="Channels and Pages">
       ${accs.filter((a) => S.site === 'all' || a.platform === S.site).map((a) => `<button type="button" class="ts-acc" data-acc="${a.id}" data-k="acc-${a.id}"
-        aria-pressed="${!S.hide.has(a.id)}" title="${esc(`${a.title} (${SITES[a.platform] || a.platform})`)}" data-site="${a.platform}">
+        aria-pressed="${S.only === a.id}" title="${esc(S.only === a.id ? 'Show every channel again' : `Show only ${a.title} (${SITES[a.platform] || a.platform})`)}" data-site="${a.platform}">
         ${avatar(a)}<i class="ts-acc-site">${glyph(a.platform)}</i><span>${esc(a.title || a.handle || 'Account')}</span></button>`).join('')}
+      ${S.only ? '<button type="button" class="ts-acc-all" data-acc="all" data-k="acc-all">Show all channels</button>' : ''}
     </div>
     <div class="chips ts-show" role="group" aria-label="Show">
       ${SHOW.map(([v, l]) => `<button type="button" class="chip-btn" data-show="${v}" data-k="sh-${v}" aria-pressed="${S.show === v}">${esc(l)} <em>${n(v)}</em></button>`).join('')}
@@ -314,7 +317,7 @@ function paintDay() {
     ${list.length ? `<ol class="ts-list">${rows}</ol>`
     : `<div class="blank small-blank ts-empty">${icon('clock')}<h3>A free day</h3>
         <p>${laneAcc ? `Nothing from ${esc(laneAcc.title || 'this account')} on this day.`
-    : S.show === 'all' && S.site === 'all' && !S.hide.size ? 'Nothing went out or is scheduled on this day.' : 'Nothing here with these filters.'}</p>
+    : S.show === 'all' && S.site === 'all' && !S.only ? 'Nothing went out or is scheduled on this day.' : 'Nothing here with these filters.'}</p>
         <div class="ts-jump">${nav(before, 'prev')}${nav(after, 'next')}</div></div>`}
     ${list.length && (before || after) ? `<div class="ts-jump foot">${nav(before, 'prev')}${nav(after, 'next')}</div>` : ''}`;
 }
@@ -466,12 +469,10 @@ function bind() {
     else if (t.dataset.lane) { S.lane = t.dataset.lane === 'all' ? 'all' : Number(t.dataset.lane); keep(); paintDay(); }
     else if (t.dataset.item) openItem(t.dataset.item);
     else if (t.dataset.day) { const inMonth = t.closest('.ts-cal'); select(t.dataset.day); if (inMonth) showDay(); } // (select redraws the month)
-    else if (t.dataset.siteF) { S.site = t.dataset.siteF; keep(); paintAll(); }
+    else if (t.dataset.siteF) { S.site = t.dataset.siteF; checkOnly(); keep(); paintAll(); }
     else if (t.dataset.acc) {
-      const id = Number(t.dataset.acc);
-      if (S.hide.has(id)) S.hide.delete(id); else S.hide.add(id);
-      // never leave every account out
-      if (S.data.accounts.filter((x) => S.site === 'all' || x.platform === S.site).every((x) => S.hide.has(x.id))) S.hide.clear();
+      const id = Number(t.dataset.acc) || null; // the one shown, clicked again: all of them
+      S.only = S.only === id ? null : id;
       keep(); paintAll();
     } else if (t.dataset.show) { S.show = S.show === t.dataset.show && t.closest('.ts-stats') ? 'all' : t.dataset.show; keep(); paintAll(); }
     else if (t.dataset.openPf) {

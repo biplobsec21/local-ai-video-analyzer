@@ -57,10 +57,12 @@ body[data-tool="time-sheet"] {
   transition: opacity .15s, border-color .15s;
 }
 .ts-acc span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ts-acc[aria-pressed="true"] { border-color: color-mix(in srgb, var(--site) 45%, var(--line)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--site) 20%, transparent); }
-.ts-acc[aria-pressed="false"] { opacity: .45; }
-.ts-acc[aria-pressed="false"] span { text-decoration: line-through; }
-.ts-acc:hover { opacity: 1; }
+.ts-acc { border-color: color-mix(in srgb, var(--site) 45%, var(--line)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--site) 20%, transparent); }
+.ts-acc:hover { border-color: var(--site); }
+.ts-acc[aria-pressed="true"] { border-color: var(--site); background: color-mix(in srgb, var(--site) 12%, var(--panel)); box-shadow: inset 0 0 0 1px var(--site); }
+.ts-accs:has(.ts-acc[aria-pressed="true"]) .ts-acc:not([aria-pressed="true"]):not(:hover) { opacity: .6; }
+.ts-acc-all { padding: 4px 8px; border: 0; background: none; color: var(--accent); font: inherit; font-weight: 600; }
+.ts-acc-all:hover { text-decoration: underline; }
 .ts-acc-site { position: absolute; left: 20px; bottom: 2px; display: grid; place-items: center; width: 13px; height: 13px; border-radius: 50%; background: var(--site); color: #fff; box-shadow: 0 0 0 1.5px var(--panel); }
 .ts-acc-site .ic { width: 9px; height: 9px; stroke-width: 2.4; }
 .ts-av { width: 24px; height: 24px; border-radius: 50%; object-fit: cover; flex: none; background: var(--soft); }

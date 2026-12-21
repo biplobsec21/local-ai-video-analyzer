@@ -1315,7 +1315,8 @@ every connected YouTube channel and Facebook Page:
   came later is late.
 - **On top**: how many are coming up (and in the next 7 days), the next one to go out, how many were published this
   month, and what needs a look (late or failed). Click one to open it.
-- **Filters**: All, YouTube or Facebook; each channel and Page on or off; and Posted & scheduled, Scheduled, Published or
+- **Filters**: All, YouTube or Facebook; click a channel or Page to see only that one, and again (or **Show all
+  channels**) for all; and Posted & scheduled, Scheduled, Published or
   Private & other, with how many of each this month. They are remembered. The days are posting times: a private video
   (one with no time to go public) is shown only under Private & other, on the day it was uploaded.
 - **Click a video** and a panel slides in from the right with its picture, when it goes (or went) public and its

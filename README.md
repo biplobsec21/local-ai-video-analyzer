@@ -472,6 +472,11 @@ videos, and the reels and channel videos made already.
   next Friday and Islamic dates, worked out with the Umm al-Qura calendar; the moon can move them by a day.
 - **Coming up** also shows how ready each date is: 8 good videos that weren't used yet is *Ready*. **Plan the whole year**
   shows every date.
+- **Trending on YouTube** shows the topics in one channel's **Trends** section (Platforms), the ones that get the most
+  views first, and how many unused videos you have for each; click one to see them. Choose the channel and the country
+  its viewers are in: each channel keeps its own, here and in Platforms. Both pages share one list, kept for 6 hours,
+  so YouTube isn't asked twice. Only the titles and hashtags of the Shorts are read, so a Short that names no topic is
+  listed under them.
 - **Make reel** opens a talk, quote or download in the reel maker. **Used** marks what was made into a reel or uploaded
   already; mark something yourself in its window when the app can't know. **Not used yet** hides all of those.
 - **Filters:** hooks only, length, language; newest or most viewed first.
@@ -487,7 +492,7 @@ meaning are in its own `data/topics.db`. It keeps everything in memory, and read
 downloads are found at once. A talk that isn't analyzed yet is found by its title only.
 
 To add a topic or another spelling, add it to a line in `app/topics/dictionary.py`. The rest is in `understand` (words to
-topics), `think` (the AI), `meaning`, `index`, `search` (ranking), `used`, `listen`, `store` and `app/static/tools/topics/`.
+topics), `think` (the AI), `meaning`, `index`, `search` (ranking), `trends`, `used`, `listen`, `store` and `app/static/tools/topics/`.
 
 ### Scholars
 
@@ -1154,7 +1159,8 @@ YouTube** and channel settings, and below it are five views (each has its own ad
   time (from here or from YouTube Studio, as of the last sync), with how many more make your uploads a day; they are
   marked on the day's strip too, and one that went live, is still private past its time, or failed to upload says so.
   Click one for its details.
-- **Trends**: what is trending on YouTube. It loads only when you open it, because its searches use the day's quota.
+- **Trends**: what is trending on YouTube, for viewers in the country chosen for this channel. It loads only when you
+  open it, because its searches use the day's quota. Topic Search shows the same list as topics.
 - **Reels**: where each reel is (see below).
 
 **Sync with YouTube** brings in what changed on YouTube itself: videos published, scheduled, renamed, made private or

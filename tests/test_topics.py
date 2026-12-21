@@ -19,7 +19,7 @@ os.environ.setdefault("ANALYZER_DATA_DIR", tempfile.mkdtemp(prefix="topics-tests
 
 from fastapi import HTTPException
 
-from app import config
+from app import config, db
 from app.scholars.insight import TOPICS as FILED
 from app.topics import dictionary, index as index_mod, listen, meaning as meaning_mod, routes, search, store, think, used as used_mod
 from app.topics.understand import understand
@@ -96,6 +96,10 @@ class UnderstandTest(unittest.TestCase):
 
 
 class SearchTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        db.init_db()  # how long this Mac rests between jobs is a setting there
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

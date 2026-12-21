@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from ..scholars import store as scholars
 from ..reelgen import routes as reels
 from .. import transcribe
-from . import search, store, think
+from . import search, store, think, trends
 from .dictionary import GROUPS, TOPICS
 from .index import KINDS, Doc, index, key_of
 from .listen import listener
@@ -214,6 +214,22 @@ def plan(topics: str = Query(max_length=500)):
     index.refresh()
     used.refresh()
     return {"ready": READY, "topics": {t: _plan(t) for t in _ids(topics)}}
+
+
+# ---------- trending on YouTube ----------
+
+@router.get("/trends/channels")
+def trend_channels():
+    """The YouTube channels whose Trends can be shown (YouTube isn't asked)."""
+    return {"channels": trends.list_channels()}
+
+
+@router.get("/trends")
+def trending(channel: int, region: str = "us", refresh: bool = False):
+    """The topics in a channel's Trends list, and how much the library has for each. The list is kept 6 hours."""
+    index.refresh()
+    used.refresh()
+    return trends.read(channel, region, refresh, _plan)
 
 
 def _doc(kind: str, ref: int | str) -> Doc:

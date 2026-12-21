@@ -1,5 +1,6 @@
 /* Topic Search: type a topic, see what every database has for it. The server understands and ranks; this only shows. */
 import { esc } from '/static/shared/html.js';
+import { loadTrends, trendsBox, trendsClick, trendsPick } from './trends.js';
 
 const $ = (s) => document.querySelector(s);
 const KINDS = [ // in the order they are shown
@@ -343,6 +344,7 @@ function browseHTML() {
     <section class="sec"><div class="sec-head"><h2>Coming up</h2><span class="muted">Islamic dates are worked out; the moon can move them by a day.</span>
       <button type="button" class="link" data-year>${state.year ? 'Show less' : 'Plan the whole year'}</button></div>
       <div id="plan">${planHTML(soon)}</div></section>
+    ${trendsBox()}
     ${b.collections.length ? `<section class="sec"><div class="sec-head"><h2>Your collections</h2></div><div class="pills">${b.collections.map((c) => `<button type="button" class="pill col" data-collection="${c.id}">${esc(c.name)} <em>${num(c.items)}</em></button>`).join('')}</div></section>` : ''}
     <div data-ear-box>${earHTML()}</div>${meaningHTML(b.meaning)}
     ${b.groups.map((g) => `<section class="group"><h2>${esc(g.name)}</h2><div class="pills">${g.topics.map((t) => `<button type="button" class="pill ${t.talks ? '' : 'none'}" data-topic="${t.id}" title="${talks(t.talks)} with this in the title or key points">${esc(t.name)}${t.talks ? ` <em>${num(t.talks)}</em>` : ''}</button>`).join('')}</div></section>`).join('')}`;
@@ -357,6 +359,7 @@ async function loadBrowse(mine) {
     $('#view').innerHTML = browseHTML();
     loadPlan(mine);
     loadEar();
+    loadTrends();
   } catch (e) {
     if (mine === state.asked) $('#view').innerHTML = `<p class="blank">${esc(e.message)}</p>`;
   } finally {
@@ -610,6 +613,7 @@ $('#meant').addEventListener('click', (e) => {
 $('#view').addEventListener('click', (e) => {
   const on = (s) => e.target.closest(s);
   let b;
+  if (trendsClick(e)) return;
   if ((b = on('[data-keep]'))) { remember(); openKeep(state.items.get(b.dataset.keep)); }
   else if ((b = on('[data-home], [data-bucket], [data-drop], [data-tidy]'))) collectionAct(b);
   else if ((b = on('[data-collection]'))) { state.collection = Number(b.dataset.collection); $('#q').value = ''; run({ step: true }); }
@@ -631,6 +635,7 @@ $('#view').addEventListener('click', (e) => {
   else if ((b = on('[data-more]'))) more(b);
 });
 $('#view').addEventListener('change', (e) => {
+  if (trendsPick(e)) return;
   const key = e.target.dataset.filter;
   if (key) { state[key] = e.target.value; run({ step: true, quiet: true }); }
 });

@@ -5,6 +5,7 @@
    the ones coming up, content ideas, what's trending on YouTube this week (live, through the channel's sign-in) and
    the researched trends on other platforms. */
 import { esc } from '../../shared/html.js';
+import { regionOf, setRegion } from '../../shared/trend-region.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const API = '/api/platforms';
@@ -574,7 +575,7 @@ export function bindPlan(d) {
    For one region (USA by default): the most-viewed Islamic Shorts of the last 7 days, the fastest-rising ones of the
    last 3 days (views per hour: the likeliest to go viral this week), and what is coming up in the next 30 days. */
 const radar = {
-  region: localStorage.getItem('pfRadarRegion') || 'us',
+  region: 'us', // each channel keeps its own
   tab: 'rising',
   q: '', // '' = every Islamic topic
   data: null,
@@ -612,6 +613,7 @@ export async function loadRadar(refresh = false) {
     renderRadar();
     return;
   }
+  radar.region = regionOf(a.id);
   radar.loading = true;
   radar.error = '';
   renderRadar();
@@ -731,7 +733,7 @@ export function bindRadar() {
     }
     if (e.target.id !== 'radar-region') return;
     radar.region = e.target.value;
-    localStorage.setItem('pfRadarRegion', radar.region);
+    if (plan.account) setRegion(plan.account.id, radar.region);
     loadRadar();
   });
   document.addEventListener('submit', (e) => {

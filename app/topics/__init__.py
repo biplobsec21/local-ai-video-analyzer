@@ -7,6 +7,7 @@ understand.py  which topics and which scholar a search is about
 think.py       plain sentences: the AI picks the closest topics
 index.py       talks, quotes, footage, downloads and reels, kept in memory and read again when they change
 search.py      ranking
+trends.py      what is trending on YouTube, as topics of this library
 used.py        what was made into a reel or uploaded already
 listen.py      hears what is said in the downloads, when it is switched on
 meaning.py     finds what means the same in other words, with a small model

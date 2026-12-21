@@ -23,7 +23,8 @@ shown with that note.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # ---------- Hijri calendar (Umm al-Qura) ----------
@@ -154,15 +155,23 @@ def activity(local: datetime, region: Region) -> float:
     return a
 
 
+@lru_cache(maxsize=60_000)  # the same half hours are asked for again and again: every channel, every opening
+def _heard(when: datetime, region: str) -> float:
+    """How active a region is from 30 minutes to 3 hours after `when` (UTC, so that a clock change in between doesn't
+    count as an hour, and the same moment in two time zones is one entry)."""
+    r = REGIONS[region]
+    tz = ZoneInfo(r.tz)
+    samples = [when + timedelta(minutes=30 + 15 * k) for k in range(11)]
+    return sum(activity(s.astimezone(tz), r) for s in samples) / len(samples)
+
+
 def _window_score(when: datetime, weights: dict[str, float]) -> tuple[float, dict[str, float]]:
     """How strong an upload at `when` is: the audience's activity from 30 minutes to 3 hours later, by weight."""
     total = 0.0
     parts: dict[str, float] = {}
-    samples = [when + timedelta(minutes=30 + 15 * k) for k in range(11)]
+    utc = when.astimezone(timezone.utc)
     for rid, w in weights.items():
-        r = REGIONS[rid]
-        tz = ZoneInfo(r.tz)
-        a = sum(activity(s.astimezone(tz), r) for s in samples) / len(samples)
+        a = _heard(utc, rid)
         parts[rid] = a
         total += w * a
     return total, parts

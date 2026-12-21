@@ -6,12 +6,15 @@ uploading to them comes next. TikTok and Instagram are listed as coming soon.
 
 import logging
 
-from . import store
+from . import bulk, store
 from .routes import router, worker
 from .facebook import CALLBACK_PATH as FB_CALLBACK_PATH
 from .youtube import CALLBACK_PATH
 
 __all__ = ["router", "start", "stop"]
+
+
+router.include_router(bulk.router)  # /api/platforms/bulk/...
 
 
 class _HideSignInCode(logging.Filter):

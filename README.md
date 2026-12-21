@@ -1015,8 +1015,8 @@ database is left as it was and the Reel Generator page says why. To go back, qui
 ### Exported Items
 
 `/exported-items` lists every finished video on this Mac, with the channels it was uploaded to and the playlists it is
-in there. It only shows things: uploading is done on the Platforms page, which its Upload button opens with the video
-chosen (and the channel, when one is picked).
+in there. A video's Upload button opens the Platforms page with it chosen (and the channel, when one is picked);
+several videos at once are uploaded from here.
 
 - **Where it looks.** The Reel Generator's export folder, every folder a reel was exported to or a video was uploaded
   from, and the folders you add with Add folder, all with their subfolders. A wide place such as Downloads or Documents
@@ -1030,6 +1030,14 @@ chosen (and the channel, when one is picked).
 - **Channels and playlists.** How a video is on YouTube now (public, scheduled, private, removed) and the playlists it
   is in are as of the last sync of the channel; Check now syncs. A video that was uploaded outside this app can't be
   matched to a file, because YouTube doesn't give a checksum, so its file says "Not uploaded yet".
+- **Several at once.** Tick videos in the list or in a series' Plan (Shift-click ticks everything in between, "Select
+  all" the whole list as it is filtered), then **Upload to channels**. The panel sends every ticked video to every
+  channel and Page picked: at the next free times of each channel (your own times or the best ones from Best times, or
+  a series' planned times), now, or kept private (a draft on Facebook). Titles, descriptions, tags and thumbnails come
+  from the reel or the text written for the video and can be changed there, and so can each time; a click on a channel
+  under a video leaves that one out. A channel that already has a video is skipped, a text that names another of your
+  channels is pointed out, and one upload that can't go doesn't stop the others. They join the usual queue, the first
+  to go public first (`app/platforms/bulk.py`, `static/tools/exported-items/bulk.js`, `tests/test_bulk_upload.py`).
 - **Filters.** Folder (with how many of its videos are uploaded), state, channel, playlist, and a search by name, title
   or checksum. They are kept in the address.
 - **A series.** A folder with a list of its shorts (`index.csv`, or `plan.csv`, `series.csv`, `posting-plan.csv`) has a

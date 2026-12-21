@@ -1,7 +1,8 @@
 /* Exported Items: every finished video on this Mac by folder, with the channels and playlists it is on. An item is
-   known by its checksum, so a renamed, moved or copied file is still the same one (app/exported/). It only shows
-   things: uploading is done on the Platforms page. */
+   known by its checksum, so a renamed, moved or copied file is still the same one (app/exported/). One video is uploaded
+   on the Platforms page; several at once, to several channels, from here (bulk.js). */
 import { esc } from '../../shared/html.js';
+import { batchLine, bindBulk, renderBatch, renderPicks, tickBox } from './bulk.js';
 import { $, ago, api, ask, bindSide, bytes, count, ext, icon, openExternal, openSide, paint, plural, renderSide, secs, send,
   sideKind, svg, toast, when } from '../platforms/util.js';
 
@@ -155,7 +156,7 @@ function planView(rows) {
   }
   const today = dayKey(Date.now() / 1000);
   return `<div class="sp-list">${groups.map((g) => `<section class="sp-day ${g.k === today ? 'is-today' : ''}"><h3>${g.at ? esc(dayName(g.at)) : 'No date'}</h3>
-    <ul>${g.rows.map((r) => `<li class="prow st-${r.st}"><button type="button" class="pmain" ${r.item ? `data-item="${esc(r.item.checksum)}"` : 'disabled'} data-k="pr-${r.number}">
+    <ul>${g.rows.map((r) => `<li class="prow st-${r.st}">${tickBox(r.item, r.title)}<button type="button" class="pmain" ${r.item ? `data-item="${esc(r.item.checksum)}"` : 'disabled'} data-k="pr-${r.number}">
       <span class="pnum">${r.number}</span><span class="ppic">${seriesPic(r)}</span>
       <span class="ptext"><b>${esc(r.title)}</b><small>${[r.at ? esc(clock(r.at)) : '', r.theme ? `<span class="theme">${esc(r.theme)}</span>` : '', r.seconds || r.item?.duration ? secs(r.seconds || r.item.duration) : '', esc(r.video.split('/').pop())].filter(Boolean).join('<span class="dot-sep"> · </span>')}</small></span>
       ${rowPill(r)}</button>${rowUpload(r)}</li>`).join('')}</ul></section>`).join('')}</div>`;
@@ -212,6 +213,8 @@ function render() {
   renderFolders(all);
   renderBar(all);
   renderList(all);
+  renderPicks();
+  renderBatch();
   renderSide();
   const at = new URLSearchParams();
   for (const k of ['folder', 'channel', 'playlist', 'theme']) if (state[k]) at.set(k, state[k]);
@@ -232,7 +235,7 @@ function renderFresh() {
   const yt = !state.items ? '' : !on.length ? 'Connect a channel on the Platforms page to see where each video is.'
     : state.syncing ? '<span class="spin"></span> Checking YouTube…'
       : `${oldest ? `YouTube checked ${ago(oldest)}` : 'Not every channel was checked on YouTube yet'} · <button id="sync" class="link" type="button">Check now</button>`;
-  paint($('#fresh'), `${left ? `<span>${left}</span>` : ''}<span>${yt}</span>${state.limit ? `<span class="warn-text">Only the first ${state.limit} videos are listed. Add a smaller folder instead of a wide one.</span>` : ''}`);
+  paint($('#fresh'), `${left ? `<span>${left}</span>` : ''}${batchLine()}<span>${yt}</span>${state.limit ? `<span class="warn-text">Only the first ${state.limit} videos are listed. Add a smaller folder instead of a wide one.</span>` : ''}`);
 }
 
 function renderFolders(all) {
@@ -301,7 +304,7 @@ function rowView(it) {
     : it.siblings.length && !isOn(it) ? `Another export of this reel is on ${chanName(it.siblings[0].account_id)}` : '';
   const r = rowOf.get(it.checksum);
   const bits = [r ? `No. ${r.number}` : '', folderName(it.files[0].folder), it.duration ? secs(it.duration) : '', bytes(it.size), ago(it.at)].filter(Boolean);
-  return `<li class="xrow"><button type="button" class="xmain" data-item="${esc(it.checksum)}" data-k="it-${esc(it.checksum)}">
+  return `<li class="xrow">${tickBox(it, r?.title || it.name)}<button type="button" class="xmain" data-item="${esc(it.checksum)}" data-k="it-${esc(it.checksum)}">
       <span class="xpic">${picture(it)}${mark(it)}</span>
       <span class="vtext"><b>${esc(r?.title || it.name)}</b><small>${bits.map(esc).join(' · ')}</small>
         <span class="xsum">${shortSum(it.checksum) ? `<code title="Checksum">${shortSum(it.checksum)}</code>` : ''}${it.files.length > 1 ? `<small>${it.files.length} copies</small>` : ''}${it.gone ? '<small class="bad">File moved or deleted</small>' : ''}</span></span>
@@ -317,8 +320,10 @@ function uploadUrl(it, c = null) {
   return `/platforms?file=${encodeURIComponent(it.files[0].path)}${later}${fb}`;
 }
 
+let order = []; // the checksums in the list, all of them (not only the ones shown so far)
 function renderList(all) {
   const el = $('#list');
+  order = [];
   if (!state.items || !all.length) paint($('#series'), '');
   if (!state.items) {
     paint(el, state.error ? `<div class="blank">${icon('warn')}<h3>Couldn’t load the videos</h3><p>${esc(state.error)}</p><button id="again" class="btn" type="button">Try again</button></div>`
@@ -334,6 +339,7 @@ function renderList(all) {
   renderSeries(s);
   if (s && state.view !== 'files') {
     const rows = seriesRows(s);
+    if (state.view !== 'calendar') order = rows.filter((r) => r.item).map((r) => r.item.checksum);
     paint(el, rows.length ? (state.view === 'calendar' ? calendarView(rows) : planView(rows))
       : '<div class="blank small-blank"><p>No short matches.</p><button id="clear" class="btn small" type="button">Show all videos</button></div>');
     return;
@@ -345,6 +351,7 @@ function renderList(all) {
     paint(el, `<div class="blank small-blank">${done ? `${icon('check')}<h3>Everything here is uploaded</h3>` : '<p>No video matches.</p>'}<button id="clear" class="btn small" type="button">Show all videos</button></div>`);
     return;
   }
+  order = list.map((it) => it.checksum);
   paint(el, `<ul class="xlist">${list.slice(0, state.shown).map(rowView).join('')}</ul>
     ${list.length > state.shown ? `<div class="more"><button id="more" class="btn" type="button">Show ${Math.min(PAGE, list.length - state.shown)} more of ${list.length - state.shown}</button></div>` : ''}`);
 }
@@ -496,5 +503,8 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) scan
 $('#side').addEventListener('close', () => document.querySelector('#side video')?.pause());
 
 bindSide();
+bindBulk({ items: () => state.items || [], item: (sum) => byChecksum.get(sum), order: () => order, channels: () => state.channels,
+  channel: () => state.channel, planned: (sum) => rowOf.get(sum)?.at || null, title: (sum) => rowOf.get(sum)?.title || byChecksum.get(sum)?.name || '',
+  isThere, state: pill, reload: load });
 render();
 load().then(scan);

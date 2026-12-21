@@ -113,6 +113,8 @@ def _ending(stem: str, word: str, names: dict[str, Path], exts: tuple[str, ...])
     A bare upload.txt has none in common."""
     mine, out = _words(stem), []
     for n, p in names.items():
+        if not n.lstrip("-_ ").startswith(word):
+            continue  # most files; a folder of 100 videos asks this 20,000 times
         words = _words(Path(n).stem)
         if Path(n).suffix not in exts or words[:1] != [word]:
             continue

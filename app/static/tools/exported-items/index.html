@@ -42,10 +42,16 @@
         </div>
         <div id="where"></div>
         <div id="series"></div>
+        <div id="pick-all" class="pick-all" hidden></div>
         <div id="list"></div>
       </section>
     </div>
+    <div id="pick-bar" class="pick-bar" role="region" aria-label="Selected videos" inert></div>
+    <p id="pick-live" class="sr" role="status"></p>
   </main>
+
+  <!-- Several videos to several channels (bulk.js) -->
+  <dialog id="bulk" class="drawer bulk" aria-labelledby="bulk-title"></dialog>
 
   <!-- One video (platforms/util.js) -->
   <dialog id="side" class="drawer side" aria-labelledby="side-title">

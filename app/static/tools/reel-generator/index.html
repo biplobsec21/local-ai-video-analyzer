@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/static/shared/theme.css">
   <link rel="stylesheet" href="/static/shared/shell.css">
   <link rel="stylesheet" href="/static/tools/reel-generator/reel.css">
+  <link rel="stylesheet" href="/static/tools/reel-generator/library.css">
 </head>
 <body class="with-rail" data-tool="reel-generator">
   <nav id="rail" class="rail" aria-label="Tools"></nav>
@@ -31,7 +32,7 @@
       </div>
       <div class="drop-text">
         <h2 id="drop-title">Add narrations</h2>
-        <p class="muted">Drop audio or video files here. Each file becomes its own reel; only its sound is used.</p>
+        <p class="muted">Drop audio or video files anywhere on this page. Each one becomes its own reel; only its sound is used.</p>
         <ol class="steps" aria-label="What happens next">
           <li><b>1</b> Transcribe with timestamps</li>
           <li><b>2</b> Suggest footage from your library</li>
@@ -67,11 +68,27 @@
           <span id="seo-bulk-label">Write SEO…</span>
         </button>
       </div>
-      <div id="groups" class="groups" aria-label="Groups"></div>
+      <div id="channels" class="lb-channels" role="group" aria-label="Where the reels are"></div>
+      <div id="tools" class="lb-tools" role="search" hidden>
+        <label class="lb-find">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+          <input id="find" type="search" placeholder="Search reels, groups or video titles" aria-label="Search the reels" autocomplete="off" spellcheck="false">
+          <kbd aria-hidden="true">/</kbd>
+        </label>
+        <div id="side" class="lb-side" role="group" aria-label="On this channel or not" hidden></div>
+        <select id="stage" aria-label="Status"></select>
+        <select id="group" aria-label="Group"></select>
+        <select id="sort" aria-label="Order">
+          <option value="">Newest first</option><option value="edited">Last edited</option><option value="name">Name, A to Z</option><option value="long">Longest first</option>
+        </select>
+        <button id="clear" class="lb-clear" type="button" hidden>Clear</button>
+      </div>
+      <datalist id="tag-list"></datalist>
       <div id="batches" class="batches" aria-label="Bulk batches"></div>
       <div id="projects" class="projects"></div>
     </section>
   </main>
+  <div id="more-menu" class="lb-menu" role="menu" popover></div>
 
   <!-- Bulk drafts: slides in from the right -->
   <!-- YouTube SEO for the open reel: a panel from the right -->

@@ -378,6 +378,19 @@ class SyncTest(unittest.TestCase):
         self.assertEqual([(u["video_id"], u["state"]) for u in reel["uploads"]], [("a", "public")])
         self.assertEqual([u["video_id"] for u in reel["removed"]], ["b"])
 
+    def test_map_says_when_a_reel_goes_public_and_its_views(self):
+        soon = time.time() + 7200
+        self.sent("a", project_id=5)
+        self.sent("b", project_id=5)
+        self.put(video("a", views=12), video("b", privacy="private", publishAt="2030-01-01T10:00:00Z"))
+        self.sync()
+        self.sent("new", project_id=5, publish_at=soon)  # not synced since it was sent
+        with mock.patch.object(routes.reel_store, "MIGRATION_ERROR", None), \
+                mock.patch.object(routes.reel_store, "list_projects", lambda: [{"id": 5, "name": "Reel"}]):
+            ups = {u["video_id"]: u for u in routes.reel_map()["reels"][0]["uploads"]}
+        self.assertEqual({k: (u["state"], u["publish_at"], u["views"]) for k, u in ups.items()},
+                         {"a": ("public", None, 12), "b": ("scheduled", 1893492000.0, 0), "new": (None, soon, None)})
+
 
 if __name__ == "__main__":
     unittest.main()

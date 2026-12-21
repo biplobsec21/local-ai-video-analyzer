@@ -5,21 +5,12 @@ import {
 } from './common.js';
 import { openEditor, closeEditor } from './editor.js';
 import { openBulk } from './bulk.js';
+import * as channels from './channels.js';
 
 const state = { projects: [], active: [], batches: [], batch: null, status: null, timer: 0, renaming: null, cards: null,
-  where: {}, whereAt: 0, // where: project id -> its uploads (Platforms), looked up every 30 s
-  tags: [], tag: localStorage.getItem('rgGroup') || null, tagging: null }; // groups; the one shown; the reel getting one
-
-async function loadWhere() {
-  if (Date.now() - state.whereAt < 30000) return;
-  state.whereAt = Date.now();
-  try {
-    const r = await fetch('/api/platforms/map');
-    if (!r.ok) return;
-    const m = await r.json();
-    state.where = Object.fromEntries(m.reels.filter((x) => x.uploads.length).map((x) => [x.project_id, x.uploads]));
-  } catch { /* Platforms isn't there: no markers */ }
-}
+  tags: [], tag: localStorage.getItem('rgGroup') || null, tagging: null, // groups; the one shown; the reel getting one
+  q: '', stage: '', sort: localStorage.getItem('rgSort') || '', // what the toolbar says
+  opened: new Set() }; // reels that show all their groups
 
 /* ---------- router ---------- */
 function route() {
@@ -111,17 +102,14 @@ async function refresh() {
   if ($('#home').hidden) return;
   try {
     const [data, b, g] = await Promise.all([api('/projects'), api('/batches').catch(() => ({ batches: [] })),
-      api('/tags').catch(() => ({ tags: [] })), loadWhere()]);
+      api('/tags').catch(() => ({ tags: [] })), channels.load()]);
     state.projects = data.projects;
     state.active = data.active;
     state.batches = b.batches;
     state.tags = g.tags;
     if (state.batch && !state.batches.some((x) => x.id === state.batch)) state.batch = null;
     if (state.tag && !state.tags.some((t) => t.name === state.tag)) setGroup(null);
-    renderGroups();
-    renderBatches();
-    render();
-    renderSeoBar();
+    drawAll();
   } catch (e) {
     $('#projects').innerHTML = `<p class="muted">Could not load the reels: ${esc(e.message)}</p>`;
   }
@@ -148,61 +136,93 @@ function jobLine(p) {
   return job.status === 'running' ? '<div class="job"><div class="bar unknown"><span></span></div></div>' : '';
 }
 
-const SITE = { youtube: 'YouTube', facebook: 'Facebook', instagram: 'Instagram', tiktok: 'TikTok' }; // the map's platform → its name
+/* A reel's own title often isn't what it is called on a channel, above all when it has the name of a downloaded file. */
+const isCode = (name) => !/\s/.test(name.trim()) && name.length > 12;
+
+function meta(p) {
+  const out = [clock(p.duration, false)];
+  if (p.language_name) out.push(esc(p.language_name));
+  out.push(`Added ${ago(p.created_at)}`);
+  if (p.has_seo && p.seo_old) out.push('<span title="Written before the latest SEO fixes: open the reel, press SEO, then Write everything again (or use Write SEO for all reels)">SEO can be improved</span>');
+  else if (p.has_seo) out.push('<span title="The YouTube title, description and tags are written: open the reel and press SEO">SEO written</span>');
+  if (p.original) out.push('<span title="This reel keeps its own video: no library footage is matched">Original video</span>');
+  const made = [p.segments && `${p.segments} segment${p.segments > 1 ? 's' : ''}`, p.clips && `${p.clips} clip${p.clips > 1 ? 's' : ''}`].filter(Boolean).join(', ');
+  return `<p class="meta" ${made ? `title="${made}"` : ''}>${out.join('<i aria-hidden="true">·</i>')}</p>`;
+}
+
+/* One button for what comes next; everything else is in the menu. */
+function nextStep(p) {
+  if (p.stage === 'failed') return '<button type="button" class="btn small lb-next" data-act="retry">Try again</button>';
+  if (p.stage === 'ready') return '<button type="button" class="btn small lb-next" data-act="export">Export</button>';
+  if (!p.last_export_path) return '';
+  const c = channels.wanted();
+  const site = c?.platform === 'facebook' ? 'site=facebook&' : '';
+  const on = channels.placesOf(p.id).length;
+  return `<a class="btn small ${on ? '' : 'lb-next'}" href="/platforms?${site}file=${encodeURIComponent(p.last_export_path)}" data-upload="${c?.platform === 'youtube' ? c.id : ''}"
+    title="${on ? 'Upload it to another channel' : 'Upload the exported reel'}">Upload</a>`;
+}
 
 function card(p) {
   const st = STAGES[p.stage] || STAGES.waiting;
-  const meta = [clock(p.duration, false)];
-  if (p.language_name) meta.push(esc(p.language_name));
-  if (p.segments) meta.push(`${p.segments} segment${p.segments > 1 ? 's' : ''}`);
-  if (p.clips) meta.push(`${p.clips} clip${p.clips > 1 ? 's' : ''}`);
-  meta.push(`added ${ago(p.created_at)}`);
   const exportJob = p.jobs?.export;
   let note = p.note ? esc(p.note) : '';
   if (!note && exportJob?.status === 'failed') note = `Export failed: ${esc(exportJob.error || '')}`;
   if (!note && p.jobs?.seo?.status === 'failed' && !p.has_seo) note = `SEO not written: ${esc(p.jobs.seo.error || '')}`;
-  if (p.has_seo && p.seo_old) meta.push('<span class="seo-done old" title="Written before the latest SEO fixes: open the reel, press SEO, then Write everything again (or use Write SEO for all reels)">SEO ↻</span>');
-  else if (p.has_seo) meta.push('<span class="seo-done" title="YouTube SEO written: open the reel and press SEO">SEO ✓</span>');
-  const ups = (state.where[p.id] || []).filter((u) => u.status !== 'failed');
-  if (ups.length) {
-    const site = (u) => SITE[u.platform] || 'YouTube';
-    const where = [...new Set(ups.map((u) => `${u.account || site(u)} (${site(u)})${u.status === 'done' ? '' : ', uploading'}`))];
-    const sites = [...new Set(ups.map(site))]; // YouTube first, then Facebook, as the map lists them
-    sites.sort((a, b) => Object.values(SITE).indexOf(a) - Object.values(SITE).indexOf(b));
-    meta.push(`<a class="seo-done" href="/platforms" title="Uploaded to: ${esc(where.join(', '))}. See where each reel is on Platforms.">On ${esc(sites.join(' & '))}${ups.length > 1 ? ` ×${ups.length}` : ''}</a>`);
-  }
-  if (p.original) meta.push('<span class="own-mark" title="This reel keeps its own video: no library footage is matched">Original video</span>');
   if (!note && p.speech === 'no_speech' && !p.clips) note = 'No speech found';
   const busy = ['waiting', 'transcribing', 'transcribed', 'suggesting'].includes(p.stage);
   const canOpen = !busy || p.segments;
+  const places = channels.placesOf(p.id);
+  const known = isCode(p.name) && places.find((u) => u.title && u.title !== p.name)?.title;
   const name = state.renaming === p.id
     ? `<input class="rename" value="${esc(p.name)}" maxlength="120" aria-label="New name">`
-    : `<h3 class="proj-name">${canOpen ? `<a href="#/p/${p.id}">${esc(p.name)}</a>` : esc(p.name)}</h3>`;
+    : `<h3 class="proj-name">${canOpen ? `<a href="#/p/${p.id}">${esc(known || p.name)}</a>` : esc(known || p.name)}${known ? ` <small title="The reel’s name here. Rename it in the menu.">${esc(p.name)}</small>` : ''}</h3>`;
   const art = p.cover === 0 ? `<img src="${ownStill(p.id)}" alt="" loading="lazy">` : p.cover
     ? `<img src="${thumb(p.cover)}" alt="" loading="lazy">`
     : '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h2l2-6 3 12 3-9 2 3h4"/></svg>';
+  const stage = p.stage === 'exported' ? '' : `<span class="badge ${st.tone}">${busy ? '<span class="dot"></span>' : ''}${st.label}</span>`;
   return `<article class="proj" data-id="${p.id}">
     <a class="proj-art ${p.cover ? '' : 'empty'}" ${canOpen ? `href="#/p/${p.id}"` : ''} tabindex="-1" aria-hidden="true">${art}</a>
     <div class="proj-main">
       ${name}
-      <p class="meta">${meta.join(' · ')}</p>
-      <p class="stage-line"><span class="badge ${st.tone}">${busy ? '<span class="dot"></span>' : ''}${st.label}</span>${note ? `<span class="note">${note}</span>` : ''}</p>
+      ${meta(p)}
+      <div class="lb-where">${stage}${channels.tagsHTML(p, !stage)}${note ? `<span class="note">${note}</span>` : ''}</div>
       ${groupLine(p)}
       ${jobLine(p)}
     </div>
     <div class="proj-actions">
-      ${p.stage === 'failed' ? '<button class="btn small" data-act="retry">Try again</button>' : ''}
-      ${p.last_export_path ? '<button class="btn small" data-act="reveal">Show in Finder</button>' : ''}
-      ${p.last_export_path ? `<a class="btn small" href="/platforms?file=${encodeURIComponent(p.last_export_path)}" title="Upload the exported reel to YouTube">Upload</a>` : ''}
-      ${['ready', 'exported'].includes(p.stage) ? '<button class="btn small" data-act="export">Export</button>' : ''}
-      ${canOpen ? `<a class="btn small ${['ready', 'exported'].includes(p.stage) ? 'primary' : ''}" href="#/p/${p.id}">Open</a>` : ''}
-      <button class="icon-btn" data-act="rename" aria-label="Rename ${esc(p.name)}" title="Rename">
-        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></button>
-      <button class="icon-btn danger" data-act="delete" aria-label="Delete ${esc(p.name)}" title="Delete">
-        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2M6 7l1 12a2 2 0 002 2h6a2 2 0 002-2l1-12"/></svg></button>
+      ${nextStep(p)}
+      ${canOpen ? `<a class="btn small" href="#/p/${p.id}">Edit</a>` : ''}
+      <button type="button" class="icon-btn" data-act="more" aria-haspopup="menu" aria-label="More for ${esc(p.name)}" title="More">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18.5" cy="12" r=".9"/></svg></button>
     </div>
   </article>`;
 }
+
+/* ---------- the menu of one reel ---------- */
+const menu = $('#more-menu');
+function openMenu(btn, p) {
+  const item = (act, text, cls = '') => `<button type="button" role="menuitem" class="${cls}" data-act="${act}">${text}</button>`;
+  menu.dataset.id = p.id;
+  menu.innerHTML = [
+    p.stage === 'exported' && item('export', 'Export again…'),
+    p.last_export_path && item('reveal', 'Show in Finder'),
+    item('tag', 'Add to a group'), item('rename', 'Rename'), '<hr>', item('delete', 'Delete…', 'bad'),
+  ].filter(Boolean).join('');
+  menu.showPopover();
+  const at = btn.getBoundingClientRect();
+  const size = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(at.right - size.width, innerWidth - size.width - 8))}px`;
+  menu.style.top = `${at.bottom + 6 + size.height > innerHeight ? Math.max(8, at.top - size.height - 6) : at.bottom + 6}px`;
+  menu.querySelector('button').focus();
+}
+menu.addEventListener('keydown', (e) => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  const all = [...menu.querySelectorAll('button')];
+  all[(all.indexOf(document.activeElement) + step + all.length) % all.length].focus();
+});
+addEventListener('scroll', () => { if (menu.matches(':popover-open')) menu.hidePopover(); }, { passive: true });
 
 /* ---------- groups ---------- */
 function setGroup(name) {
@@ -210,37 +230,91 @@ function setGroup(name) {
   if (state.tag) localStorage.setItem('rgGroup', state.tag); else localStorage.removeItem('rgGroup');
 }
 
-/* The groups a reel is in (click one to see only that group), and adding one. */
+const SHOWN_GROUPS = 3;
+/* The groups a reel is in: click one to see only that group. Adding one is in the menu. */
 function groupLine(p) {
-  const tags = p.tags || [];
   const adding = state.tagging === p.id;
-  if (!tags.length && !adding) {
-    return `<p class="group-line"><button type="button" class="tag-add" data-act="tag" title="Put this reel in a group">+ Group</button></p>`;
-  }
-  return `<p class="group-line">${tags.map((t) => `<span class="tagchip ${state.tag === t ? 'on' : ''}"><button type="button" class="tag-name" data-act="group" data-tag="${esc(t)}" title="Show only this group">${esc(t)}</button><button type="button" data-act="untag" data-tag="${esc(t)}" aria-label="Take this reel out of ${esc(t)}" title="Take it out of this group">×</button></span>`).join('')}
-    ${adding ? `<input class="tag-input" list="tag-list" maxlength="40" placeholder="Group name, Return" aria-label="Add a group">`
-    : `<button type="button" class="tag-add" data-act="tag" title="Put this reel in another group">+</button>`}</p>`;
+  const tags = [...(p.tags || [])].sort((a, b) => (b === state.tag) - (a === state.tag)); // the one looked at comes first
+  if (!tags.length && !adding) return '';
+  const all = adding || state.opened.has(p.id) || tags.length <= SHOWN_GROUPS + 1;
+  return `<p class="group-line">${(all ? tags : tags.slice(0, SHOWN_GROUPS)).map((t) => `<span class="lb-group ${state.tag === t ? 'on' : ''}"><button type="button" data-act="group" data-tag="${esc(t)}" title="Show only this group">${esc(t)}</button><button type="button" class="lb-x" data-act="untag" data-tag="${esc(t)}" aria-label="Take this reel out of ${esc(t)}" title="Take it out of this group">×</button></span>`).join('')}
+    ${all ? '' : `<button type="button" class="lb-moregroups" data-act="groups" title="${esc(tags.slice(SHOWN_GROUPS).join(', '))}">+${tags.length - SHOWN_GROUPS} more</button>`}
+    ${adding ? '<input class="tag-input" list="tag-list" maxlength="40" placeholder="Group name, Return" aria-label="Add a group">' : ''}</p>`;
 }
 
-/* The group filter above the list. */
-function renderGroups() {
-  const el = $('#groups');
-  if (!state.tags.length) { el.innerHTML = ''; return; }
-  el.innerHTML = `<span class="groups-label">Groups</span>
-    <button type="button" class="gchip ${state.tag ? '' : 'on'}" data-group="">All</button>
-    ${state.tags.map((t) => `<button type="button" class="gchip ${state.tag === t.name ? 'on' : ''}" data-group="${esc(t.name)}">${esc(t.name)} <small>${t.count}</small></button>`).join('')}
-    <datalist id="tag-list">${state.tags.map((t) => `<option value="${esc(t.name)}"></option>`).join('')}</datalist>`;
-}
+/* ---------- the toolbar: what the list shows ---------- */
+const STAGE_FILTERS = { // name, which stages
+  '': ['Any status'], working: ['In progress', ['waiting', 'transcribing', 'transcribed', 'suggesting', 'exporting']],
+  ready: ['Ready to edit', ['ready']], exported: ['Exported', ['exported']], failed: ['Failed', ['failed']],
+};
+const inStage = (p, k) => !k || STAGE_FILTERS[k][1].includes(p.stage);
+const option = (value, text, chosen) => `<option value="${esc(value)}" ${chosen ? 'selected' : ''}>${esc(text)}</option>`;
+const setHTML = (el, html) => { if (el.dataset.was !== html) { el.innerHTML = html; el.dataset.was = html; } }; // an open menu isn't redrawn
 
-$('#groups').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-group]');
-  if (!b) return;
-  setGroup(b.dataset.group);
-  state.cards = null;
-  renderGroups();
+function renderTools() {
+  $('#tools').hidden = !state.projects.length;
+  const n = (k) => state.projects.filter((p) => inStage(p, k)).length;
+  setHTML($('#stage'), Object.entries(STAGE_FILTERS).filter(([k]) => !k || k === state.stage || n(k))
+    .map(([k, [name]]) => option(k, k ? `${name} (${n(k)})` : name, k === state.stage)).join(''));
+  setHTML($('#group'), option('', state.tags.length ? 'All groups' : 'No groups yet', !state.tag)
+    + state.tags.map((t) => option(t.name, `${t.name} (${t.count})`, t.name === state.tag)).join(''));
+  $('#group').hidden = !state.tags.length;
+  setHTML($('#tag-list'), state.tags.map((t) => `<option value="${esc(t.name)}"></option>`).join(''));
+  $('#sort').value = state.sort;
+  for (const [id, on] of [['stage', state.stage], ['group', state.tag]]) $(`#${id}`).classList.toggle('on', Boolean(on));
+  if (document.activeElement !== $('#find')) $('#find').value = state.q;
+  $('#clear').hidden = !filtered();
+  const side = channels.sideHTML(state.projects);
+  $('#side').hidden = !side;
+  setHTML($('#side'), side);
+  setHTML($('#channels'), channels.stripHTML(state.projects));
+}
+const filtered = () => Boolean(state.q.trim() || state.stage || state.tag || state.batch || channels.isPicked());
+function drawAll() {
+  renderTools();
+  renderBatches();
   render();
   renderSeoBar();
+}
+function show(change = {}) { // something in the toolbar was changed
+  Object.assign(state, change);
+  state.cards = null;
+  drawAll();
+}
+function clearAll() {
+  channels.pick(null);
+  setGroup(null);
+  $('#find').value = '';
+  show({ q: '', stage: '', batch: null });
+}
+
+$('#find').addEventListener('input', (e) => show({ q: e.target.value }));
+$('#stage').addEventListener('change', (e) => show({ stage: e.target.value }));
+$('#group').addEventListener('change', (e) => { setGroup(e.target.value); show(); });
+$('#sort').addEventListener('change', (e) => { localStorage.setItem('rgSort', e.target.value); show({ sort: e.target.value }); });
+$('#clear').addEventListener('click', clearAll);
+$('#channels').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-channel]');
+  if (!b) return;
+  channels.pick(b.dataset.channel, state.projects);
+  show();
+  $(`#channels [data-channel="${b.dataset.channel}"]`)?.focus();
 });
+$('#side').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-side]');
+  if (!b) return;
+  channels.setSide(b.dataset.side);
+  show();
+  $(`#side [data-side="${b.dataset.side}"]`)?.focus();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== '/' || $('#home').hidden || $('dialog[open]') || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+  e.preventDefault();
+  $('#find').focus();
+  $('#find').select();
+});
+// a channel's picture that can't be loaded any more: its first letter stays
+document.addEventListener('error', (e) => { if (e.target.matches?.('.lb-face img')) e.target.remove(); }, true);
 
 async function finishTag(input, save) {
   const id = Number(input.closest('.proj').dataset.id);
@@ -283,15 +357,10 @@ function renderBatches() {
 
 $('#batches').addEventListener('click', (e) => {
   const b = e.target.closest('[data-batch]');
-  if (!b) return;
-  state.batch = b.dataset.batch ? Number(b.dataset.batch) : null;
-  state.cards = null;
-  renderBatches();
-  render();
-  renderSeoBar();
+  if (b) show({ batch: b.dataset.batch ? Number(b.dataset.batch) : null });
 });
 
-const bulkDone = (batchId) => { state.batch = batchId; state.cards = null; refresh(); };
+const bulkDone = (batchId) => { clearAll(); state.batch = batchId; refresh(); }; // the new drafts are shown, whatever was looked at
 $('#bulk-open').addEventListener('click', () => openBulk({ onDone: bulkDone }));
 // Footage Analyzer → Downloads → "Bucket" links to /reel-generator#bucket: open the bulk panel on the bucket
 if (location.hash === '#bucket') {
@@ -301,9 +370,21 @@ if (location.hash === '#bucket') {
 
 /* ---------- YouTube SEO for many reels ---------- */
 const SEO_RESEARCH = 'rgSeoResearch'; // shared with the SEO panel
-/* The reels on the list: one batch's and/or one group's, or all. */
-const shownReels = () => state.projects.filter((p) => (!state.batch || p.batch_id === state.batch)
-  && (!state.tag || (p.tags || []).includes(state.tag)));
+const plain = (s) => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/['’]/g, '').replace(/[-_]+/g, ' ');
+/* The reels on the list, in its order. A search looks at the name, groups, file and what it is called on the channels. */
+function shownReels() {
+  const words = plain(state.q).split(/\s+/).filter(Boolean);
+  const out = state.projects.filter((p) => {
+    if (state.batch && p.batch_id !== state.batch) return false;
+    if (state.tag && !(p.tags || []).includes(state.tag)) return false;
+    if (!inStage(p, state.stage) || !channels.fits(p.id)) return false;
+    if (!words.length) return true;
+    const all = plain([p.name, ...(p.tags || []), p.source_name, p.last_export_path?.split('/').pop(), ...channels.placesOf(p.id).map((u) => u.title)].join(' '));
+    return words.every((w) => all.includes(w));
+  });
+  const by = { edited: (a, b) => b.updated_at - a.updated_at, name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }), long: (a, b) => b.duration - a.duration }[state.sort];
+  return by ? out.sort(by) : out;
+}
 const noSpeech = (p) => p.speech === 'no_speech' || (p.stage === 'failed' && !p.segments);
 const pendingSeo = () => state.active.filter((j) => j.kind === 'seo');
 
@@ -311,8 +392,7 @@ function renderSeoBar() {
   const shown = shownReels();
   const btn = $('#seo-bulk');
   btn.hidden = !shown.length;
-  const which = state.tag ? 'this group' : state.batch ? 'this batch' : 'all reels';
-  $('#seo-bulk-label').textContent = `Write SEO for ${which}…`;
+  $('#seo-bulk-label').textContent = filtered() ? `Write SEO for ${shown.length === 1 ? 'this reel' : `these ${shown.length} reels`}…` : 'Write SEO for all reels…';
   const jobs = pendingSeo();
   const running = jobs.find((j) => j.status === 'running');
   $('#seo-progress').innerHTML = jobs.length
@@ -340,7 +420,7 @@ function openSeoBulk() {
     <small class="muted">Their tags may still have footage words, and the main phrase was never checked against real searches.${oldEdited ? ` ${oldEdited} more you edited by hand ${oldEdited === 1 ? 'is' : 'are'} left alone.` : ''}</small>`;
   overwrite.checked = false;
   research.checked = localStorage.getItem(SEO_RESEARCH) !== '0';
-  $('#seob-title').textContent = `Write YouTube SEO for ${state.tag ? 'this group' : state.batch ? 'this batch' : 'all reels'}`;
+  $('#seob-title').textContent = `Write YouTube SEO for ${filtered() ? `the ${all.length} shown reel${all.length === 1 ? '' : 's'}` : 'all reels'}`;
   $('#seob-text').textContent = 'Each reel gets a title, description, tags and hashtags written from what is said in it, '
     + 'in the narration\'s language. They are written one after another in the background: you can keep working.';
   const update = () => {
@@ -390,6 +470,7 @@ function render() {
   const list = $('#projects');
   const shown = shownReels();
   $('#count').textContent = state.projects.length ? `${shown.length < state.projects.length ? `${shown.length} of ` : ''}${state.projects.length}` : '';
+  drop.classList.toggle('slim', state.projects.length > 0); // the steps are for the first time
   if (!state.projects.length) {
     state.cards = null;
     list.innerHTML = `<div class="empty-state"><span class="tile"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l11-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></span>
@@ -397,6 +478,11 @@ function render() {
     return;
   }
   if (document.activeElement?.classList.contains('rename') || document.activeElement?.classList.contains('tag-input')) return; // don't redraw under the cursor
+  if (!shown.length) {
+    state.cards = null;
+    list.innerHTML = `<div class="lb-none"><b>${channels.isPicked() && !state.q.trim() ? channels.noneText() : 'No reel matches'}</b><button type="button" class="btn small" data-clear>Show all reels</button></div>`;
+    return;
+  }
   // Replace only the cards that changed, so a click on one reel isn't lost while another one's progress ticks.
   const cards = shown.map((p) => [p.id, card(p)]);
   if (!state.cards || [...list.children].some((el) => !state.cards.has(Number(el.dataset.id)))) {
@@ -427,12 +513,18 @@ function render() {
   $('.tag-input', list)?.focus();
 }
 
-$('#projects').addEventListener('click', async (e) => {
+async function act(e) {
+  if (e.target.closest('[data-clear]')) { clearAll(); return; }
+  const up = e.target.closest('[data-upload]');
+  if (up?.dataset.upload) localStorage.setItem('pfYtAccount', up.dataset.upload); // Platforms opens on the channel looked at
   const btn = e.target.closest('[data-act]');
   if (!btn) return;
-  const id = Number(btn.closest('.proj').dataset.id);
+  const id = Number(btn.closest('[data-id]').dataset.id);
   const p = state.projects.find((x) => x.id === id);
   const act = btn.dataset.act;
+  if (act === 'more') { openMenu(btn, p); return; }
+  if (menu.contains(btn)) menu.hidePopover();
+  if (!p) return; // deleted in the meantime
   try {
     if (act === 'retry') {
       await send(`/projects/${id}/transcribe`, 'POST', { replace: true });
@@ -454,12 +546,13 @@ $('#projects').addEventListener('click', async (e) => {
       return;
     } else if (act === 'untag') {
       await send(`/projects/${id}/tags`, 'PUT', { tags: (p.tags || []).filter((t) => t !== btn.dataset.tag) });
+    } else if (act === 'groups') {
+      state.opened.add(id);
+      render();
+      return;
     } else if (act === 'group') {
       setGroup(btn.dataset.tag);
-      state.cards = null;
-      renderGroups();
-      render();
-      renderSeoBar();
+      show();
       return;
     } else if (act === 'delete') {
       const ok = await confirmBox(`Delete “${p.name}”?`,
@@ -473,7 +566,9 @@ $('#projects').addEventListener('click', async (e) => {
     toast(err.message, { bad: true });
   }
   refresh();
-});
+}
+$('#projects').addEventListener('click', act);
+menu.addEventListener('click', act);
 
 async function finishRename(input, save) {
   const id = Number(input.closest('.proj').dataset.id);

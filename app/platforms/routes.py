@@ -894,7 +894,8 @@ def reel_map():
     Uploads of files that aren't a reel are listed apart. Coming-soon platforms have no channels yet."""
     ups = store.all_uploads()
     accounts = {a["id"]: a for a in store.accounts()}
-    real = {(v["account_id"], v["id"]): yt_sync.state_of(v) for v in store.videos()}  # as of the last sync
+    videos = {(v["account_id"], v["id"]): v for v in store.videos()}  # as of the last sync
+    real = {k: yt_sync.state_of(v) for k, v in videos.items()}
     reels: dict[int, dict] = {}
     if not reel_store.MIGRATION_ERROR:
         try:
@@ -913,19 +914,20 @@ def reel_map():
             if pid:
                 store.update_upload(up["id"], project_id=pid)
         a = accounts.get(up["account_id"]) or {}
+        v = videos.get((up["account_id"], up.get("video_id")))
         item = {"upload_id": up["id"], "platform": a.get("platform", "youtube"), "account_id": up["account_id"],
                 "account": a.get("title") or a.get("handle"), "handle": a.get("handle"), "status": up["status"],
                 "privacy": up["privacy"], "state": real.get((up["account_id"], up.get("video_id"))), "title": up["title"], "video_id": up.get("video_id"),
                 "url": _links(up)[0],
                 "thumbnail_status": up.get("thumbnail_status"), "thumbnail_error": up.get("thumbnail_error"),
-                "error": up.get("error"), "at": up.get("finished_at") or up["created_at"], "file_name": up["file_name"]}
+                "error": up.get("error"), "at": up.get("finished_at") or up["created_at"], "file_name": up["file_name"],
+                "publish_at": yt_sync.timestamp(v["publish_at"]) if v else up.get("publish_at"), "views": v["views"] if v else None}
         if pid in reels:  # a video deleted on YouTube is listed apart: the reel isn't there any more
             reels[pid]["removed" if item["state"] == "removed" else "uploads"].append(item)
         else:
             other.append(item)
     # reels on a Page that were posted some other way, found by match.py (or picked by hand)
     sent = {(u["account_id"], u.get("video_id")) for u in ups}
-    videos = {(v["account_id"], v["id"]): v for v in store.videos()}
     for (pk, vid), link in store.video_files().items():
         a, v = accounts.get(pk), videos.get((pk, vid))
         if link["how"] in ("upload", "none") or (pk, vid) in sent or not a or not v or link["project_id"] not in reels:
@@ -935,7 +937,7 @@ def reel_map():
             "handle": a.get("handle"), "status": "done", "privacy": v["privacy"], "state": yt_sync.state_of(v),
             "title": v["title"], "video_id": vid, "url": v.get("url"), "thumbnail_status": None, "thumbnail_error": None,
             "error": None, "at": yt_sync.timestamp(v["published_at"]) or link["linked_at"], "file_name": None,
-            "found": link["how"]})
+            "publish_at": yt_sync.timestamp(v["publish_at"]), "views": v["views"], "found": link["how"]})
     channels = [{"id": a["id"], "platform": a["platform"], "title": a.get("title"), "handle": a.get("handle"),
                  "thumbnail": a.get("thumbnail"), "status": a["status"]} for a in accounts.values()
                 if a["platform"] in (youtube.PLATFORM, facebook.PLATFORM)]

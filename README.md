@@ -655,10 +655,19 @@ instead** switches a reel to library footage, and **Use the original video** swi
 back. The reel list marks these reels **Original video**.
 
 **Groups** (in the same panel) put the drafts in one or more groups of your own: type a name and press Return, or
-click one you already have. On the reel list, **Groups** above the reels shows each group with how many reels it
-has; click one to see only its reels (with a batch chosen too, both apply), and **Write SEO for this group** writes
-theirs. Each reel shows its groups: **+ Group** puts it in another (Return; several at once with commas), **×**
-takes it out, and clicking a group name shows that group. A group no reel is in any more disappears.
+click one you already have. On the reel list, the group menu above the reels has each group with how many reels it
+has; choose one to see only its reels. Each reel shows its groups: **Add to a group** in its **⋯** menu puts it in another
+(Return; several at once with commas), **×** on a group takes it out, and clicking a group's name shows that group. A group no reel is in any more disappears.
+
+**Which channel has which reel.** Every reel shows a tag for each YouTube channel, Facebook Page and Instagram account it
+is on, with its state (public, scheduled for a day, private, waiting, failed); click a tag to open the video. ×2 means it is on that channel twice. Above the
+list, each channel says how many of your reels it has. Click one to see them, then **Not on it yet** for the reels it is
+still missing: **Upload** then opens Platforms on that channel. **Not uploaded yet** shows what is on no channel at all.
+It is what Platforms knows, as of each channel's last sync; a video deleted there loses its tag.
+
+**Finding a reel.** The search (press `/`) looks at names, groups, file names and what a reel is called on the channels. Status,
+group and order are next to it and all apply together, and **Write SEO** then writes only for the reels shown. A reel
+named after a downloaded file shows its video's title instead, with its own name behind it.
 
 **Look** (in the same panel) sets how every draft looks, with a live preview on the first selected video's cover:
 **Your default** (the look saved with **Use these settings for new reels**), **Centered on dark** (large subtitles in

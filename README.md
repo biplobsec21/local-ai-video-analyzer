@@ -1328,6 +1328,9 @@ every connected YouTube channel and Facebook Page:
 - **Click a video** and a panel slides in from the right with its picture, when it goes (or went) public and its
   details. A scheduled YouTube video has **Change time**, as on Platforms: pick one of the channel's free best times
   or any time, and it is moved on YouTube right away (a channel needs the sign-in that allows editing first; the
+- **Sync**: reads every channel, Page and Instagram account again (it only reads) and says how many videos changed. The
+  page does it by itself when it is opened or come back to and the last sync is over 10 minutes old, so times set in
+  YouTube Studio or Business Suite show without asking; under the title it says when it last synced.
   panel offers **Sign in again**). A scheduled Facebook reel's **Change time** opens the Page's scheduled posts in
   Meta Business Suite, because Facebook doesn't let apps move one. **Watch**, **Edit in Studio**, **Business Suite**
   and **Open this channel on Platforms** are there too.

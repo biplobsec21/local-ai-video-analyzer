@@ -2,7 +2,8 @@
    (or goes) public: a month to find the days, the chosen day as a timeline, and a panel from the right for one video,
    where a scheduled YouTube time can be changed (retime.js, as on Platforms). Everything comes from this Mac's copy
    (GET /api/platforms/timesheet: the last sync and the uploads list); only Change time calls YouTube. A time that passed
-   after the last sync ("due") makes the page sync that channel or Page once (read only) and show what it says. */
+   after the last sync ("due") makes the page sync that channel or Page once (read only) and show what it says; so does a
+   sync that is some minutes old when the page is opened or come back to, for times that were set in YouTube Studio. */
 import { esc } from '../../shared/html.js';
 import {
   $, api, ago, bindSide, count, ext, glyph, icon, openExternal, openSide, plural, renderSide, secs, send, sideKind, toast, when,
@@ -109,43 +110,81 @@ async function load(quiet = false) {
   S.loading = false;
   paintAll();
   if (S.cur) renderSide();
-  if (!S.error) checkDue();
+  if (!S.error) { freshen(); checkDue(); }
 }
 
 /* A time that passed after the last sync: YouTube or Facebook has most likely made it public, but this Mac's copy can't
    know until a sync. Each such channel or Page is synced once for those items (it only reads), then the sheet reloads. */
 const checked = new Set(); // item keys a sync was started for
 const checking = new Set(); // account ids being synced now
+const tried = new Map(); // account id -> when this page last synced it (ms), also when that failed
+const STALE = 10 * 60; // s: an older sync isn't trusted for the times
+const canSync = (a) => a.status === 'connected' && ['youtube', 'facebook'].includes(a.platform) && !checking.has(a.id); // (Instagram goes with its Page)
+
+/* Reads these channels and Pages again, showing each as soon as it is done. Returns what went wrong. */
+async function syncAccounts(accs) {
+  const errors = [];
+  accs.forEach((a) => { checking.add(a.id); tried.set(a.id, Date.now()); });
+  paintSynced();
+  if (S.cur) renderSide();
+  const done = async (a) => {
+    const path = `/${a.platform}/accounts/${a.id}/sync`;
+    for (let n = 0; n < 300; n += 1) { // up to 10 minutes: they are read one after another
+      await new Promise((r) => { setTimeout(r, 2000); });
+      const s = await api(path);
+      if (!s.running) { if (s.history?.[0]?.error) errors.push([a.title, s.history[0].error]); return; }
+    }
+  };
+  await Promise.all(accs.map(async (a) => {
+    try {
+      await send(`/${a.platform}/accounts/${a.id}/sync`, 'POST');
+      await done(a);
+      for (const ig of S.data.accounts.filter((x) => x.platform === 'instagram' && x.link_id === a.id && x.status === 'connected')) await done(ig);
+    } catch (err) { errors.push([a.title, err.message]); }
+    checking.delete(a.id);
+    await load(true);
+  }));
+  await load(true); // (one that came while another was loading was skipped)
+  const why = new Map(); // the same reason is said once
+  for (const [name, text] of errors) why.set(text, [...(why.get(text) || []), name]);
+  return [...why].map(([text, names]) => `Couldn’t read ${[...new Set(names)].join(', ')}: ${text}`);
+}
+const times = () => new Map(S.data.items.map((i) => [i.video_id || i.key, `${i.status} ${Math.round(i.at / 60)}`]));
+/* Every channel and Page (all), or only those whose last sync is old. */
+async function freshen(all = false) {
+  const old = (a) => (a.synced_at || 0) < Date.now() / 1000 - STALE && (tried.get(a.id) || 0) < Date.now() - STALE * 1000;
+  const accs = (S.data?.accounts || []).filter((a) => canSync(a) && (all || old(a)));
+  if (!accs.length) return;
+  const was = times();
+  const errors = await syncAccounts(accs);
+  const n = [...times()].filter(([k, v]) => was.get(k) !== v).length;
+  if (errors.length) toast(errors.join(' · '), true);
+  else if (n) toast(`Synced: ${plural(n, 'video')} changed`);
+  else if (all) toast('Synced: every time was right');
+}
+function paintSynced() {
+  const accs = (S.data?.accounts || []).filter((a) => a.status === 'connected');
+  const oldest = Math.min(...accs.map((a) => a.synced_at || 0));
+  $('#ts-synced').innerHTML = !accs.length ? '' : checking.size ? `<span class="spin"></span> Syncing: ${plural(checking.size, 'channel')} to go`
+    : oldest ? `Synced ${esc(ago(oldest))}` : 'Not every channel was synced yet: press Sync';
+  $('#ts-sync').disabled = !accs.length || checking.size > 0;
+}
 async function checkDue() {
   const due = S.data.items.filter((i) => i.status === 'due' && !checked.has(i.key));
   const accs = [...new Set(due.map((i) => i.account_id))].map((id) => S.data.accounts.find((a) => a.id === id))
-    .filter((a) => a && a.status === 'connected' && ['youtube', 'facebook'].includes(a.platform) && !checking.has(a.id));
+    .filter((a) => a && canSync(a));
   due.forEach((i) => checked.add(i.key));
   if (!accs.length) return;
-  accs.forEach((a) => checking.add(a.id));
-  if (S.cur) renderSide();
   toast(`Checking ${accs.map((a) => a.title).join(', ')}: times passed since the last sync`);
-  const errors = [];
-  await Promise.all(accs.map(async (a) => {
-    const path = `/${a.platform}/accounts/${a.id}/sync`;
-    try {
-      await send(path, 'POST');
-      for (let n = 0; n < 90; n += 1) { // up to 3 minutes
-        await new Promise((r) => { setTimeout(r, 2000); });
-        const s = await api(path);
-        if (!s.running) { if (s.history?.[0]?.error) errors.push(`${a.title}: ${s.history[0].error}`); break; }
-      }
-    } catch (err) { errors.push(`${a.title}: ${err.message}`); }
-    checking.delete(a.id);
-  }));
+  const errors = await syncAccounts(accs);
   if (errors.length) toast(errors.join(' · '), true);
-  load(true);
 }
 
 /* ---------- drawing ---------- */
 function paintAll() {
   const m = S.month;
   $('#ts-month').textContent = m.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  paintSynced();
   paintStats();
   paintFilters();
   paintGrid();
@@ -465,7 +504,8 @@ function bind() {
     if (t.id === 'ts-prev') stepMonth(-1);
     else if (t.id === 'ts-next') stepMonth(1);
     else if (t.id === 'ts-today') select(todayKey());
-    else if (t.id === 'ts-reload' || t.id === 'ts-retry') load(true).then(() => !S.error && toast('Up to date with the last sync'));
+    else if (t.id === 'ts-retry') load(true);
+    else if (t.id === 'ts-sync') freshen(true);
     else if (t.dataset.lane) { S.lane = t.dataset.lane === 'all' ? 'all' : Number(t.dataset.lane); keep(); paintDay(); }
     else if (t.dataset.item) openItem(t.dataset.item);
     else if (t.dataset.day) { const inMonth = t.closest('.ts-cal'); select(t.dataset.day); if (inMonth) showDay(); } // (select redraws the month)

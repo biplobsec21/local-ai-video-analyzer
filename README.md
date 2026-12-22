@@ -1415,6 +1415,7 @@ without ComfyUI. Sources: [FLUX.2 [klein] 4B](https://huggingface.co/black-fores
 
 ## 🗺 Roadmap
 
+| Download failed: *Facebook marks this reel 18+* | Facebook only shows it to people who are logged in, and the downloader never logs in. **Retry failed** won't help; look for the same video on another page or site |
 - [x] Desktop app (Tauri) with a settings screen and first-run checks: [`desktop/`](desktop)
 - [x] `.dmg` download in [GitHub Releases](https://github.com/biplobsec21/local-ai-video-analyzer/releases/latest)
 - [ ] Notarized by Apple (no right-click → Open needed)

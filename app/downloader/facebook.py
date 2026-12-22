@@ -28,6 +28,7 @@ FB_HOSTS = re.compile(r"^(?:[a-z0-9-]+\.)*(?:facebook\.com|fb\.com|fb\.watch)$",
 OG_URL = re.compile(r'<meta\s+property="og:url"\s+content="([^"]+)"')
 HD = (r'"browser_native_hd_url":"(.*?)"', r'"playable_url_quality_hd":"(.*?)"')
 SD = (r'"browser_native_sd_url":"(.*?)"', r'"playable_url":"(.*?)"')
+ADULTS_ONLY = "CometAgeInappropriate"  # the page Facebook shows logged-out visitors in place of an 18+ reel
 
 
 def media_id(href: str) -> str | None:
@@ -181,6 +182,8 @@ def video_info(mid: str, page_url: str | None = None) -> dict:
     html = html.replace("&quot;", '"').replace("&amp;", "&")
     hd, sd = _first(html, HD), _first(html, SD)
     if not hd and not sd:
+        if ADULTS_ONLY in html:
+            raise FetchError("Facebook marks this reel 18+, so it can't be downloaded without logging in")
         raise FetchError("No video found on the reel's page (it may be private, removed or not public)")
     dur = re.search(r'"playable_duration_in_ms":(\d+)', html)
     title = re.search(r'<meta\s+name="description"\s+content="(.*?)"', html)

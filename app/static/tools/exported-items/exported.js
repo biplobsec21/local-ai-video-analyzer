@@ -2,6 +2,7 @@
    known by its checksum, so a renamed, moved or copied file is still the same one (app/exported/). One video is uploaded
    on the Platforms page; several at once, to several channels, from here (bulk.js). */
 import { esc } from '../../shared/html.js';
+import { foldButton, isOpen, nested, parents, setOpen, tree } from './folders.js';
 import { batchLine, bindBulk, renderBatch, renderPicks, tickBox } from './bulk.js';
 import { $, ago, api, ask, bindSide, bytes, count, ext, icon, openExternal, openSide, paint, plural, renderSide, secs, send,
   sideKind, svg, toast, when } from '../platforms/util.js';
@@ -14,6 +15,9 @@ const state = {
   items: null, // null = loading
   channels: [],
   folders: [],
+  tree: tree([]), // the same, as they lie in each other
+  checked: 0, // when the folders were last looked through (ms)
+  sync: null, // what was there before a sync, to say what it changed
   series: [], // folders with a list of their shorts (index.csv): [{folder, file, zone, rows}]
   scan: null,
   syncing: false,
@@ -61,7 +65,7 @@ const SORT = {
   size: ['Biggest first', (a, b) => b.size - a.size],
 };
 const shortSum = (s) => (s.startsWith('upload-') ? '' : s.slice(0, 8));
-const folderName = (path) => state.folders.find((f) => f.path === path)?.name.split('/').pop() || path.split('/').pop();
+const folderName = (path) => state.tree.by.get(path)?.name.split('/').pop() || path.split('/').pop();
 
 function found(it) {
   const q = state.q.trim().toLowerCase();
@@ -208,7 +212,7 @@ const inPlaylist = (it) => !state.playlist || ups(it).some((u) => u.playlists?.s
 function render() {
   const all = state.items || [];
   index();
-  if (state.folder && state.items && !state.scan && !state.folders.some((f) => f.path === state.folder)) state.folder = ''; // it was taken off
+  if (state.folder && state.items && !state.scan && !state.tree.by.has(state.folder)) state.folder = ''; // it was taken off
   renderFresh();
   renderFolders(all);
   renderBar(all);
@@ -224,47 +228,49 @@ function render() {
 }
 
 function renderFresh() {
-  const busy = Boolean(state.scan);
+  const busy = Boolean(state.sync) || state.syncing; // (the folders are also looked through by themselves)
   paint($('#add-folder'), `${icon('folder')} Add folder`);
-  paint($('#rescan'), busy ? '<span class="spin"></span> Checking…' : `${icon('refresh')} Check folders`);
+  paint($('#rescan'), busy ? '<span class="spin"></span> Syncing…' : `${icon('refresh')} Sync`);
   $('#rescan').disabled = busy;
   $('#add-folder').disabled = !state.items;
   const on = state.channels.filter((c) => c.status === 'connected');
   const oldest = on.some((c) => !c.synced_at) ? 0 : Math.min(...on.map((c) => c.synced_at));
-  const left = busy && state.scan.total ? `Reading new videos: ${state.scan.done} of ${state.scan.total}` : '';
+  const left = state.scan?.total ? `Reading new videos: ${state.scan.done} of ${state.scan.total}` : '';
   const yt = !state.items ? '' : !on.length ? 'Connect a channel on the Platforms page to see where each video is.'
-    : state.syncing ? '<span class="spin"></span> Checking YouTube…'
-      : `${oldest ? `YouTube checked ${ago(oldest)}` : 'Not every channel was checked on YouTube yet'} · <button id="sync" class="link" type="button">Check now</button>`;
-  paint($('#fresh'), `${left ? `<span>${left}</span>` : ''}${batchLine()}<span>${yt}</span>${state.limit ? `<span class="warn-text">Only the first ${state.limit} videos are listed. Add a smaller folder instead of a wide one.</span>` : ''}`);
+    : state.syncing ? '<span class="spin"></span> Reading your channels…'
+      : oldest ? `Channels synced ${ago(oldest)}` : 'Not every channel was synced yet: press Sync';
+  const here = !state.items ? '' : state.scan ? (left ? '' : '<span class="spin"></span> Looking through the folders…')
+    : `${plural(state.items.filter((it) => !it.gone).length, 'video')} on this Mac${state.checked ? ', folders checked just now' : ''}`;
+  paint($('#fresh'), `${left ? `<span>${left}</span>` : ''}${here ? `<span>${here}</span>` : ''}${batchLine()}<span>${yt}</span>${state.limit ? `<span class="warn-text">Only the first ${state.limit} videos are listed. Add a smaller folder instead of a wide one.</span>` : ''}`);
 }
 
 function renderFolders(all) {
-  const depth = new Map();
-  const rows = state.folders.map((f) => {
-    depth.set(f.path, f.parent ? depth.get(f.parent) + 1 : 0);
+  const rows = state.tree.list.map((f) => {
     const inside = all.filter((it) => inFolder(it, f.path));
-    return { ...f, depth: depth.get(f.path), total: inside.length, on: inside.filter(isOn).length };
+    return { ...f, total: inside.length, on: inside.filter(isOn).length };
   }).filter((f) => f.total || f.root);
-  const row = (path, name, on, total, d, title, away) => `<li><button type="button" class="folder" data-folder="${esc(path)}" data-k="fo-${esc(path)}" aria-pressed="${state.folder === path}"
+  const row = (path, name, on, total, d, title, away, f) => `<li class="${f?.kids.length ? 'has-kids' : ''}"><button type="button" class="folder" data-folder="${esc(path)}" data-k="fo-${esc(path)}" aria-pressed="${state.folder === path}"
       style="--d:${Math.min(d, 4)}" title="${esc(isSeries(path) ? `${title}\nA series: shown as a plan and a calendar` : title)}">${isSeries(path) ? calendarIcon() : icon(path ? 'folder' : 'list')}<span class="fo-text"><b>${esc(name)}</b>
       <small>${away ? 'Drive not connected' : `${on} of ${total} uploaded`}</small></span>
-      <span class="fo-bar" aria-hidden="true"><i style="width:${total ? (on / total) * 100 : 0}%"></i></span></button></li>`;
+      <span class="fo-bar" aria-hidden="true"><i style="width:${total ? (on / total) * 100 : 0}%"></i></span></button>${f?.kids.length ? foldButton(f) : ''}</li>`;
   $('#folders').hidden = !state.items;
   paint($('#folders'), `<h2>Folders</h2><ul>${row('', 'All folders', all.filter(isOn).length, all.length, 0, 'Every folder')}
-    ${rows.map((f) => row(f.path, f.name, f.on, f.total, f.depth, f.path, f.away)).join('')}</ul>`);
+    ${rows.filter((f) => parents(state.tree, f.path).every(isOpen)).map((f) => row(f.path, f.name, f.on, f.total, f.depth, f.path, f.away, f)).join('')}</ul>`);
   paint($('#folder-pick'), `<option value="">All folders (${all.length})</option>${rows.map((f) => `<option value="${esc(f.path)}">${'  '.repeat(f.depth)}${esc(f.name)} (${f.on} of ${f.total})</option>`).join('')}`);
   $('#folder-pick').value = state.folder;
 
   const f = rows.find((x) => x.path === state.folder);
   paint($('#where'), !f ? '' : `<div class="where"><span class="path" title="${esc(f.path)}">${icon('folder')}<bdi>${esc(f.path.replace(/^\/Users\/[^/]+/, '~'))}</bdi></span>
-    <button id="folder-off" class="link" type="button">Take off the list</button></div>`);
+    <span class="where-acts">${f.kids.length && !(seriesHere() && state.view !== 'files') && !state.q.trim() ? `<button id="fold-all" class="link" type="button">${f.kids.every(isOpen) ? 'Close all' : 'Open all'}</button>` : ''}
+      <button id="folder-off" class="link" type="button">Take off the list</button></span></div>
+    ${f.group ? `<div class="where part"><span>Only the folders you uploaded from or added are listed here. Other videos in “${esc(f.name)}” are not.</span><button id="folder-whole" class="btn small" type="button">List the whole folder</button></div>` : ''}`);
 }
 
 function renderBar(all) {
   const base = all.filter((it) => (!state.folder || inFolder(it, state.folder)) && inPlaylist(it));
   paint($('#chips'), SHOW.map(([k, n, fn]) => [k, n, base.filter(fn).length]).filter(([k, , c]) => c || ['all', 'on', 'off'].includes(k) || k === state.show)
     .map(([k, n, c]) => `<button type="button" class="chip-btn ${k === 'look' ? 'look' : ''}" data-show="${k}" data-k="sh-${k}" aria-pressed="${k === state.show}">${n} <em>${c}</em></button>`).join(''));
-  paint($('#channel'), `<option value="0">Any channel</option>${state.channels.map((c) => `<option value="${c.id}">${esc(c.title || c.handle)}</option>`).join('')}`);
+  paint($('#channel'), `<option value="0">Any channel</option>${state.channels.filter((c) => c.status === 'connected' || c.id === state.channel).map((c) => `<option value="${c.id}">${esc(c.title || c.handle)}</option>`).join('')}`);
   $('#channel').value = String(state.channel);
   $('#channel').hidden = state.channels.length < 2;
   const lists = state.channels.filter((c) => c.playlists.length && (!state.channel || c.id === state.channel));
@@ -351,6 +357,12 @@ function renderList(all) {
     paint(el, `<div class="blank small-blank">${done ? `${icon('check')}<h3>Everything here is uploaded</h3>` : '<p>No video matches.</p>'}<button id="clear" class="btn small" type="button">Show all videos</button></div>`);
     return;
   }
+  if (state.tree.by.get(state.folder)?.kids.length) { // the folders in it open and close here too
+    const n = nested(state.tree, state.folder, list, { row: rowView, uploaded: isOn, max: state.shown, all: Boolean(state.q.trim()) });
+    order = n.order;
+    paint(el, n.html);
+    return;
+  }
   order = list.map((it) => it.checksum);
   paint(el, `<ul class="xlist">${list.slice(0, state.shown).map(rowView).join('')}</ul>
     ${list.length > state.shown ? `<div class="more"><button id="more" class="btn" type="button">Show ${Math.min(PAGE, list.length - state.shown)} more of ${list.length - state.shown}</button></div>` : ''}`);
@@ -368,7 +380,7 @@ sideKind('item', (sum) => {
         ${!all.length && !it.gone && c.status === 'connected' ? `<a class="btn small" href="${uploadUrl(it, c)}" data-upload="${c.platform === 'facebook' ? '' : c.id}">${icon('up')} ${c.platform === 'facebook' ? 'Post reel' : 'Upload'}</a>` : ''}</div>
       ${all.map((u) => `<div class="ch-up"><p>${pill(u)}<small class="muted">${u.state === 'scheduled' && u.publish_at ? `Goes public ${esc(when(u.publish_at * 1000))}` : `Uploaded ${esc(when(u.at * 1000))}`}${u.views ? ` · ${plural(count(u.views), 'view')}` : ''}</small></p>
         <p class="ch-title">${esc(u.title)}</p>${u.error && u.status === 'failed' ? `<p class="bad small">${esc(u.error)}</p>` : ''}
-        ${!isThere(u) || u.status !== 'done' ? '' : u.playlists === null ? '<p class="muted small">Its playlists weren’t checked yet. Press “Check now” on the page.</p>'
+        ${!isThere(u) || u.status !== 'done' ? '' : u.playlists === null ? '<p class="muted small">Its playlists weren’t checked yet. Press “Sync” on the page.</p>'
     : c.playlists.length ? `<ul class="pl-ticks" aria-label="Playlists">${c.playlists.map((p) => { const on = u.playlists.some((x) => x.id === p.id); return `<li>${tick(on)}<span class="${on ? '' : 'muted'}">${esc(p.title)}<span class="sr">: ${on ? 'in it' : 'not in it'}</span></span></li>`; }).join('')}</ul>`
       : '<p class="muted small">This channel has no playlists.</p>'}
         ${u.found ? `<p class="muted small">${u.found === 'hand' ? 'You said this video is this file.' : 'Posted some other way: found by its length and words.'} Change it on Platforms → Facebook.</p>` : ''}
@@ -399,9 +411,11 @@ async function load() {
   clearTimeout(load.timer);
   try {
     const d = await api(ROOT);
-    const was = state.syncing;
-    Object.assign(state, { ...d, error: '' });
-    if (was && !d.syncing) toast('YouTube checked');
+    const first = !state.items;
+    if (state.scan && !d.scan) state.checked = Date.now();
+    Object.assign(state, { ...d, error: '', tree: tree(d.folders) });
+    if (first && state.folder) setOpen(parents(state.tree, state.folder), true); // the address can name one deep inside
+    if (state.sync && !d.scan && !d.syncing) sayChanges();
   } catch (err) {
     if (err.status === 404) err.message = 'Restart the app to turn this page on: the one that is running is older than the page.';
     if (!state.items) state.error = err.message;
@@ -413,6 +427,36 @@ async function load() {
 async function scan() {
   try { state.scan = (await send(`${ROOT}/scan`, 'POST')).scan; } catch { /* load says what is wrong */ }
   await load();
+}
+
+/* Sync: the folders on this Mac into the app's list, and every connected channel and Page (it only reads there). */
+const snapshot = () => ({
+  files: new Map(state.items.flatMap((it) => it.files.filter(() => !it.gone).map((f) => [f.path, it.checksum]))),
+  states: new Map(state.items.flatMap((it) => it.uploads.map((u) => [u.id, u.state]))),
+  at: new Map(state.channels.map((c) => [c.id, c.synced_at])),
+});
+async function syncAll() {
+  if (!state.items) return;
+  state.sync = snapshot();
+  const has = (site) => state.channels.some((c) => c.platform === site && c.status === 'connected');
+  const errors = [];
+  await Promise.all(['youtube', 'facebook'].filter(has).map(async (site) => { // (Instagram is read with its Page)
+    try { await send(`/${site}/sync`, 'POST'); state.syncing = true; } catch (err) { errors.push(err.message); }
+  }));
+  if (errors.length) toast(errors.join(' '), true);
+  await scan();
+}
+function sayChanges() {
+  const was = state.sync;
+  const now = snapshot();
+  state.sync = null;
+  const added = [...now.files.keys()].filter((p) => !was.files.has(p)).length;
+  const gone = [...was.files.keys()].filter((p) => !now.files.has(p)).length;
+  const made = [...now.files].filter(([p, sum]) => was.files.has(p) && was.files.get(p) !== sum).length;
+  const moved = [...now.states].filter(([id, s]) => was.states.get(id) !== s).length;
+  const missed = state.channels.filter((c) => c.status === 'connected' && c.synced_at === was.at.get(c.id)).map((c) => c.title || c.handle);
+  const parts = [added && `${plural(added, 'new video')}`, gone && `${gone} no longer there`, made && `${made} made again`, moved && `${plural(moved, 'upload')} changed on your channels`].filter(Boolean);
+  toast(`${missed.length ? `Couldn’t read ${missed.join(', ')}. ` : ''}${parts.length ? `Synced: ${parts.join(', ')}` : missed.length ? 'Nothing else changed.' : 'Synced: everything was up to date'}`, missed.length > 0);
 }
 
 /* ---------- the folder picker ---------- */
@@ -429,11 +473,11 @@ async function browse(path) {
       || '<p class="muted pk-empty">No folders in here.</p>';
   } catch (err) { toast(err.message, true); }
 }
-async function addFolder() {
+async function addFolder(path = picker.path) {
   try {
-    const d = await send(`${ROOT}/folders`, 'POST', { path: picker.path });
+    const d = await send(`${ROOT}/folders`, 'POST', { path });
     $('#picker').close();
-    toast('Folder added');
+    toast(path === picker.path ? 'Folder added' : 'Reading the whole folder…');
     Object.assign(state, { folder: d.path, show: 'all', q: '', playlist: '', shown: PAGE, scan: state.scan || { done: 0, total: null } });
     $('#q').value = '';
     await load();
@@ -451,6 +495,11 @@ async function removeFolder() {
 
 /* ---------- events ---------- */
 const set = (change) => { Object.assign(state, { shown: PAGE, ...change }); render(); };
+function fold(path, on) {
+  setOpen([path], on);
+  if (!on && state.folder.startsWith(`${path}/`)) set({ folder: path, theme: '' }); // the one shown would be out of sight
+  else render();
+}
 function clear() { $('#q').value = ''; set({ folder: '', show: 'all', channel: 0, playlist: '', q: '', theme: '' }); }
 
 document.addEventListener('click', async (e) => {
@@ -461,7 +510,11 @@ document.addEventListener('click', async (e) => {
   const t = e.target.closest('button');
   if (!t) return;
   const d = t.dataset;
-  if (d.folder !== undefined) set({ folder: d.folder, theme: '' });
+  if (d.folder !== undefined) { setOpen([d.folder], true); set({ folder: d.folder, theme: '' }); }
+  else if (d.fold) fold(d.fold, !isOpen(d.fold));
+  else if (d.more !== undefined) set({ shown: state.shown + PAGE });
+  else if (t.id === 'fold-all') { const { kids } = state.tree.by.get(state.folder); setOpen(kids, !kids.every(isOpen)); render(); }
+  else if (t.id === 'folder-whole') addFolder(state.folder);
   else if (d.view) { localStorage.setItem('exSeriesView', d.view); set({ view: d.view }); }
   else if (d.theme !== undefined) set({ theme: d.theme });
   else if (d.show) set({ show: d.show });
@@ -471,7 +524,7 @@ document.addEventListener('click', async (e) => {
   else if (d.reveal) send(`${ROOT}/reveal`, 'POST', { path: d.reveal }).catch((err) => toast(err.message, true));
   else if (d.copy) {
     try { await navigator.clipboard.writeText(d.copy); toast('Checksum copied'); } catch { toast('Couldn’t copy it. Select the text and copy it instead.', true); }
-  } else if (t.id === 'rescan') scan();
+  } else if (t.id === 'rescan') syncAll();
   else if (t.id === 'again') load();
   else if (t.id === 'clear') clear();
   else if (t.id === 'more') set({ shown: state.shown + PAGE });
@@ -479,9 +532,6 @@ document.addEventListener('click', async (e) => {
   else if (t.id === 'pk-up') browse(picker.parent);
   else if (t.id === 'pk-cancel') $('#picker').close();
   else if (t.id === 'pk-add') addFolder();
-  else if (t.id === 'sync') {
-    try { await send('/youtube/sync', 'POST'); state.syncing = true; await load(); } catch (err) { toast(err.message, true); }
-  }
 });
 document.addEventListener('input', (e) => { if (e.target.id === 'q') set({ q: e.target.value }); });
 document.addEventListener('change', (e) => {
@@ -493,6 +543,8 @@ document.addEventListener('change', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   const q = $('#q');
+  const f = e.target.dataset?.folder && state.tree.by.get(e.target.dataset.folder);
+  if (f?.kids.length && ['ArrowRight', 'ArrowLeft'].includes(e.key) && !e.metaKey && !e.altKey) { e.preventDefault(); fold(f.path, e.key === 'ArrowRight'); }
   if (e.target.id === 'pk-path' && e.key === 'Enter') { e.preventDefault(); browse(e.target.value); }
   if (e.key === '/' && !document.querySelector('dialog[open]') && !e.target.matches('input, textarea, select')) { e.preventDefault(); q.focus(); }
   if (e.key === 'Escape' && e.target === q && q.value) { q.value = ''; set({ q: '' }); }

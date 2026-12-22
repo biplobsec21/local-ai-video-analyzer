@@ -1035,14 +1035,20 @@ several videos at once are uploaded from here.
 - **Where it looks.** The Reel Generator's export folder, every folder a reel was exported to or a video was uploaded
   from, and the folders you add with Add folder, all with their subfolders. A wide place such as Downloads or Documents
   is never searched just because one video came from it; only that video is listed. "Take off the list" hides a folder
-  and changes none of its files. The folders are looked through when the page opens and with Check folders; only new and
+  and changes none of its files. The folders are looked through when the page opens and with Sync; only new and
   changed files are read again (at most 5,000 videos are listed).
+- **Sync.** One button for both: the folders into the app's list (`exported.db`), and every connected channel, Page and
+  its Instagram into Platforms (it only reads there). It then says what changed, and which channel couldn't be read.
+- **Folders in folders.** A folder with folders in it opens and closes with the arrow at its right end (or **→** and
+  **←**), at the side and among its videos, where **Open all** opens them at once; what is open is remembered. Folders
+  that lie next to each other, such as single ones you uploaded from, are shown under the one that holds them; **List
+  the whole folder** there adds the rest of its videos (`static/tools/exported-items/folders.js`).
 - **The checksum.** Each video is known by a checksum of its size and its start, middle and end (`media.fingerprint`),
   the same one Platforms keeps with every upload. So a renamed, moved or copied file is still the same item, copies are
   one item, and a file that was made again is a new one: the page then says the channel has the older version. An upload
   whose file is gone stays in the list. It can be copied and searched.
 - **Channels and playlists.** How a video is on YouTube now (public, scheduled, private, removed) and the playlists it
-  is in are as of the last sync of the channel; Check now syncs. A video that was uploaded outside this app can't be
+  is in are as of the last sync of the channel. A video that was uploaded outside this app can't be
   matched to a file, because YouTube doesn't give a checksum, so its file says "Not uploaded yet".
 - **Several at once.** Tick videos in the list or in a series' Plan (Shift-click ticks everything in between, "Select
   all" the whole list as it is filtered), then **Upload to channels**. The panel sends every ticked video to every

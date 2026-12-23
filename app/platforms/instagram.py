@@ -9,7 +9,10 @@ it. Its calls use that Page's token (facebook.page_token), so nothing more goes 
 
 Posting a reel (upload_reel, run by worker.py) is Meta's steps for a file on this Mac: make a container
 (media_type REELS, upload_type resumable), send the file to rupload.facebook.com, wait until Instagram has processed
-it (status_code FINISHED), then publish the container. Instagram's API can't schedule a post, so a scheduled reel
+it (status_code FINISHED), then publish the container. A video over Instagram's limits (25 Mbps, 300 MB, 1920 wide) is
+sent as a lighter copy made for it (_fitting), which is deleted afterwards. Instagram processes the video while the upload
+request is open and refuses it after about half a minute, though the container often finishes all the same: _hand_over
+looks at it, and sends a lighter copy when it doesn't. Instagram's API can't schedule a post, so a scheduled reel
 stays in the queue until SEND_AHEAD before its time (store.claim_next_upload), is sent and processed, then waits
 (still queued, with its container in session_url) and is published by this app at its time. A container lasts 24
 hours; one that expired or failed is made again.
@@ -20,9 +23,13 @@ views (insights metric "views": plays on Instagram) when the sign-in has instagr
 refuses the views, so the posts are read again without them and the sync says why. Nothing on Instagram changes.
 """
 
+import json
 import logging
+import subprocess
+import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import facebook, store
@@ -41,6 +48,11 @@ POSTS_A_DAY = 100           # Meta: posts published through the API per account 
 CAPTION_MAX, HASHTAGS_MAX = 2200, 30
 POLL = 5                    # seconds between looks at a container Instagram is processing
 PROCESS_MAX = 20 * 60       # give up waiting for processing after this long
+# What Meta takes for a reel (ig-user/media, Reel specifications), and what a copy made to fit is aimed at.
+MAX_VIDEO_RATE, MAX_BYTES, MAX_WIDTH = 25_000_000, 300 * 1000 * 1000, 1920
+COPY_VIDEO_RATE, COPY_AUDIO_RATE = 8_000_000, 128_000  # (a minute at 20 Mbps never finished processing, at 8 it did)
+SETTLE = 60                 # seconds a container gets to finish after Instagram ran out of time in the upload
+SENDS = 3                   # times a file is handed over before giving up
 RUPLOAD = f"https://rupload.facebook.com/ig-api-upload/{facebook.VERSION}"
 
 
@@ -175,15 +187,7 @@ def upload_reel(up: dict, account: dict, progress, cancel: threading.Event) -> s
     if cid and _status(cid, token, app, page)[0] in ("ERROR", "EXPIRED", None):
         cid = None
     if not cid:
-        form = ({"media_type": "STORIES", "upload_type": "resumable"} if story else
-                {"media_type": "REELS", "upload_type": "resumable", "caption": up.get("description") or "",
-                 "share_to_feed": "true"})
-        d = facebook._call("POST", f"{account['account_id']}/media", token, app, data=form, account=page)
-        cid = str(d.get("id") or "")
-        if not cid:
-            raise facebook.FacebookError("Instagram didn't start the upload (no container came back). Try again.")
-        store.update_upload(up["id"], session_url=cid, bytes_sent=0)
-        facebook._send(cid, token, path, 0, size, progress, cancel, url=f"{RUPLOAD}/{cid}")
+        cid = _hand_over(up, account, page, path, size, progress, cancel, story)
     progress(size)
     _wait_processed(cid, token, app, page, cancel, story)
     if up.get("publish_at") and up["publish_at"] > time.time():
@@ -193,6 +197,109 @@ def upload_reel(up: dict, account: dict, progress, cancel: threading.Event) -> s
     if not media:
         raise facebook.FacebookError(f"Instagram didn't publish the {'story' if story else 'reel'} (no post id came back).")
     return media
+
+
+def _hand_over(up: dict, account: dict, page: dict, path: Path, size: int, progress, cancel: threading.Event, story: bool) -> str:
+    """Make a container and send it the file; returns the container. Nothing is posted here, so trying again can't post
+    twice: when Instagram runs out of time, the container is watched for a while, then a lighter copy goes to a new one."""
+    token, app = facebook.page_token(page), facebook._app()
+    for n in range(1, SENDS + 1):
+        form = ({"media_type": "STORIES", "upload_type": "resumable"} if story else
+                {"media_type": "REELS", "upload_type": "resumable", "caption": up.get("description") or "",
+                 "share_to_feed": "true"})
+        d = facebook._call("POST", f"{account['account_id']}/media", token, app, data=form, account=page)
+        cid = str(d.get("id") or "")
+        if not cid:
+            raise facebook.FacebookError("Instagram didn't start the upload (no container came back). Try again.")
+        store.update_upload(up["id"], session_url=cid, bytes_sent=0)
+        try:
+            with _fitting(path, cancel, STORY_BYTES if story else MAX_BYTES, light=n > 1) as send:
+                total = send.stat().st_size
+                facebook._send(cid, token, send, 0, total, lambda sent: progress(size * sent // total), cancel,
+                               url=f"{RUPLOAD}/{cid}")
+            return cid
+        except facebook.FacebookError as e:  # not taken, though every byte may have gone: a retry has to send it again
+            store.update_upload(up["id"], session_url=None, bytes_sent=0)
+            if not isinstance(e, facebook.OutOfTime):
+                raise
+            if _settled(cid, token, app, page, cancel):
+                store.update_upload(up["id"], session_url=cid, bytes_sent=size)
+                return cid
+            if n == SENDS:
+                raise facebook.FacebookError(f"{e.message} It ran out of time processing the video {SENDS} times, also with a "
+                                             "lighter copy. Try again later, or post a shorter one.", e.status, e.code) from e
+            log.info("upload %s: Instagram ran out of time; sending a lighter copy", up["id"])
+    raise AssertionError("unreachable")
+
+
+def _settled(cid: str, token: str, app: dict, page: dict, cancel: threading.Event) -> bool:
+    """Whether a container finishes by itself after Instagram ran out of time in the upload request."""
+    until = time.monotonic() + SETTLE
+    while True:
+        code, _ = _status(cid, token, app, page)
+        if code == "FINISHED":
+            return True
+        if code != "IN_PROGRESS" or time.monotonic() > until:
+            return False
+        if cancel.wait(POLL):
+            raise facebook.Canceled()
+
+
+def _look(path: Path, limit: int) -> dict | None:
+    """The video's length and what of it is over Instagram's limits; None when it can't be read (Instagram decides)."""
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                              "stream=width,bit_rate:format=duration,bit_rate", "-of", "json", str(path)],
+                             capture_output=True, text=True, timeout=120, check=True).stdout
+        d = json.loads(out)
+        stream, whole = d["streams"][0], d["format"]
+        seconds, width = float(whole["duration"]), int(stream["width"])
+        rate = int(stream.get("bit_rate") or whole.get("bit_rate") or 0)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError):
+        return None
+    size = path.stat().st_size
+    over = [t for t, yes in ((f"{rate / 1e6:.1f} Mbps", rate > MAX_VIDEO_RATE), (f"{size / 1e6:.0f} MB", size > limit),
+                             (f"{width} pixels wide", width > MAX_WIDTH)) if yes]
+    return {"seconds": seconds, "over": over} if seconds > 0 else None
+
+
+@contextmanager
+def _fitting(path: Path, cancel: threading.Event, limit: int = MAX_BYTES, light: bool = False):
+    """The file to send: the video itself, or, when it is over Instagram's limits (or light is asked for), a lighter
+    copy in the shape Meta asks for (H.264, AAC, the index at the front, no edit lists), kept only while it is sent. The
+    video isn't changed."""
+    video = _look(path, limit)
+    if not video or not (video["over"] or light):
+        yield path
+        return
+    why = f"This video is over Instagram's limits ({', '.join(video['over'])})" if video["over"] else "Instagram ran out of time with this video"
+    log.info("%s: %s; sending a lighter copy", path.name, why)
+    rate = int(min(COPY_VIDEO_RATE, limit * 0.9 * 8 / video["seconds"] - COPY_AUDIO_RATE))
+    with tempfile.TemporaryDirectory(prefix="instagram-") as folder:
+        out = Path(folder) / "reel.mp4"
+        cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(path), "-map", "0:v:0", "-map", "0:a:0?",
+               "-vf", f"scale='min({MAX_WIDTH},iw)':-2", "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-bf", "0",  # (without B-frames the picture starts with the sound, though there is no edit list)
+               "-maxrate", str(rate), "-bufsize", str(rate), "-pix_fmt", "yuv420p", "-flags", "+cgop",
+               "-c:a", "aac", "-b:a", str(COPY_AUDIO_RATE), "-ar", "48000", "-ac", "2",
+               "-use_editlist", "0", "-movflags", "+faststart", str(out)]
+        with open(Path(folder) / "log.txt", "w+") as said:
+            try:
+                run = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=said)
+            except OSError as e:
+                raise facebook.FacebookError("Couldn't make a lighter copy for Instagram: ffmpeg isn't installed.") from e
+            try:
+                while run.poll() is None:
+                    if cancel.wait(0.3):
+                        raise facebook.Canceled()
+            finally:
+                if run.poll() is None:
+                    run.kill()
+                    run.wait()
+            if run.returncode or not out.is_file():
+                said.seek(0)
+                log.warning("lighter copy of %s failed: %s", path.name, said.read()[-500:])
+                raise facebook.FacebookError(f"{why}, and a lighter copy couldn't be made. Export it smaller, then try again.")
+        yield out
 
 
 def _status(cid: str, token: str, app: dict, page: dict) -> tuple[str | None, str]:

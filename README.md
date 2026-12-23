@@ -1103,7 +1103,10 @@ Facebook or **its own**, and the **same time** as Facebook, **now**, or **its ow
 still go up on Instagram). Instagram's API has no drafts and can't schedule: for a scheduled post this Mac sends it
 half an hour before and publishes it at its time, so the app must be running then (if it isn't, it posts as soon
 as the app is back). Instagram's limits are checked first: captions up to 2,200 characters, 30 hashtags, and 100
-posts a day from apps.
+posts a day from apps. Instagram takes reels of up to 25 Mbps, 300 MB and 1,920 pixels wide: for a video over that, the
+app sends a lighter copy it makes for the upload and deletes afterwards (your file isn't changed). Instagram also
+gives up on a long or heavy video after about half a minute, though it often finishes all the same: the app checks, and
+sends a lighter copy if it didn't. If it still refuses, its reason is shown, and **Try again** sends the file again.
 
 **Also share to the story** (one for the Page, one for Instagram, each remembered) shares the same video to the
 story too, at that side's time and without the caption; stories show for 24 hours. Meta takes story videos of 3 to

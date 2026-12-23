@@ -6,9 +6,12 @@ Instagram's API can't schedule, by this app at its time. Meta is faked (httpx.Mo
 """
 
 import os
+import subprocess
 import tempfile
+import threading
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
@@ -19,7 +22,7 @@ os.environ["PLATFORMS_OPEN_BROWSER"] = "0"
 import httpx
 from fastapi.testclient import TestClient
 
-from app import main
+from app import main, media
 from app.platforms import facebook, instagram, keychain, routes, store, timesheet
 from tests.test_facebook import APP_ID, SECRET, FakeFacebook
 
@@ -38,6 +41,9 @@ class FakeMeta(FakeFacebook):
         self.published: list[str] = []
         self.looks = 1      # IN_PROGRESS this many times before FINISHED
         self.fail = False   # processing ends in ERROR
+        self.refuse = None  # what rupload answers instead of taking the file
+        self.late = 0       # rupload answers "Request processing failed" this many times, though it got the file
+        self.stuck = 0      # the first containers that never finish
         self.stories: dict[str, str] = {}  # Page story video id -> its post id, once finished
         self.posts: list[dict] = []  # what Instagram lists as the account's posts (newest first)
         self.views: dict[str, int] = {}  # each post's views, given only with instagram_manage_insights
@@ -47,8 +53,14 @@ class FakeMeta(FakeFacebook):
             cid = r.url.path.rsplit("/", 1)[-1]
             assert r.headers["authorization"] == "OAuth PAGE-1", "the Page token, in the header"
             assert r.headers["offset"] == "0"
+            if self.refuse is not None:
+                r.read()
+                return httpx.Response(400, json=self.refuse)
             self.containers[cid]["bytes"] = r.read()
             assert len(self.containers[cid]["bytes"]) == int(r.headers["file_size"])
+            if self.late:
+                self.late -= 1
+                return httpx.Response(400, json={"debug_info": {"retriable": False, "type": "ProcessingFailedError", "message": "Request processing failed"}})
             return httpx.Response(200, json={"success": True, "message": "Upload successful."})
         if r.url.host == "rupload.facebook.com":  # a Page reel's file
             return super().__call__(r)
@@ -99,7 +111,7 @@ class FakeMeta(FakeFacebook):
                 c["error"] = True
                 return httpx.Response(200, json={"status_code": "ERROR", "status": "Error: unsupported video"})
             c["looked"] += 1
-            done = c["bytes"] and c["looked"] > self.looks
+            done = c["bytes"] and c["looked"] > self.looks and int(path[1:]) > self.stuck
             return httpx.Response(200, json={"status_code": "PUBLISHED" if path in self.published else "FINISHED" if done else "IN_PROGRESS"})
         if path == f"{IG}/media_publish":
             cid = body["creation_id"]
@@ -381,6 +393,102 @@ class Instagram(unittest.TestCase):
         self.run_queue()
         self.assertEqual((store.get_upload(ig_id)["status"], self.fb.published), ("done", ["c2"]))
 
+
+    def test_a_refused_file_says_instagrams_reason(self):
+        self.connect()
+        r = self.queue(self.page()["id"], file_path=self.video(), description="Hi", when="now", instagram=True)
+        ig_id = r.json()["instagram_upload"]["id"]
+        for answer, words in (
+            ({"debug_info": {"retriable": False, "type": "ProcessingFailedError",
+                             "message": '{"success":false,"error":{"message":"unauthorized user request"}}'}}, "unauthorized user request"),
+            ({"debug_info": {"retriable": False, "type": "ProcessingFailedError", "message": "Unsupported file"}}, "Unsupported file"),
+            ({"debug_info": {"type": "ProcessingFailedError"}}, "ProcessingFailedError"),
+            ({"error": {"message": "Bad video"}}, "Bad video"),
+            ({}, "no reason given"),
+        ):
+            self.fb.refuse = answer
+            self.run_queue()
+            up = store.get_upload(ig_id)
+            self.assertEqual((up["error"], up["session_url"], up["bytes_sent"]), (f"Instagram didn't take the file ({words}).", None, 0))
+            self.api.post(f"/api/platforms/uploads/{ig_id}/retry")
+        self.fb.refuse = None
+        self.run_queue()
+        self.assertEqual(store.get_upload(ig_id)["status"], "done")
+
+    def late(self, late, stuck, path=None):
+        self.connect()
+        r = self.queue(self.page()["id"], file_path=path or self.video(), description="Hi", when="now", instagram=True)
+        self.fb.late, self.fb.stuck = late, stuck
+        with mock.patch.object(instagram, "SETTLE", 0.05):
+            self.run_queue()
+        return store.get_upload(r.json()["instagram_upload"]["id"])
+
+    def test_refused_for_time_but_finished_all_the_same_is_posted_once(self):
+        up = self.late(late=1, stuck=0)
+        self.assertEqual((up["status"], up["error"], self.fb.published, len(self.fb.containers)), ("done", None, ["c1"], 1))
+
+    def test_refused_for_time_and_stuck_goes_again_as_a_lighter_copy(self):
+        path = self.real_video()
+        with mock.patch.object(instagram, "COPY_VIDEO_RATE", 80_000):
+            up = self.late(late=1, stuck=1, path=path)
+        self.assertEqual((up["status"], up["error"], self.fb.published), ("done", None, ["c2"]))
+        self.assertEqual(self.fb.containers["c1"]["bytes"], open(path, "rb").read(), "first the video itself")
+        self.assertLess(len(self.fb.containers["c2"]["bytes"]), len(self.fb.containers["c1"]["bytes"]))
+
+    def test_refused_for_time_every_time_gives_up_and_a_retry_sends_again(self):
+        up = self.late(late=9, stuck=3)
+        self.assertEqual((up["status"], up["session_url"], up["bytes_sent"], len(self.fb.containers)), ("failed", None, 0, 3))
+        self.assertIn("ran out of time", up["error"])
+        self.assertEqual(self.fb.published, [])
+        self.fb.late = 0
+        self.api.post(f"/api/platforms/uploads/{up['id']}/retry")
+        self.run_queue()
+        self.assertEqual((store.get_upload(up["id"])["status"], self.fb.published), ("done", ["c4"]))
+
+    # ---------- a lighter copy for a video over Instagram's limits ----------
+
+    def real_video(self):
+        path = self.video(0)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=4", "-f", "lavfi", "-i",
+                        "sine=d=4", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", path], check=True)
+        return path
+
+    def test_a_video_over_the_limit_is_sent_as_a_lighter_copy(self):
+        self.connect()
+        path = self.real_video()
+        before = open(path, "rb").read()
+        r = self.queue(self.page()["id"], file_path=path, description="Hi", when="now", instagram=True)
+        with mock.patch.object(instagram, "MAX_VIDEO_RATE", 100_000), mock.patch.object(instagram, "COPY_VIDEO_RATE", 80_000), \
+                self.assertLogs("platforms.instagram", "INFO") as said:
+            self.run_queue()
+        up = store.get_upload(r.json()["instagram_upload"]["id"])
+        self.assertEqual((up["status"], up["bytes_sent"], up["error"]), ("done", up["file_size"], None))
+        self.assertIn("lighter copy", said.output[0])
+        sent = self.fb.containers["c1"]["bytes"]
+        self.assertLess(len(sent), len(before))
+        self.assertLess(sent.index(b"moov"), sent.index(b"mdat"), "the index is at the front")
+        self.assertNotIn(b"elst", sent, "no edit lists")
+        copy = Path(self.video(0))
+        copy.write_bytes(sent)
+        start = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=start_time", "-of",
+                                "csv=p=0", str(copy)], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(float(start), 0, "the picture starts with the sound")
+        self.assertEqual(open(path, "rb").read(), before, "the video itself isn't changed")
+
+    def test_a_video_within_the_limits_is_sent_as_it_is(self):
+        path = Path(self.real_video())
+        with instagram._fitting(path, threading.Event()) as send:
+            self.assertEqual(send, path)
+
+    def test_the_copy_is_deleted_and_canceling_stops_it(self):
+        path, stop = Path(self.real_video()), threading.Event()
+        with mock.patch.object(instagram, "MAX_WIDTH", 160):
+            with instagram._fitting(path, stop) as send:
+                self.assertEqual(media.probe(send)["width"], 160)
+            self.assertFalse(send.parent.exists())
+            stop.set()
+            with self.assertRaises(facebook.Canceled), instagram._fitting(path, stop):
+                self.fail("sent although canceled")
 
     # ---------- its own caption and time, and stories ----------
 

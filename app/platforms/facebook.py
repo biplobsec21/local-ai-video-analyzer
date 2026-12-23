@@ -530,6 +530,14 @@ def _sent_so_far(video_id: str, token: str, app: dict, account: dict, size: int)
     return int(sent) if isinstance(sent, (int, float)) and 0 <= sent <= size else 0
 
 
+OUT_OF_TIME = "Request processing failed"
+
+
+class OutOfTime(FacebookError):
+    """Instagram got the whole file but didn't finish processing it inside the upload request (about half a minute, then
+    it answers OUT_OF_TIME). Its container may still finish by itself."""
+
+
 def _send(video_id: str, token: str, path: Path, offset: int, size: int, progress, cancel: threading.Event,
           url: str | None = None) -> None:
     """Send the file (from offset) to rupload.facebook.com: a Page reel's video id, or an Instagram container's url."""
@@ -553,7 +561,8 @@ def _send(video_id: str, token: str, path: Path, offset: int, size: int, progres
         raise FacebookError("The upload was cut off (the internet dropped?). Try again: it carries on where it stopped.") from e
     data = _json(r)
     if r.status_code != 200 or data.get("success") is False:
-        raise FacebookError(_message(data, "Facebook didn't take the file"), r.status_code, _code(data))
+        kind = OutOfTime if url and _upload_reason(data) == OUT_OF_TIME else FacebookError
+        raise kind(_message(data, f"{'Instagram' if url else 'Facebook'} didn't take the file"), r.status_code, _code(data))
 
 
 def posted_today(account_pk: int, now: float | None = None, stories: bool = False) -> int:
@@ -605,11 +614,28 @@ def _code(data: dict) -> int | None:
 
 def _message(data: dict, lead: str) -> str:
     err = data.get("error") if isinstance(data.get("error"), dict) else {}
-    msg = err.get("error_user_msg") or err.get("message") or ""
+    msg = err.get("error_user_msg") or err.get("message") or _upload_reason(data)
     if "redirect_uri" in msg:
         return (f"{lead}: Facebook doesn't allow this app's return address. In your Meta app, Facebook Login → "
                 "Settings → Valid OAuth Redirect URIs, add the address shown in Settings here, then try again.")
     return f"{lead} ({msg or 'no reason given'})."
+
+
+def _upload_reason(data: dict) -> str:
+    """Why rupload.facebook.com refused a file: it answers {"debug_info": {"type", "message"}}, and the message is
+    often JSON again, with the real one inside."""
+    info = data.get("debug_info")
+    if not isinstance(info, dict):
+        return ""
+    msg = str(info.get("message") or "")
+    try:
+        inner = json.loads(msg)
+    except ValueError:
+        inner = None
+    if isinstance(inner, dict):
+        err = inner.get("error")
+        msg = str((err.get("error_user_msg") or err.get("message") if isinstance(err, dict) else err) or inner.get("message") or "")
+    return (msg or str(info.get("type") or "")).strip().rstrip(".")[:300]
 
 
 def _json(r: httpx.Response) -> dict:

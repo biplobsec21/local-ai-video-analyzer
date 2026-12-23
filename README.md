@@ -635,6 +635,20 @@ export an MP4. Everything runs on this Mac, with the same speech and AI models a
 **1. Add narrations.** Drop audio or video files on the page (MP3, M4A, WAV, AAC, FLAC, OGG, MP4, MOV…) or press
 **Choose files…**. Each file becomes its own reel; only its sound is used. Other files are skipped with a message.
 
+**From a scholar.** The pills above the list are the people in [Scholars](#scholars), with how many analyzed talks each has.
+Click one, or several, and their talks take the place of the reels, each with **Generate reel**; or tick some and make them
+together. Talks that are a reel already are left out: they are under **Reels made**. Search looks through what is said, and
+topic, length and order narrow it down. **Each reel** says how they are made (remembered):
+
+- **Best part** opens with the strongest hook of the talk, then plays the talk, or the part around the hook when it would
+  be longer than 3 minutes with it. **Whole talk** plays it from start to end.
+- **Scholar's video** keeps the talk's own picture; **Library footage** uses only the voice.
+- **Subtitles** are off for the scholar's video, as many of these have words on them already, and on for footage.
+
+The queue cuts the video before it transcribes it; the talk's file is only read. Check that the opening line means the same
+on its own as it does in the talk. Reels made from files cut elsewhere count as a scholar's when the file name starts with
+the name. The code is `app/scholars/reel.py`, `static/tools/reel-generator/talks.js` and `tests/test_scholar_reels.py`.
+
 **Many at once: Select in bulk….** Opens a panel from the right. On the left are the lists from Download Any
 Content (Facebook, Instagram, TikTok, YouTube…) and **Choose a folder**, which browses any folder or drive on this
 Mac. Click videos to select them, Shift-click for a range, ⌘A for all shown; you can mix several lists and
@@ -989,7 +1003,7 @@ what was actually published.
 | `exports` | exported file (kept when the reel is deleted; project_id becomes empty) | project_id, job_id, project_name, project_version, file_path, file_name, **fingerprint** (of the MP4), size_bytes, duration, width, height, fps, language, text (all sentences), settings_json, segment_count, clip_count, backfilled, created_at |
 | `export_segments` | sentence as it was exported | export_id, idx, start_sec, end_sec, text, edited, words_json, keywords_json, category |
 | `export_clips` | clip as it was exported | export_id, position, start_sec, end_sec, in_point, segment_idx, manual, video_id, **video_fingerprint**, and the library video as it was then: file_name, file_path, video_duration, category, subcategory, tags_json, description |
-| `batches` | bulk run from **Select in bulk** | name, source_kind (downloads, folder, files), source_ref (the download list id or the folder), created_at |
+| `batches` | bulk run from **Select in bulk** | name, source_kind (downloads, folder, files, scholars), source_ref (the download list id or the folder), created_at |
 | `tags`, `project_tags` | group of reels, and which reels are in it | name (unique, case ignored), created_at; project_id, tag_id (`reels.db` version 8; `reels.db.bak-v7` is the copy made before it) |
 | `suggestions`, `jobs`, `settings` | footage suggestion, background job, setting | |
 | `v_reels` (view) | reel | name, language, duration, stage, full text, segment and clip counts, the footage's categories and tags (JSON arrays), export count |

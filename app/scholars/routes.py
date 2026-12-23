@@ -3,10 +3,11 @@
 import logging
 import os
 import shutil
+import sqlite3
 from collections import Counter
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -85,6 +86,40 @@ def list_quotes(saved: bool = False, hooks: bool = False, scholar: int = 0, topi
     rows, total = store.quotes(saved=saved, hooks=hooks, limit=size, offset=(max(1, page) - 1) * size, q=q, scholar=scholar,
                                topic=topic, language=language, length=length)
     return {"quotes": rows, "total": total}
+
+
+# ---------- talks to make reels of (the Reel Generator's page) ----------
+
+@router.get("/speakers")
+def speakers():
+    """The scholars with talks to make reels of, and whose talk each reel was made of: {reel id: scholar id}."""
+    return {"scholars": store.speakers(), "reels": reel.speakers()}
+
+
+def _made(rows: list[dict]) -> dict[str, int]:
+    try:
+        return reel.reels.made_from([r["file_path"] for r in rows], [r["fingerprint"] for r in rows])
+    except sqlite3.Error:  # the Reel Generator is off (its page says why)
+        return {}
+
+
+@router.get("/for-reels")
+def for_reels(scholar: list[int] = Query([]), topic: str = "", length: str = "", q: str = "", sort: str = "newest",  # noqa: B008
+              offset: int = 0, size: int = 30):
+    """Talks no reel was made of yet, each with the reel it makes by itself (`best`: hook first).
+    topics: how many talks each topic has with the other filters on."""
+    size = max(1, min(size, 100))
+    rows = store.for_reels(sort=sort, scholar=scholar, length=length, q=q)
+    made = _made(rows)
+    rows = [r for r in rows if r["file_path"] not in made and r["fingerprint"] not in made]
+    topics = Counter(r["topic"] for r in rows if r["topic"])
+    rows = [r for r in rows if not topic or r["topic"] == topic]
+    at = max(0, offset)
+    out = []
+    for t in store.with_hooks([r["id"] for r in rows[at:at + size]]):
+        got = {k: t[k] for k in ("id", "scholar_id", "scholar", "title", "topic", "language", "duration_sec", "file_path")}
+        out.append({**got, "found": os.path.isfile(t["file_path"]), "best": reel.best(t)})
+    return {"talks": out, "total": len(rows), "topics": [{"id": k, "count": n} for k, n in topics.most_common()]}
 
 
 class Saved(BaseModel):

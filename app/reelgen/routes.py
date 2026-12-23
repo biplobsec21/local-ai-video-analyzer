@@ -3,6 +3,7 @@
 import array
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -121,7 +122,7 @@ def status():
         "current": {"id": cur["id"], "kind": cur["kind"], "project_id": cur["project_id"]} if cur else None,
         "db_error": store.MIGRATION_ERROR,
         "restart_needed": code_changed(),  # the app was updated while it ran
-        "features": ["original", "groups", "audio"],  # what this server knows, for the page to check
+        "features": ["original", "groups", "audio", "talks"],  # what this server knows, for the page to check
         **({} if store.MIGRATION_ERROR else {
             "export_folder": store.get_setting("export_folder") or str(config.REEL_EXPORT_DIR),
             **store.queue_counts(),
@@ -269,14 +270,29 @@ class BulkItem(BaseModel):
     path: str
     title: str | None = Field(None, max_length=300)
     download_file_id: int | None = None
+    # only these stretches of the file (seconds), played in this order: a talk's hook, then the talk
+    parts: list[tuple[float, float]] | None = Field(None, min_length=1, max_length=4)
+    language: str | None = Field(None, max_length=8)  # what is spoken, when it is known already
+
+
+BULK_CUT_MAX = 600  # seconds of a reel cut from a longer file
+
+
+def _stretches(parts: list[tuple[float, float]], duration: float) -> list[tuple[float, float]] | None:
+    """The stretches inside the file, or None when they make no reel."""
+    out = [(round(a, 3), round(min(b, duration), 3)) for a, b in parts]
+    if any(not (math.isfinite(a) and math.isfinite(b)) or a < 0 or b - a < 0.3 for a, b in out):
+        return None
+    return out if 1 <= sum(b - a for a, b in out) <= BULK_CUT_MAX else None
 
 
 class BulkBody(BaseModel):
     name: str = Field("", max_length=120)
-    source_kind: str = Field("files", pattern="^(downloads|folder|files|bucket)$")
+    source_kind: str = Field("files", pattern="^(downloads|folder|files|bucket|scholars)$")
     source_ref: str | None = Field(None, max_length=2000)
     items: list[BulkItem] = Field(..., min_length=1, max_length=BULK_MAX)
     skip_made: bool = True
+    batch: bool = True  # list these drafts together as a batch
     settings: dict | None = None  # the look of every draft (cleaned over the default); None: the default
     clear_bucket: bool = False  # take the videos that became drafts out of the bucket
     seo: bool = False  # write each draft's YouTube SEO once it is transcribed and has footage
@@ -325,7 +341,7 @@ def bulk(body: BulkBody):
 
     name = " ".join(body.name.split()) or (Path(body.source_ref).name if body.source_kind == "folder" and body.source_ref
                                            else time.strftime("Batch %d %b %H:%M"))
-    batch_id = store.create_batch(name[:120], body.source_kind, body.source_ref)
+    batch_id = store.create_batch(name[:120], body.source_kind, body.source_ref) if body.batch else None
     created = []
     made_paths: list[str] = []
     matched: list[str] = []  # asked to keep their own picture, but they have none
@@ -342,6 +358,22 @@ def bulk(body: BulkBody):
         try:  # a file either becomes a whole draft or leaves nothing behind
             folder = store.project_dir(pid)
             folder.mkdir(parents=True, exist_ok=True)
+            if it.parts:  # cut by the queue, before it is transcribed
+                has_audio, duration = _audio_info(src)
+                parts = _stretches(it.parts, duration)
+                if not has_audio or not parts:
+                    store.delete_project(pid)
+                    skipped.append({"file": src.name, "reason": "That part of the video can't be cut" if has_audio else "No sound in this file"})
+                    continue
+                store.set_audio(pid, "", round(sum(b - a for a, b in parts), 3))
+                if tags:
+                    store.set_tags(pid, tags)
+                store.add_job(pid, "transcribe", {"cut": {"source": str(src), "parts": parts}, "language": it.language or None})
+                if body.seo:
+                    store.add_job(pid, "seo", {"language": "auto", "research": body.seo_research})
+                created.append(pid)
+                made_paths.append(str(src))
+                continue
             dest = folder / ("narration" + src.suffix.lower())
             _place_narration(src, dest)
             has_audio, duration = _audio_info(dest)
@@ -354,7 +386,7 @@ def bulk(body: BulkBody):
                 store.set_source_size(pid, *own)
             if tags:
                 store.set_tags(pid, tags)
-            store.add_job(pid, "transcribe")
+            store.add_job(pid, "transcribe", {"language": it.language} if it.language else None)
             if body.seo:  # waits behind the transcription and footage suggestions
                 store.add_job(pid, "seo", {"language": "auto", "research": body.seo_research})
         except OSError as e:
@@ -368,7 +400,7 @@ def bulk(body: BulkBody):
             continue
         created.append(pid)
         made_paths.append(str(src))
-    if not created:
+    if not created and batch_id:
         store.delete_batch_if_empty(batch_id)
         batch_id = None
     elif body.clear_bucket:
@@ -550,7 +582,9 @@ def transcribe_again(project_id: int, body: RetranscribeBody):
         raise HTTPException(409, "This transcript has corrections that would be lost. Confirm to replace them.")
     if store.has_job(project_id, "transcribe"):
         return {"queued": False}
-    store.add_job(project_id, "transcribe")
+    # a draft whose video was not cut yet still has to be
+    cut = ((store.latest_job(project_id, "transcribe") or {}).get("params") or {}).get("cut")
+    store.add_job(project_id, "transcribe", {"cut": cut} if cut else None)
     store.set_stage(project_id, "waiting")
     worker.wake()
     return {"queued": True}

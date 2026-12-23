@@ -3,6 +3,7 @@
 The video is put together here, as a new file; the talk's own file is only read. The Reel Generator then takes it as a
 draft that keeps its own video, so subtitles, text, SEO and the export work as for any other reel."""
 
+import json
 import os
 import sqlite3
 import tempfile
@@ -13,8 +14,10 @@ from .. import config, media
 from ..reelgen import effects, routes
 from ..reelgen import store as reels
 from ..reelgen.render import FPS
+from . import hooks, store
 
 MAX_SECONDS = 600  # the whole reel
+SHORT = 180  # seconds: YouTube Shorts end here
 FADE = 0.03  # seconds; takes the click out of a cut in the sound
 _one = threading.Lock()  # one cut at a time
 
@@ -30,6 +33,28 @@ def plan(hook: tuple[float, float], body: tuple[float, float], repeat: bool) -> 
     if len(out) > 1 and abs(out[0][1] - out[1][0]) < 0.05:  # already right after each other
         out[:2] = [(out[0][0], out[1][1])]
     return out
+
+
+def best(talk: dict) -> dict | None:
+    """The reel a talk makes by itself: its strongest hook first, then the talk, or the part around the hook when that
+    would be too long for a Short. {"text", "kind", "parts", "seconds"}; None: the talk is best played as it is."""
+    duration = talk["duration_sec"] or 0
+    found = [h for h in talk["hooks"] if h["end_sec"] <= duration + 0.1]
+    if not found:
+        return None
+    hook = next((h for h in found if h["start_sec"] > 3), found[0])  # the talk's own opening is no use as its hook
+    at = (hook["start_sec"], min(hook["end_sec"], duration))
+    if duration + at[1] - at[0] <= SHORT:
+        body = (0.0, duration)
+    elif hook["part_end"]:
+        body = (hook["part_start"], min(hook["part_end"], duration))
+    else:
+        part = hooks.part_around(hooks.lines(json.loads(talk["segments_json"] or "[]")), {"start": at[0], "end": at[1]})
+        body = (min(part["start"], at[0]), min(max(part["end"], at[1]), duration))
+    parts = plan(at, body, at[0] - body[0] > 3)
+    if parts == [(0.0, round(duration, 3))]:
+        return None
+    return {"text": hook["text"], "kind": hook["hook"], "parts": parts, "seconds": round(sum(b - a for a, b in parts), 1)}
 
 
 def cut(source: Path, parts: list[tuple[float, float]], out: Path) -> None:
@@ -60,18 +85,50 @@ def make(talk: dict, parts: list[tuple[float, float]], subtitles: bool) -> int:
         pid = reels.create_project((talk["title"] or source.stem)[:120], source.name, 0, settings,
                                    source_path=str(source), source_fingerprint=talk["fingerprint"])
         try:
-            folder = reels.project_dir(pid)
-            folder.mkdir(parents=True, exist_ok=True)
-            audio = folder / made.name
-            os.replace(made, audio)
-            reels.set_audio(pid, audio, round(info["duration_sec"], 3))
-            reels.set_source_size(pid, info["width"], info["height"])
+            _place(pid, made, info)
             reels.add_job(pid, "transcribe", {"language": talk["language"]} if talk["language"] else None)
         except Exception:
             reels.delete_project(pid)
             raise
     routes.worker.wake()
     return pid
+
+
+def _place(pid: int, made: Path, info: dict) -> None:
+    folder = reels.project_dir(pid)
+    folder.mkdir(parents=True, exist_ok=True)
+    audio = folder / made.name
+    os.replace(made, audio)
+    reels.set_audio(pid, audio, round(info["duration_sec"], 3))
+    reels.set_source_size(pid, info["width"], info["height"])
+
+
+def cut_for(pid: int, source: Path, parts: list[tuple[float, float]]) -> None:
+    """For the reel queue: cut the video of a draft that is there already (drafts made in bulk)."""
+    if not source.is_file():
+        raise media.MediaError("The video file was not found. Is the drive connected?")
+    with tempfile.TemporaryDirectory(prefix="hook-reel-", dir=config.REELS_DIR) as tmp:
+        made = Path(tmp) / "narration.mp4"
+        cut(source, parts, made)
+        info = media.probe(made)
+        if reels.get_project(pid):  # not deleted meanwhile
+            _place(pid, made, info)
+
+
+def speakers() -> dict[int, int]:
+    """Whose talk each reel was made of: {reel id: scholar id}. By its file, else by a file name that starts with the
+    scholar's name ("Abu Bakr Zoud - dua.mp4", a talk that was cut somewhere else)."""
+    try:
+        with reels.connect() as c:
+            made = c.execute("SELECT id, source_name, source_path, source_fingerprint FROM projects").fetchall()
+    except sqlite3.Error:
+        return {}
+    who = store.scholars_of([r["source_path"] for r in made if r["source_path"]],
+                            [r["source_fingerprint"] for r in made if r["source_fingerprint"]])
+    names = {s["name"].casefold(): s["id"] for s in store.speakers()}
+    found = {r["id"]: who.get(r["source_path"]) or who.get(r["source_fingerprint"])
+             or next((i for n, i in names.items() if (r["source_name"] or "").casefold().startswith(n)), None) for r in made}
+    return {k: v for k, v in found.items() if v}
 
 
 def made_from(talk: dict) -> list[dict]:

@@ -6,6 +6,7 @@ import {
 import { openEditor, closeEditor } from './editor.js';
 import { openBulk } from './bulk.js';
 import * as channels from './channels.js';
+import * as talks from './talks.js';
 
 const state = { projects: [], active: [], batches: [], batch: null, status: null, timer: 0, renaming: null, cards: null,
   tags: [], tag: localStorage.getItem('rgGroup') || null, tagging: null, // groups; the one shown; the reel getting one
@@ -102,7 +103,7 @@ async function refresh() {
   if ($('#home').hidden) return;
   try {
     const [data, b, g] = await Promise.all([api('/projects'), api('/batches').catch(() => ({ batches: [] })),
-      api('/tags').catch(() => ({ tags: [] })), channels.load()]);
+      api('/tags').catch(() => ({ tags: [] })), channels.load(), talks.loadScholars()]);
     state.projects = data.projects;
     state.active = data.active;
     state.batches = b.batches;
@@ -269,12 +270,17 @@ function renderTools() {
   setHTML($('#side'), side);
   setHTML($('#channels'), channels.stripHTML(state.projects));
 }
-const filtered = () => Boolean(state.q.trim() || state.stage || state.tag || state.batch || channels.isPicked());
+const filtered = () => Boolean(talks.isPicked() || state.q.trim() || state.stage || state.tag || state.batch || channels.isPicked());
 function drawAll() {
+  const making = talks.isOpen(); // a scholar's talks are looked at, in place of the reels
+  talks.draw(state.projects, jobLine);
   renderTools();
+  if (making) $('#tools').hidden = true;
+  for (const id of ['channels', 'batches', 'projects']) $(`#${id}`).hidden = making;
   renderBatches();
   render();
   renderSeoBar();
+  if (making) $('#seo-bulk').hidden = true;
 }
 function show(change = {}) { // something in the toolbar was changed
   Object.assign(state, change);
@@ -283,6 +289,7 @@ function show(change = {}) { // something in the toolbar was changed
 }
 function clearAll() {
   channels.pick(null);
+  talks.pickNone();
   setGroup(null);
   $('#find').value = '';
   show({ q: '', stage: '', batch: null });
@@ -310,8 +317,9 @@ $('#side').addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.key !== '/' || $('#home').hidden || $('dialog[open]') || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
   e.preventDefault();
-  $('#find').focus();
-  $('#find').select();
+  const find = $(talks.isOpen() ? '#tk-find' : '#find');
+  find?.focus();
+  find?.select();
 });
 // a channel's picture that can't be loaded any more: its first letter stays
 document.addEventListener('error', (e) => { if (e.target.matches?.('.lb-face img')) e.target.remove(); }, true);
@@ -377,7 +385,7 @@ function shownReels() {
   const out = state.projects.filter((p) => {
     if (state.batch && p.batch_id !== state.batch) return false;
     if (state.tag && !(p.tags || []).includes(state.tag)) return false;
-    if (!inStage(p, state.stage) || !channels.fits(p.id)) return false;
+    if (!inStage(p, state.stage) || !channels.fits(p.id) || !talks.fits(p.id)) return false;
     if (!words.length) return true;
     const all = plain([p.name, ...(p.tags || []), p.source_name, p.last_export_path?.split('/').pop(), ...channels.placesOf(p.id).map((u) => u.title)].join(' '));
     return words.every((w) => all.includes(w));
@@ -469,7 +477,7 @@ $('#seo-progress').addEventListener('click', async (e) => {
 function render() {
   const list = $('#projects');
   const shown = shownReels();
-  $('#count').textContent = state.projects.length ? `${shown.length < state.projects.length ? `${shown.length} of ` : ''}${state.projects.length}` : '';
+  $('#count').textContent = state.projects.length ? `${shown.length < state.projects.length && !talks.isOpen() ? `${shown.length} of ` : ''}${state.projects.length}` : '';
   drop.classList.toggle('slim', state.projects.length > 0); // the steps are for the first time
   if (!state.projects.length) {
     state.cards = null;
@@ -480,7 +488,7 @@ function render() {
   if (document.activeElement?.classList.contains('rename') || document.activeElement?.classList.contains('tag-input')) return; // don't redraw under the cursor
   if (!shown.length) {
     state.cards = null;
-    list.innerHTML = `<div class="lb-none"><b>${channels.isPicked() && !state.q.trim() ? channels.noneText() : 'No reel matches'}</b><button type="button" class="btn small" data-clear>Show all reels</button></div>`;
+    list.innerHTML = `<div class="lb-none"><b>${channels.isPicked() && !state.q.trim() && !talks.isPicked() ? channels.noneText() : 'No reel matches'}</b><button type="button" class="btn small" data-clear>Show all reels</button></div>`;
     return;
   }
   // Replace only the cards that changed, so a click on one reel isn't lost while another one's progress ticks.
@@ -603,5 +611,6 @@ export async function startExport(p) {
   return true;
 }
 
+talks.bind({ redraw: () => show(), refresh });
 loadStatus();
 route();

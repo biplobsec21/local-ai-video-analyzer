@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 
-from .. import analyzer, gpu, transcribe
+from .. import analyzer, gpu, media, transcribe
 from . import effects, framing, matcher, render, store, timeline
 from . import seo as reel_seo
 from . import transcript as tx
@@ -96,10 +96,25 @@ class ReelWorker:
             self._set_stage(project["id"], "failed", reason)
             return
         self._set_stage(project["id"], "transcribing")
+        params = job.get("params") or {}
+        if params.get("cut") and not (project["audio_path"] and Path(project["audio_path"]).is_file()):
+            from ..scholars import reel  # here: it imports this package's routes, which import this module
+
+            store.update_job(job["id"], step="Cutting the video")
+            try:
+                reel.cut_for(project["id"], Path(params["cut"]["source"]), [tuple(p) for p in params["cut"]["parts"]])
+            except (media.MediaError, OSError) as e:
+                store.finish_job(job["id"], "failed", str(e))
+                self._set_stage(project["id"], "failed", f"The video could not be cut: {e}")
+                return
+            project = store.get_project(project["id"])
+            if not project:
+                store.finish_job(job["id"], "canceled")
+                return
         store.update_job(job["id"], step="Listening")
         try:
             with gpu.model_lock:
-                result = tx.run(Path(project["audio_path"]), (job.get("params") or {}).get("language"))
+                result = tx.run(Path(project["audio_path"]), params.get("language"))
         except transcribe.TranscribeError as e:
             store.finish_job(job["id"], "failed", str(e))
             self._set_stage(project["id"], "failed", str(e))

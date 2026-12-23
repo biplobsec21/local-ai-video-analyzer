@@ -242,7 +242,7 @@ def _like(q: str) -> str:
     return f"%{safe}%"
 
 
-def _filters(scholar: int = 0, topic: str = "", language: str = "", length: str = "", status: str = "",
+def _filters(scholar: int | list[int] = 0, topic: str = "", language: str = "", length: str = "", status: str = "",
              q: str = "") -> tuple[str, list]:
     where, args = [], []
     if status == "active":
@@ -254,6 +254,11 @@ def _filters(scholar: int = 0, topic: str = "", language: str = "", length: str 
         args.append(status)
     else:
         where.append("t.status<>'copy'")
+    if isinstance(scholar, list):
+        if scholar:
+            where.append(f"t.scholar_id IN ({','.join('?' * len(scholar))})")
+            args += scholar
+        scholar = 0
     for column, value in (("t.scholar_id", scholar), ("t.topic", topic), ("t.language", language)):
         if value:
             where.append(f"{column}=?")
@@ -301,6 +306,49 @@ def talks(sort: str = "newest", limit: int = 30, offset: int = 0, **filters) -> 
         if q:
             r["found"] = _snippet(json.loads(r.pop("segments_json") or "[]"), q)
     return rows, total
+
+
+READ = "t.status='done' AND t.title IS NOT NULL"  # a talk with something said in it, ready to make a reel of
+
+
+def speakers() -> list[dict]:
+    """The scholars with talks to make reels of, the most talks first: {"id", "name", "talks"}."""
+    with connect() as c:
+        return [dict(r) for r in c.execute(f"SELECT s.id, s.name, COUNT(*) AS talks FROM {FROM} WHERE {READ} "
+                                           "GROUP BY s.id ORDER BY talks DESC, s.name COLLATE NOCASE")]
+
+
+def scholars_of(paths: list[str], fingerprints: list[str]) -> dict[str, int]:
+    """Whose talks these files are: {path or fingerprint: scholar id}."""
+    out: dict[str, int] = {}
+    with connect() as c:
+        for column, values in (("file_path", paths), ("fingerprint", fingerprints)):
+            for part in _parts(values):
+                out.update((r[0], r[1]) for r in c.execute(
+                    f"SELECT {column}, scholar_id FROM talks WHERE {column} IN ({','.join('?' * len(part))})", part))
+    return out
+
+
+def for_reels(sort: str = "newest", **filters) -> list[dict]:
+    """Every talk that can become a reel, in short: to count, leave out and page before the rest is read."""
+    where, args = _filters(**filters)
+    with connect() as c:
+        return [dict(r) for r in c.execute(f"SELECT t.id, t.scholar_id, t.topic, t.file_path, t.fingerprint FROM {FROM}{where} AND {READ} "
+                                           f"ORDER BY {SORTS.get(sort, SORTS['newest'])}", args)]
+
+
+def with_hooks(ids: list[int]) -> list[dict]:
+    """These talks, in this order, with their transcript and hooks (the ones the user saved first, then the strongest)."""
+    if not ids:
+        return []
+    marks = ",".join("?" * len(ids))
+    with connect() as c:
+        rows = {r["id"]: {**dict(r), "hooks": []} for r in c.execute(
+            f"SELECT t.id, t.scholar_id, s.name AS scholar, t.title, t.topic, t.language, t.duration_sec, t.file_path, t.fingerprint, "
+            f"t.segments_json FROM {FROM} WHERE t.id IN ({marks})", ids)}
+        for h in c.execute(f"SELECT * FROM quotes WHERE talk_id IN ({marks}) AND hook IS NOT NULL ORDER BY saved_at IS NULL, pos", ids):
+            rows[h["talk_id"]]["hooks"].append(dict(h))
+    return [rows[i] for i in ids if i in rows]
 
 
 def talk(talk_id: int) -> dict | None:

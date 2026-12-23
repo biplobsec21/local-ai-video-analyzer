@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS uploads (
     hidden         INTEGER NOT NULL DEFAULT 0,  -- 1: taken off the uploads list (still on the map of where reels are)
     publish_at     REAL,                    -- scheduled: YouTube makes the (private) video public at this time
     post_as        TEXT,                    -- NULL: a video or reel | story (Facebook and Instagram)
+    ai_label       INTEGER NOT NULL DEFAULT 0,  -- 1: say it is made or changed with AI (the platform shows its label)
     created_at     REAL NOT NULL,
     updated_at     REAL NOT NULL,
     finished_at    REAL
@@ -224,7 +225,8 @@ def init() -> None:
         have = {r["name"] for r in c.execute("PRAGMA table_info(uploads)")}
         for col, kind in (("project_id", "INTEGER"), ("thumbnail_path", "TEXT"), ("thumbnail_status", "TEXT"),
                           ("thumbnail_error", "TEXT"), ("thumbnail_next", "REAL"),
-                          ("hidden", "INTEGER NOT NULL DEFAULT 0"), ("publish_at", "REAL"), ("post_as", "TEXT")):
+                          ("hidden", "INTEGER NOT NULL DEFAULT 0"), ("publish_at", "REAL"), ("post_as", "TEXT"),
+                          ("ai_label", "INTEGER NOT NULL DEFAULT 0")):
             if col not in have:
                 c.execute(f"ALTER TABLE uploads ADD COLUMN {col} {kind}")
         # an upload cut off by quitting the app carries on from where the platform says it got to
@@ -362,12 +364,12 @@ def add_upload(account_pk: int, item: dict) -> int:
         cur = c.execute(
             """INSERT INTO uploads(account_id, file_path, file_name, file_size, fingerprint, title, description, tags_json,
                                    privacy, category_id, made_for_kids, reel_export_id, project_id, publish_at,
-                                   post_as, created_at, updated_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                   post_as, ai_label, created_at, updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (account_pk, item["file_path"], item["file_name"], item["file_size"], item.get("fingerprint"), item["title"],
              item.get("description", ""), json.dumps(item.get("tags", []), ensure_ascii=False), item["privacy"],
              item.get("category_id", "22"), int(bool(item.get("made_for_kids"))), item.get("reel_export_id"),
-             item.get("project_id"), item.get("publish_at"), item.get("post_as"), now, now),
+             item.get("project_id"), item.get("publish_at"), item.get("post_as"), int(bool(item.get("ai_label"))), now, now),
         )
         return cur.lastrowid
 

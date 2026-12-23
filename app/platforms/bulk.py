@@ -41,6 +41,7 @@ class BulkBody(BaseModel):
     when: Literal["private", "now", "scheduled"] = "private"  # private: private on YouTube, a draft on Facebook
     made_for_kids: bool | None = None                          # YouTube asks for it
     category_id: str = Field(default="22", max_length=4)
+    ai_label: bool = False                                     # made or changed with AI, on every channel
     thumbnails: bool = True                                    # send each video's own thumbnail, when it has one
 
 
@@ -66,13 +67,13 @@ def _add(account: dict | None, v: Video, t: Target, body: BulkBody, fp: str | No
         return routes.add_upload(account["id"], routes.UploadBody(
             file_path=v.file_path, title=v.title, description=v.description, tags=v.tags, project_id=v.project_id,
             privacy="public" if body.when == "now" else "private", publish_at=at, category_id=body.category_id,
-            made_for_kids=body.made_for_kids, thumbnail=body.thumbnails))
+            made_for_kids=body.made_for_kids, thumbnail=body.thumbnails, ai_label=body.ai_label))
     if account and account["platform"] == facebook.PLATFORM:
         ig = instagram.linked(account["id"]) if t.instagram and body.when != "private" else None
         return routes.facebook_upload(account["id"], routes.FacebookUploadBody(
             file_path=v.file_path, title=v.title[:255], description=v.description or v.title, project_id=v.project_id,
             when="draft" if body.when == "private" else body.when, publish_at=at,
-            instagram=bool(ig) and fp not in _there(ig["id"])))
+            ai_label=body.ai_label, instagram=bool(ig) and fp not in _there(ig["id"])))
     raise HTTPException(404, "That channel isn't connected here.")
 
 

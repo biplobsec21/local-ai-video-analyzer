@@ -541,7 +541,8 @@ def clean_details(body: dict) -> dict:
     if body.get("made_for_kids") is None:
         raise YouTubeError("Say whether the video is made for kids: YouTube requires an answer.")
     return {"title": title, "description": description, "tags": tags, "privacy": privacy,
-            "category_id": str(body.get("category_id") or "22"), "made_for_kids": bool(body["made_for_kids"])}
+            "category_id": str(body.get("category_id") or "22"), "made_for_kids": bool(body["made_for_kids"]),
+            "ai_label": bool(body.get("ai_label"))}
 
 
 def upload(up: dict, account: dict, progress: Callable[[int], None], cancel: threading.Event) -> str:
@@ -590,6 +591,8 @@ def _start_session(up: dict, size: int, account: dict) -> str:
                     "categoryId": up["category_id"]},
         "status": {"privacyStatus": up["privacy"], "selfDeclaredMadeForKids": bool(up["made_for_kids"])},
     }
+    if up.get("ai_label"):
+        meta["status"]["containsSyntheticMedia"] = True
     when = up.get("publish_at")
     if when and when > time.time() + 60:
         # scheduled: YouTube keeps it private and makes it public at this time (UTC, as RFC 3339)
@@ -732,8 +735,8 @@ NO_EDIT = ("To change the time from here, sign in to YouTube again once and allo
 
 def reschedule(account: dict, video_id: str, at: float) -> str:
     """Move a scheduled video (private, with a time to go public, never published) to a new time. Only its status is
-    sent: YouTube resets embeddable, publicStatsViewable and license when they are left out, so they go back as they
-    are. Returns the new time as YouTube keeps it."""
+    sent: YouTube resets embeddable, publicStatsViewable, license and the AI label when they are left out, so they go
+    back as they are. Returns the new time as YouTube keeps it."""
     items = _get(account, "videos", {"part": "status", "id": video_id}).get("items") or []
     if not items:
         raise YouTubeError(REASONS["videoNotFound"], 404, "videoNotFound")
@@ -743,7 +746,7 @@ def reschedule(account: dict, video_id: str, at: float) -> str:
                            "now.", 409, "notScheduled")
     iso = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     status = {"privacyStatus": "private", "publishAt": iso}
-    for k in ("embeddable", "publicStatsViewable", "license"):
+    for k in ("embeddable", "publicStatsViewable", "license", "containsSyntheticMedia"):
         if k in st:
             status[k] = st[k]
     for attempt in (0, 1):

@@ -49,6 +49,7 @@ function blankForm() {
     privacy: 'private',
     account_id: null, // the channel it goes to (the one on screen by default)
     made_for_kids: localStorage.getItem('pfKids') === null ? null : localStorage.getItem('pfKids') === '1',
+    ai_label: localStorage.getItem('pfAi') === '1', // made or changed with AI: YouTube shows its label
     category_id: localStorage.getItem('pfCategory') || '22',
     sendThumb: true, // send the reel's thumbnail with the upload
     publish_at: '', // with privacy 'scheduled': when YouTube makes it public (ISO time)
@@ -424,6 +425,7 @@ function openUpload(at = '') {
   const ok = state.accounts.filter((a) => a.status === 'connected');
   if (!ok.some((a) => a.id === state.form.account_id)) state.form.account_id = (state.account.status === 'connected' ? state.account : ok[0] || state.account).id;
   if (at) { state.form.privacy = 'scheduled'; state.form.publish_at = at; }
+  if (!state.form.file) state.form.ai_label = localStorage.getItem('pfAi') === '1'; // as answered last
   renderForm();
   if (!d.open) d.showModal();
   (state.form.file ? $('#f-title') : $('[data-reel], #f-pick'))?.focus();
@@ -484,6 +486,8 @@ function renderForm() {
               <span><b>Yes, it’s made for kids</b><small>Comments and some features are turned off</small></span></label>
           </div>
         </fieldset>
+        <label class="fp-check"><input type="checkbox" id="f-ai-label" ${f.ai_label ? 'checked' : ''}><span class="fp-box" aria-hidden="true">${icon('check')}</span>
+          <span><b>Made or changed with AI</b><small>YouTube shows viewers a label. It asks for this when realistic people, places, events or voices were made or changed with AI.</small></span></label>
         <fieldset class="field"><legend>Visibility</legend>
           <div class="opts four">
             ${PRIVACY.map(([v, n, d]) => `<label class="opt-card"><input type="radio" name="privacy" value="${v}" ${f.privacy === v ? 'checked' : ''}>
@@ -843,6 +847,7 @@ function readForm() {
   f.privacy = $('input[name=privacy]:checked')?.value || 'private';
   const kids = $('input[name=kids]:checked')?.value;
   f.made_for_kids = kids == null ? null : kids === '1';
+  f.ai_label = $('#f-ai-label')?.checked || false;
   f.category_id = $('#f-cat')?.value || '22';
   f.account_id = Number($('#f-account')?.value) || f.account_id;
 }
@@ -915,10 +920,11 @@ async function submitUpload(e) {
     await send(`/youtube/accounts/${to.id}/uploads`, 'POST', {
       file_path: f.file.path, title: f.title, description: f.description, tags: f.tags,
       privacy: f.privacy === 'scheduled' ? 'private' : f.privacy, publish_at: f.privacy === 'scheduled' ? f.publish_at : null,
-      category_id: f.category_id, made_for_kids: f.made_for_kids, reel_export_id: f.file.reel_export_id || null,
+      category_id: f.category_id, made_for_kids: f.made_for_kids, ai_label: f.ai_label, reel_export_id: f.file.reel_export_id || null,
       project_id: f.file.match?.project_id || null, thumbnail: Boolean(f.file.thumb && f.sendThumb),
     });
     localStorage.setItem('pfKids', f.made_for_kids ? '1' : '0');
+    localStorage.setItem('pfAi', f.ai_label ? '1' : '0');
     localStorage.setItem('pfCategory', f.category_id);
     state.form = blankForm();
     $('#upload').close();

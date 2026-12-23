@@ -501,6 +501,8 @@ def upload_reel(up: dict, account: dict, progress, cancel: threading.Event) -> s
     form = {"upload_phase": "finish", "video_id": video_id, "description": up.get("description") or ""}
     if up.get("title"):
         form["title"] = up["title"]
+    if up.get("ai_label"):
+        form["is_ai_generated"] = "true"
     if up.get("publish_at"):
         form.update(video_state="SCHEDULED", scheduled_publish_time=str(int(up["publish_at"])))
     else:

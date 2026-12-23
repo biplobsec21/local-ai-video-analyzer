@@ -480,7 +480,7 @@ a.vrow { color: inherit; text-decoration: none; }
 .opts.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .opts.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .opts.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-/* Stories and Instagram in the Facebook panel */
+/* Stories and Instagram in the Facebook panel; the AI label in every upload panel */
 .fp-check { position: relative; display: flex; align-items: flex-start; gap: 11px; margin-top: 12px; padding: 10px 12px;
   border: 1px solid var(--line); border-radius: 11px; background: var(--panel); cursor: pointer; }
 .fp-check input { position: absolute; opacity: 0; pointer-events: none; }

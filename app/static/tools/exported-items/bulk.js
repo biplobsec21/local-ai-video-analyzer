@@ -35,6 +35,7 @@ const form = {
   perDay: Math.min(Number(localStorage.getItem('pfPerDay')) || 4, 6),
   source: 'plan', // plan: a series' own times where it has them | best
   kids: localStorage.getItem('pfKids'), // null | '0' | '1'
+  ai: localStorage.getItem('pfAi') === '1', // made or changed with AI, for every video and channel
   category: localStorage.getItem('pfCategory') || '22',
   thumbs: true,
   off: new Set(), // "checksum:channel" left out by hand
@@ -222,13 +223,15 @@ function whenPane() {
 }
 
 function audiencePane() {
-  if (!hasYt()) return '';
+  const ai = `<label class="fp-check"><input type="checkbox" id="b-ai" data-k="b-ai" ${form.ai ? 'checked' : ''}><span class="fp-box" aria-hidden="true">${icon('check')}</span>
+      <span><b>Made or changed with AI</b><small>For every video here: each platform shows viewers its AI label. They ask for this when realistic people, places, events or voices were made or changed with AI.</small></span></label>`;
+  if (!hasYt()) return chosen().length ? `<h3 class="sec"><span class="num">3</span>For Facebook</h3>${ai}` : '';
   const thumbs = form.videos.filter((v) => v.thumb).length;
   return `<h3 class="sec"><span class="num">3</span>For YouTube</h3>
     <fieldset class="field"><legend>Made for kids? <b class="req" aria-hidden="true">*</b> <span class="opt">the same answer for every video</span></legend>
       <div class="seg" role="radiogroup">${[['0', 'No'], ['1', 'Yes']].map(([v, n]) => `<label><input type="radio" name="b-kids" value="${v}" ${form.kids === v ? 'checked' : ''}><span>${n}</span></label>`).join('')}</div></fieldset>
     <label class="field cat"><span>Category</span><select id="b-cat" data-k="b-cat">${CATEGORIES.map(([id, n]) => `<option value="${id}" ${form.category === id ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-    ${thumbs ? `<label class="fp-check"><input type="checkbox" id="b-thumbs" data-k="b-thumbs" ${form.thumbs ? 'checked' : ''}><span class="fp-box" aria-hidden="true">${icon('check')}</span>
+    ${ai}${thumbs ? `<label class="fp-check"><input type="checkbox" id="b-thumbs" data-k="b-thumbs" ${form.thumbs ? 'checked' : ''}><span class="fp-box" aria-hidden="true">${icon('check')}</span>
       <span><b>Send their own thumbnails</b><small>${thumbs === form.videos.length ? 'Every video has one.' : `${thumbs} of ${form.videos.length} have one; YouTube picks a frame for the rest.`}</small></span></label>` : ''}`;
 }
 
@@ -332,7 +335,7 @@ export async function openBulk() {
   const sums = [...picked].sort((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b)) || rank(a) - rank(b));
   if (!old.size) {
     Object.assign(form, { to: new Set(), ig: new Set(), off: new Set(), at: new Map(), when: 'scheduled', source: 'plan', thumbs: true,
-      kids: localStorage.getItem('pfKids'), category: localStorage.getItem('pfCategory') || '22' });
+      kids: localStorage.getItem('pfKids'), ai: localStorage.getItem('pfAi') === '1', category: localStorage.getItem('pfCategory') || '22' });
     const one = deps.channel(); // the list is on one channel: that one is meant
     if (one && chans().some((c) => c.id === one)) form.to.add(one);
   }
@@ -412,7 +415,8 @@ async function go() {
   })).filter((v) => v.to.length);
   try {
     const r = await send('/bulk/uploads', 'POST', { videos, when: form.when, made_for_kids: form.kids === null ? null : form.kids === '1',
-      category_id: form.category, thumbnails: form.thumbs });
+      ai_label: form.ai, category_id: form.category, thumbnails: form.thumbs });
+    localStorage.setItem('pfAi', form.ai ? '1' : '0');
     if (form.kids !== null) localStorage.setItem('pfKids', form.kids);
     localStorage.setItem('pfCategory', form.category);
     batch = { results: r.results, videos: form.videos.map((v) => ({ sum: v.sum, path: v.path, title: v.title })) };
@@ -536,6 +540,7 @@ export function bindBulk(d) {
     else if (t.id === 'b-per') form.perDay = Number(t.value);
     else if (t.id === 'b-cat') form.category = t.value;
     else if (t.id === 'b-thumbs') form.thumbs = t.checked;
+    else if (t.id === 'b-ai') form.ai = t.checked;
     render();
     loadTimes();
   });

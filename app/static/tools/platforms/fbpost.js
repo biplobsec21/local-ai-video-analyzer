@@ -27,6 +27,7 @@ const post = {
   file: null, // { path, name, size, duration, reel_export_id, project_id, seo, looking }
   caption: '',
   title: '',
+  ai: localStorage.getItem('pfAi') === '1', // made or changed with AI: Facebook and Instagram show their label
   when: 'now',
   at: '', // ISO, for "scheduled"
   slots: null, // { page, items }
@@ -60,6 +61,7 @@ export async function openPost({ at = '', file = null, page = null } = {}) {
   post.page = post.pages.find((a) => a.id === (page ?? deps.page()?.id)) || post.page || post.pages[0] || null;
   if (!post.page) { toast('Connect a Page in Settings first.', true); return; }
   if (at) { post.when = 'scheduled'; post.at = at; }
+  if (!post.file) post.ai = localStorage.getItem('pfAi') === '1'; // as answered last
   render();
   if (!d.open) d.showModal();
   if (file) await useFile(file);
@@ -99,6 +101,7 @@ function render() {
           <textarea id="fp-caption" rows="7" maxlength="10000" placeholder="What is this reel about? A first line that makes people stop, then #hashtags.">${esc(post.caption)}</textarea></label>
         <label class="field"><span>Title <span class="opt">Optional: Facebook shows it in some places</span><span class="count" id="fp-c-title"></span></span>
           <input id="fp-title" type="text" maxlength="255" value="${esc(post.title)}" placeholder="Left empty: the caption’s first line" autocomplete="off"></label>
+        <div id="fp-ai-row">${aiRow()}</div>
 
         <h3 class="sec"><span class="num">3</span>When</h3>
         <fieldset class="field"><legend class="sr">When it goes on the Page</legend>
@@ -144,6 +147,12 @@ function videoPane() {
       <span class="rtext"><b>${esc(r.project_name || r.file_name)}</b><small class="muted">${[bytes(r.size_bytes), ago(r.created_at)].filter(Boolean).join(' · ')}</small></span>
     </button>`).join('')}</div>` : '<p class="hint">Reels you export in the Reel Generator show up here.</p>'}
     <button id="fp-pick" class="pick" type="button">${icon('folder')}<span><b>Choose a video on this Mac</b><small class="muted">Vertical, ${MIN} to ${MAX} seconds</small></span></button>`;
+}
+
+/* Meta's "AI info" label (reels only: stories can't carry it). */
+function aiRow() {
+  return `<label class="fp-check"><input type="checkbox" id="fp-ai" ${post.ai ? 'checked' : ''}><span class="fp-box" aria-hidden="true">${icon('check')}</span>
+    <span><b>Made or changed with AI</b><small>${igOn() ? 'Facebook and Instagram show' : 'Facebook shows'} viewers an AI label on the reel. Meta asks for this when a realistic video or voice was made or changed with AI.</small></span></label>`;
 }
 
 /* Where this reel already is (from the map of where each reel is): so it isn't posted twice by mistake. */
@@ -313,6 +322,7 @@ function read() {
 }
 /* Repaint the parts that depend on the time and the video: the story rows and Instagram. */
 function paintOptions() {
+  paint($('#fp-ai-row'), aiRow());
   paint($('#fp-fb-story-row'), storyRow('facebook'));
   paint($('#fp-ig'), igPane());
 }
@@ -410,7 +420,7 @@ async function go() {
     const u = await send(`/facebook/accounts/${post.page.id}/uploads`, 'POST', {
       file_path: f.path, description: post.caption.trim(), title: post.title.trim(), when: post.when,
       publish_at: post.when === 'scheduled' ? new Date(post.at).toISOString() : null,
-      reel_export_id: f.reel_export_id || null, project_id: f.project_id || null, facebook_story: fbStory(),
+      reel_export_id: f.reel_export_id || null, project_id: f.project_id || null, ai_label: post.ai, facebook_story: fbStory(),
       instagram: igOn(), instagram_caption: igOn() && post.igCap === 'own' ? post.igCaption.trim() : null,
       instagram_when: post.igTime === 'at' ? 'scheduled' : post.igTime,
       instagram_publish_at: post.igTime === 'at' && post.igAt ? new Date(post.igAt).toISOString() : null,
@@ -545,11 +555,14 @@ export function bindPost(d) {
       read();
       paintOptions();
       counts();
+    } else if (e.target.id === 'fp-ai') {
+      post.ai = e.target.checked;
+      localStorage.setItem('pfAi', post.ai ? '1' : '0');
     } else if (e.target.id === 'fp-ig-on') {
       read();
       post.ig = e.target.checked;
       localStorage.setItem('pfFbIg', post.ig ? '1' : '0');
-      paint($('#fp-ig'), igPane());
+      paintOptions();
       counts();
     } else if (e.target.id === 'fp-fb-story' || e.target.id === 'fp-ig-story') {
       const fb = e.target.id === 'fp-fb-story';

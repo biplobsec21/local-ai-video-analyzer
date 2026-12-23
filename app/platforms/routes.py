@@ -493,6 +493,7 @@ class FacebookUploadBody(BaseModel):
     publish_at: str | None = None    # with "scheduled": ISO time with offset, 15 minutes to 29 days ahead
     reel_export_id: int | None = None
     project_id: int | None = None
+    ai_label: bool = False           # made or changed with AI: Facebook and Instagram show their label (not on stories)
     facebook_story: bool = False     # also share it to the Page's story (at the reel's time)
     instagram: bool = False          # also post it to the Instagram account linked to the Page
     instagram_caption: str | None = Field(default=None, max_length=10_000)  # None: the same caption as Facebook
@@ -580,13 +581,13 @@ def facebook_upload(account_pk: int, body: FacebookUploadBody):
         "file_path": str(path), "file_name": path.name, "file_size": size, "fingerprint": fp, "title": title,
         "description": text, "privacy": "draft" if body.when == "draft" else "private" if publish_at else "public",
         "reel_export_id": body.reel_export_id, "project_id": _reel_of(path, fp, body.project_id),
-        "publish_at": publish_at})
+        "publish_at": publish_at, "ai_label": body.ai_label})
     same = {"file_path": str(path), "file_name": path.name, "file_size": size, "fingerprint": fp, "title": title,
             "reel_export_id": body.reel_export_id, "project_id": store.get_upload(up_id)["project_id"]}
     ig_id, stories = None, []
     if ig:
         ig_id = store.add_upload(ig["id"], {**same, "description": ig_text, "privacy": "private" if ig_at else "public",
-                                            "publish_at": ig_at})
+                                            "publish_at": ig_at, "ai_label": body.ai_label})
     if body.facebook_story:  # a story has no caption
         stories.append(store.add_upload(a["id"], {**same, "privacy": "private" if publish_at else "public",
                                                   "publish_at": publish_at, "post_as": "story"}))
@@ -720,6 +721,7 @@ class UploadBody(BaseModel):
     privacy: str = "private"
     category_id: str = Field(default="22", max_length=4)
     made_for_kids: bool | None = None
+    ai_label: bool = False          # made or changed with AI: the platform shows its label
     reel_export_id: int | None = None
     project_id: int | None = None   # the reel (Reel Generator project); looked up from the file when not given
     thumbnail: bool = False         # send the reel's custom thumbnail once the video is processed

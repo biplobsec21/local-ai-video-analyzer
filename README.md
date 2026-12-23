@@ -1107,6 +1107,12 @@ posts a day from apps. Instagram takes reels of up to 25 Mbps, 300 MB and 1,920 
 app sends a lighter copy it makes for the upload and deletes afterwards (your file isn't changed). Instagram also
 gives up on a long or heavy video after about half a minute, though it often finishes all the same: the app checks, and
 sends a lighter copy if it didn't. If it still refuses, its reason is shown, and **Try again** sends the file again.
+A video that starts black shows a frame from after the black.
+
+**Made or changed with AI** (in every upload panel: YouTube, Facebook and Instagram, and Exported Items' **Upload to
+channels**; off at first, then remembered) makes each platform show viewers its AI label. They ask for it when realistic
+people, places, events or voices were made or changed with AI. Stories can't carry it. It is saved with each upload
+(`ai_label`), and moving a scheduled YouTube video keeps the label.
 
 **Also share to the story** (one for the Page, one for Instagram, each remembered) shares the same video to the
 story too, at that side's time and without the caption; stories show for 24 hours. Meta takes story videos of 3 to

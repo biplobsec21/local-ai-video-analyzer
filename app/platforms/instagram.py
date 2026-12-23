@@ -12,7 +12,8 @@ Posting a reel (upload_reel, run by worker.py) is Meta's steps for a file on thi
 it (status_code FINISHED), then publish the container. A video over Instagram's limits (25 Mbps, 300 MB, 1920 wide) is
 sent as a lighter copy made for it (_fitting), which is deleted afterwards. Instagram processes the video while the upload
 request is open and refuses it after about half a minute, though the container often finishes all the same: _hand_over
-looks at it, and sends a lighter copy when it doesn't. Instagram's API can't schedule a post, so a scheduled reel
+looks at it, and sends a lighter copy when it doesn't. A video that starts black shows a frame from after the black
+(_first_picture). Instagram's API can't schedule a post, so a scheduled reel
 stays in the queue until SEND_AHEAD before its time (store.claim_next_upload), is sent and processed, then waits
 (still queued, with its container in session_url) and is published by this app at its time. A container lasts 24
 hours; one that expired or failed is made again.
@@ -25,6 +26,7 @@ refuses the views, so the posts are read again without them and the sync says wh
 
 import json
 import logging
+import re
 import subprocess
 import tempfile
 import threading
@@ -199,6 +201,22 @@ def upload_reel(up: dict, account: dict, progress, cancel: threading.Event) -> s
     return media
 
 
+def _first_picture(path: Path) -> int | None:
+    """Where the picture shows in a video that starts black, in ms (Instagram takes the very first frame otherwise);
+    None when it doesn't start black."""
+    try:
+        said = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-t", "10", "-i", str(path), "-an", "-vf",
+                               "scale=160:-2,blackdetect=d=0.03:pix_th=0.12", "-f", "null", "-"],
+                              capture_output=True, text=True, timeout=60).stderr
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"black_start:(\d+(?:\.\d+)?) black_end:(\d+(?:\.\d+)?)", said)
+    if not m or float(m.group(1)) > 0.05:
+        return None
+    end, seconds = float(m.group(2)), (_look(path, MAX_BYTES) or {}).get("seconds") or 0
+    return int(min(end + 1, seconds - 0.2) * 1000) if seconds > end + 0.2 else None  # a second on, past a fade
+
+
 def _hand_over(up: dict, account: dict, page: dict, path: Path, size: int, progress, cancel: threading.Event, story: bool) -> str:
     """Make a container and send it the file; returns the container. Nothing is posted here, so trying again can't post
     twice: when Instagram runs out of time, the container is watched for a while, then a lighter copy goes to a new one."""
@@ -206,7 +224,9 @@ def _hand_over(up: dict, account: dict, page: dict, path: Path, size: int, progr
     for n in range(1, SENDS + 1):
         form = ({"media_type": "STORIES", "upload_type": "resumable"} if story else
                 {"media_type": "REELS", "upload_type": "resumable", "caption": up.get("description") or "",
-                 "share_to_feed": "true"})
+                 "share_to_feed": "true", **({"is_ai_generated": "true"} if up.get("ai_label") else {})})
+        if at := _first_picture(path):
+            form["thumb_offset"] = str(at)
         d = facebook._call("POST", f"{account['account_id']}/media", token, app, data=form, account=page)
         cid = str(d.get("id") or "")
         if not cid:

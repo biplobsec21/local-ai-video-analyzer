@@ -34,6 +34,8 @@ VISION_MODEL = os.environ.get("VISION_MODEL", "qwen3-vl:4b-instruct")
 TEXT_MODEL = os.environ.get("TEXT_MODEL", VISION_MODEL)
 # Search by meaning in Topic Search. It works without it, by words.
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "embeddinggemma")
+# The YouTube SEO also uses it to rank searches and titles by how close they are to what is said (SEO_MEANING=0: off).
+SEO_MEANING = os.environ.get("SEO_MEANING", "1") != "0"
 # Where "Export videos" puts the renamed copies with metadata.
 EXPORT_DIR = Path(os.environ.get("EXPORT_DIR", Path.home() / "Movies" / "Footage Analyzer Export")).expanduser()
 OLLAMA_TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT", "300"))

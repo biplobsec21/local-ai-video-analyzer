@@ -14,7 +14,10 @@ from unittest import mock
 
 os.environ["ANALYZER_DATA_DIR"] = tempfile.mkdtemp(prefix="seo-tests-")  # never the real library
 
+from app import config as _config
 from app.reelgen import seo, store
+
+_config.SEO_MEANING = False  # canned model answers: no live meaning model (tests/test_reel_seo_meaning.py fakes it)
 
 EN = ("Say this dua after the Fajr prayer. O Allah, I ask You for beneficial knowledge, pure provision and "
       "accepted deeds. The Prophet taught us to say it once the Fajr prayer is finished.")
@@ -474,11 +477,14 @@ class Rules(unittest.TestCase):
         saved = {}
         project = {"id": 1, "name": "", "duration": 20, "language": "en",
                    "transcript": {"language": "en", "segments": [{"start": 0, "end": 20, "text": EN}]}}
-        with answers(strategy, written), mock.patch.object(seo, "_suggest", return_value=["dua after fajr", "fajr dua"]), \
+        reviewed = {"verdicts": [], "off_topic_tags": []}
+        with answers(strategy, written, reviewed), mock.patch.object(seo, "_suggest", return_value=["dua after fajr", "fajr dua"]), \
                 mock.patch.object(store, "seo_get", return_value=None), mock.patch.object(store, "seo_titles", return_value=[]), \
                 mock.patch.object(store, "seo_save", side_effect=lambda pid, s: saved.update(s) or s):
             seo.run(project)
         self.assertEqual(saved["strategy"]["rules"], store.SEO_RULES)
+        self.assertEqual([c["step"] for c in saved["strategy"]["checkpoints"]], ["Plan", "Real searches", "Rules", "Review"])
+        self.assertTrue(all(c["ok"] for c in saved["strategy"]["checkpoints"]))
         self.assertEqual(saved["strategy"]["keyword_source"], "search")
         self.assertFalse(seo.outdated(saved))
         self.assertEqual(saved["title"], "Dua After Fajr for Beneficial Knowledge")

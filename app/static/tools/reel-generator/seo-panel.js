@@ -8,8 +8,8 @@ import { openThumbEditor } from '/static/shared/thumb-editor.js';
 const dlg = $('#seo');
 const RESEARCH_KEY = 'rgSeoResearch';
 const INTENT = { learn: 'Learn', how_to: 'How-to', inspiration: 'Inspiration', reminder: 'Reminder', story: 'Story', news: 'News', entertainment: 'Entertainment' };
-const STEPS = ['Reading the transcript and the text on screen…', 'Planning: topic, intent, audience and vibe…', 'Looking up what people search on YouTube and Google…',
-  'Writing titles, description and tags…', 'Checking it against the rules…'];
+const STEPS = ['Reading the transcript and the text on screen…', 'Planning, then checking the plan…', 'Looking up what people search on YouTube and Google…',
+  'Writing titles, description and tags…', 'Checking it against the rules…', 'Reviewing each sentence against what is said…'];
 const KEY_WEIGHT = 10; // seo.KEY_WEIGHT on the server: a failed check this heavy makes the result weak
 const svg = (d) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
 const I = {
@@ -27,13 +27,13 @@ const st = {
   id: null, name: '', exportPath: null, seo: null, hasText: false, languages: {}, language: 'auto',
   busy: null, step: 0, stepTimer: 0, saveTimer: 0, research: localStorage.getItem(RESEARCH_KEY) !== '0',
   pending: null, pollTimer: 0, // being written in the background ("Write SEO for all reels" on the list)
-  about: '', aboutTimer: 0, onScreen: [], // your note on what the video is about; the text read in its own video
+  about: '', aboutTimer: 0, aboutBusy: false, aboutOptions: [], onScreen: [], // your note on what the video is about; the text read in its own video
   thumb: null, // the reel's thumbnail {url, width, height}
 };
 
 export async function openSeo({ id, name, exportPath }) {
   await flushAbout(); // a note typed just before the panel was closed, for the reel it was typed in
-  Object.assign(st, { id, name, exportPath, seo: null, busy: 'load', pending: null, about: '', onScreen: [] });
+  Object.assign(st, { id, name, exportPath, seo: null, busy: 'load', pending: null, about: '', aboutOptions: [], onScreen: [] });
   render();
   dlg.showModal();
   document.documentElement.classList.add('drawer-open');
@@ -157,6 +157,30 @@ function aboutLater() {
   st.aboutTimer = setTimeout(flushAbout, 700);
 }
 
+/* Drafts the note from what is said; the best draft goes in the box and is saved like a typed note. */
+async function draftAbout() {
+  if (st.aboutBusy) return;
+  if (st.about.trim() && !confirm('Replace your note with a new draft?')) return;
+  st.aboutBusy = true;
+  rerenderKeepScroll();
+  const id = st.id;
+  try {
+    const r = await send(`/projects/${id}/seo/about/draft`, 'POST', {});
+    if (st.id !== id) return;
+    st.about = r.about;
+    st.aboutOptions = r.options || [];
+    aboutLater();
+    toast(r.ranked ? 'Note written: the draft closest to what is said' : 'Note written');
+  } catch (e) {
+    toast(e.message, { bad: true });
+  } finally {
+    if (st.id === id) {
+      st.aboutBusy = false;
+      rerenderKeepScroll();
+    }
+  }
+}
+
 async function flushAbout() {
   if (!st.aboutTimer) return true;
   clearTimeout(st.aboutTimer);
@@ -212,6 +236,9 @@ function thumbHtml() {
     ${t ? `<button type="button" class="seo-thumb-img ${t.width > t.height ? 'wide' : 'tall'}" data-seo="thumb" title="Edit the thumbnail"><img src="${esc(t.url)}" alt="The reel's thumbnail"></button>`
     : '<p class="muted small">Build one from a frame of the reel or your own picture, with big text. It is sent with the YouTube upload.</p>'}
     <button type="button" class="btn small block" data-seo="thumb">${I.img}${t ? 'Edit thumbnail' : 'Make thumbnail'}</button>
+    ${t?.covers?.length ? `<div class="seo-covers">${t.covers.map((c) => `<a class="seo-cover" href="${esc(c.download_url)}" download title="Download the ${esc(c.name)} cover (${c.width} × ${c.height})">
+      <img src="${esc(c.url)}" alt="${esc(c.name)} cover" class="${c.width > c.height ? 'wide' : c.width * 1.5 > c.height ? 'four' : 'tall'}"><span>${esc(c.name)}</span></a>`).join('')}</div>
+    <p class="muted small">Covers to set when posting there: words in the middle, where the feed and grid crops keep them. Click one to download it.</p>` : ''}
   </div>`;
 }
 
@@ -220,6 +247,11 @@ function aboutHtml() {
   return `<div class="seo-card">
     <h3><label for="seo-about">What is this video about?</label> <small class="muted">optional</small></h3>
     <textarea id="seo-about" class="seo-input seo-about" rows="3" maxlength="400" placeholder="For example: the meaning of 5 Arabic words from Surah Al-Fatihah we say in every salah">${esc(st.about)}</textarea>
+    <div class="seo-about-row">
+      <button type="button" class="btn small" data-seo="about-draft" ${st.aboutBusy || !st.hasText ? 'disabled' : ''}
+        title="${st.hasText ? 'Drafts it from what is said, the names and the text on screen' : 'Needs the transcript first'}">${st.aboutBusy ? '<span class="spin"></span>Writing…' : `${I.spark}${st.about ? 'Write it again' : 'Write it for me'}`}</button>
+      ${st.aboutOptions.length > 1 ? `<select class="seo-about-pick" aria-label="Other drafts">${st.aboutOptions.map((x, i) => `<option value="${i}" ${x === st.about ? 'selected' : ''}>Draft ${i + 1}${i === 0 ? ' (closest to what is said)' : ''}</option>`).join('')}</select>` : ''}
+    </div>
     <p class="muted small">Say it when the narration doesn't name its subject. It is used the next time the SEO is written.</p>
     ${n ? `<details class="seo-earlier"><summary>Text read on screen (${n}) <small class="muted">used too</small></summary>
       <ul class="seo-screen">${st.onScreen.map((x) => `<li dir="auto">${esc(x.text)}</li>`).join('')}</ul></details>` : ''}
@@ -256,6 +288,8 @@ function planHtml(s) {
     ${s.secondary_keywords?.length ? `<p class="seo-sub">Related searches</p><div class="seo-chips">${chips(s.secondary_keywords)}</div>` : ''}
     ${s.entities?.length ? `<p class="seo-sub">Named in it</p><div class="seo-chips">${chips(s.entities)}</div>` : ''}
     ${s.questions?.length ? `<p class="seo-sub">Questions it answers</p><ul class="seo-qs">${s.questions.map((q) => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
+    ${s.checkpoints?.length ? `<p class="seo-sub">Checkpoints <small class="muted">each step checked before the next</small></p>
+      <ol class="seo-steps">${s.checkpoints.map((c) => `<li class="${c.ok === true ? 'ok' : c.ok === false ? 'no' : 'skip'}">${c.ok === true ? I.check : c.ok === false ? I.alert : '<span class="ic">–</span>'}<span><b>${esc(c.step)}</b><small class="muted">${esc(c.note)}</small></span></li>`).join('')}</ol>` : ''}
   </div>`;
 }
 
@@ -425,6 +459,7 @@ dlg.addEventListener('click', (e) => {
     } });
     return;
   }
+  if (t.dataset.seo === 'about-draft') { draftAbout(); return; }
   if (t.dataset.gen) { generate(t.dataset.gen); return; }
   if (t.dataset.copy) { copy(t.dataset.copy); return; }
   const s = st.seo;
@@ -476,6 +511,12 @@ dlg.addEventListener('input', (e) => {
 dlg.addEventListener('change', (e) => {
   const t = e.target;
   if (t.id === 'seo-lang') st.language = t.value;
+  if (t.classList.contains('seo-about-pick')) {
+    st.about = st.aboutOptions[Number(t.value)] || st.about;
+    const box = $('#seo-about');
+    if (box) box.value = st.about;
+    aboutLater();
+  }
   if (t.id === 'seo-research') { st.research = t.checked; localStorage.setItem(RESEARCH_KEY, t.checked ? '1' : '0'); }
 });
 

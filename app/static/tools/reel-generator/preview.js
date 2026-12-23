@@ -66,6 +66,15 @@ export function sourceTime(clip, t, sourceDuration) {
   return clip.in_point + local * pb.speed;
 }
 
+/* The vintage finish's colour (finish.picture_steps) as CSS, added to the colour look. Grain, flicker and the lens
+   flare are only in the export. */
+export function withFinish(look, fin) {
+  const v = (fin?.vintage || 0) / 100;
+  if (!v) return look;
+  const css = `sepia(${(0.32 * v).toFixed(3)}) saturate(${(1 - 0.26 * v).toFixed(3)}) contrast(${(1 - 0.07 * v).toFixed(3)}) brightness(${(1 + 0.02 * v).toFixed(3)})`;
+  return look === 'none' ? css : `${look} ${css}`;
+}
+
 export class Preview {
   constructor(els, getState) {
     this.els = els; // {screen, va, vb, backdrop, subs, audio, nofootage, fxBlur, fxShade, fxVignette}
@@ -206,7 +215,7 @@ export class Preview {
     const { clips, settings, catalog, duration } = this.get();
     const t = this.t;
     const i = this.clipIndexAt(t);
-    const look = catalog?.looks?.[settings.look]?.css || 'none';
+    const look = withFinish(catalog?.looks?.[settings.look]?.css || 'none', settings.finish);
     const blur = settings.fit === 'blur';
     this.syncSounds();
     this.els.screen.classList.toggle('fit-blur', blur);

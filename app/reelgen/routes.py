@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from .. import analyzer, config, db, folders, media, transcribe
 from . import audio as reel_audio
-from . import effects, fonts, matcher, store, subtitles, timeline
+from . import covers, effects, fonts, matcher, store, subtitles, timeline
 from . import seo as reel_seo
 from . import transcript as tx
 from .worker import ReelWorker
@@ -79,7 +79,11 @@ def original_card(p: dict) -> dict:
 
 
 def default_settings() -> dict:
-    return effects.clean_settings(store.get_setting("default_settings"))
+    """The settings every new reel starts with. Defaults saved before the vintage finish existed get it on."""
+    saved = store.get_setting("default_settings") or {}
+    if "finish" not in saved:
+        saved = {**saved, "finish": effects.DEFAULT_SETTINGS["finish"]}
+    return effects.clean_settings(saved, base=effects.DEFAULT_SETTINGS)
 
 
 # ---------- status and catalog ----------
@@ -153,7 +157,8 @@ def footage_focus_count(body: FocusBody):
 
 @router.put("/defaults")
 def save_defaults(body: SettingsBody):
-    clean = {**effects.clean_settings(body.settings), "overlays": [], "audio": []}  # these belong to one reel
+    clean = {**effects.clean_settings(body.settings, base=default_settings()),
+             "overlays": [], "audio": []}  # these belong to one reel
     store.set_setting("default_settings", clean)
     return clean
 
@@ -505,7 +510,8 @@ def save_project(project_id: int, body: ProjectBody):
         if fields["timeline"] and (p.get("note") or "").startswith("No speech found"):
             fields["note"] = None  # footage was added by hand: the hint has done its job
     if body.settings is not None:
-        fields["settings"] = effects.clean_settings(body.settings)
+        # a page from before the vintage finish leaves it out: the reel keeps its own
+        fields["settings"] = effects.clean_settings(body.settings, base=effects.clean_settings(p.get("settings")))
     try:
         version = store.update_project(project_id, fields, version=body.version)
     except store.StaleVersion as e:
@@ -742,7 +748,8 @@ def _seo_out(seo: dict | None, p: dict) -> dict:
     out = {"seo": {**seo, "checks": checks, "score": reel_seo.score(checks)} if seo else None, "has_text": has_text,
            "about": b["about"], "on_screen": reel_seo.shown_lines(b["shown"], b["text"]),
            "thumbnail": {"url": f"{API}/projects/{p['id']}/thumbnail.jpg?v={int(t['updated_at'])}",
-                         "width": t["width"], "height": t["height"]} if t else None,
+                         "width": t["width"], "height": t["height"],
+                         "covers": _covers_out(p["id"], int(t["updated_at"]), t)} if t else None,
            "languages": reel_seo.LANGUAGES,
            "pending": {"status": pending["status"], "note": pending.get("error")} if pending else None}
     return out
@@ -764,6 +771,21 @@ def seo_about(project_id: int, body: AboutBody):
     _project_or_404(project_id)
     store.update_project(project_id, {"about": reel_seo.clean_about(body.about) or None})
     return _seo_out(store.seo_get(project_id), _project_or_404(project_id))
+
+
+@router.post("/projects/{project_id}/seo/about/draft")
+def seo_about_draft(project_id: int):
+    """Write the note for "What is this video about?" from what is said: the best draft and the others. Not saved:
+    the page puts it in the box, where it is saved like a typed note."""
+    p = _project_or_404(project_id)
+    try:
+        return reel_seo.draft_about(p)
+    except reel_seo.NoTranscript as e:
+        raise HTTPException(400, str(e)) from e
+    except analyzer.EngineUnavailable as e:
+        raise HTTPException(503, str(e)) from e
+    except analyzer.AnalysisError as e:
+        raise HTTPException(502, f"The AI could not write it: {e}") from e
 
 
 class SeoBody(BaseModel):
@@ -979,12 +1001,65 @@ def _thumb_out(p: dict) -> dict:
         v = int(t["updated_at"])
         t = {"url": f"{API}/projects/{p['id']}/thumbnail.jpg?v={v}", "width": t["width"], "height": t["height"],
              "size_bytes": t["size_bytes"], "spec": t["spec"], "updated_at": t["updated_at"],
-             "source_url": f"{API}/projects/{p['id']}/thumbnail/source?v={v}" if t.get("source_path") else None}
+             "source_url": f"{API}/projects/{p['id']}/thumbnail/source?v={v}" if t.get("source_path") else None,
+             "covers": _covers_out(p["id"], v, t)}
     aspect = effects.clean_settings(p.get("settings")).get("aspect", "9:16")
     last = p.get("last_export_path")
     return {"thumbnail": t, "clips": clips, "duration": p.get("duration") or 0, "aspect": aspect,
             "has_export": bool(last and Path(last).is_file()),
             "title": seo.get("title") or p["name"], "language": p.get("language") or ""}
+
+
+def _covers_out(project_id: int, v: int, thumb: dict) -> list[dict]:
+    """The Facebook and Instagram covers saved with the thumbnail (covers.py), with their size. A thumbnail saved before
+    there were covers gets them made here, the first time it is looked at."""
+    folder = store.project_dir(project_id)
+    path = Path(thumb.get("file_path") or folder / "thumbnail.jpg")
+    if path.is_file() and not all((folder / covers.file_name(n)).is_file() for n in covers.PLATFORMS):
+        _save_covers(project_id, path, (thumb["width"], thumb["height"]), {})
+    out = []
+    for name in covers.PLATFORMS:
+        f = folder / covers.file_name(name)
+        size = jpeg_size(f.read_bytes()) if f.is_file() else None
+        if size:
+            url = f"{API}/projects/{project_id}/cover/{name}.jpg?v={v}"
+            out.append({"platform": name, "name": covers.NAMES[name], "url": url, "download_url": url + "&download=1",
+                        "width": size[0], "height": size[1]})
+    return out
+
+
+def _save_covers(project_id: int, thumb: Path, size: tuple[int, int], drawn: dict[str, bytes]) -> None:
+    """Keep the covers the editor drew; make the others from the thumbnail. A cover that fails is left out."""
+    folder = store.project_dir(project_id)
+    for name in covers.PLATFORMS:
+        dest = folder / covers.file_name(name)
+        data = drawn.get(name)
+        try:
+            if data:
+                tmp = dest.with_suffix(".tmp")
+                tmp.write_bytes(data)
+                tmp.replace(dest)
+            else:
+                covers.build(thumb, dest, name, *size)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+            dest.unlink(missing_ok=True)
+            log.warning("reel %s: no %s cover: %s", project_id, name, e)
+
+
+@router.get("/projects/{project_id}/cover/{platform}.jpg")
+def cover_file(project_id: int, platform: str, download: bool = False):
+    """The Facebook or Instagram cover (to set by hand when posting there); download=1 saves it with the reel's name."""
+    p = _project_or_404(project_id)
+    if platform not in covers.PLATFORMS:
+        raise HTTPException(404, "Covers are for facebook or instagram.")
+    f = store.project_dir(project_id) / covers.file_name(platform)
+    if not f.is_file():
+        raise HTTPException(404, "This reel has no such cover: save its thumbnail again.")
+    if not download:
+        return FileResponse(f, media_type="image/jpeg")
+    seo = store.seo_get(project_id) or {}
+    base = re.sub(r'[\\/:*?"<>|]+', " ", seo.get("title") or p["name"] or "reel").strip()[:80] or "reel"
+    return FileResponse(f, media_type="image/jpeg", filename=f"{base} - {covers.NAMES[platform]} cover.jpg")
 
 
 @router.get("/projects/{project_id}/thumbnail")
@@ -1010,8 +1085,11 @@ def thumbnail_source(project_id: int):
 
 @router.post("/projects/{project_id}/thumbnail")
 async def thumbnail_save(project_id: int, image: UploadFile = File(...), spec: str = Form(""),  # noqa: B008
-                         source: UploadFile | None = File(None), keep_source: bool = Form(False)):  # noqa: B008
-    """Save the thumbnail the editor drew (a JPEG), how it was built, and the own image it was built on (if any)."""
+                         source: UploadFile | None = File(None), keep_source: bool = Form(False),  # noqa: B008
+                         image_facebook: UploadFile | None = File(None),  # noqa: B008
+                         image_instagram: UploadFile | None = File(None)):  # noqa: B008
+    """Save the thumbnail the editor drew (a JPEG), how it was built, and the own image it was built on (if any);
+    with it the Facebook and Instagram covers, as drawn by the editor or made from the thumbnail (covers.py)."""
     p = _project_or_404(project_id)
     data = await image.read(THUMB_MAX + 1)
     if len(data) > THUMB_MAX:
@@ -1044,6 +1122,13 @@ async def thumbnail_save(project_id: int, image: UploadFile = File(...), spec: s
     tmp = path.with_suffix(".tmp")
     tmp.write_bytes(data)
     tmp.replace(path)
+    drawn = {}
+    for name, up in (("facebook", image_facebook), ("instagram", image_instagram)):
+        if up is not None and up.filename:
+            cover = await up.read(THUMB_MAX + 1)
+            if len(cover) <= THUMB_MAX and (jpeg_size(cover) or (0, 0))[0] >= 320:
+                drawn[name] = cover
+    _save_covers(project_id, path, size, drawn)
     store.thumbnail_save(project_id, str(path), size[0], size[1], len(data), spec_obj, source_path)
     return _thumb_out(p)
 
@@ -1052,7 +1137,8 @@ async def thumbnail_save(project_id: int, image: UploadFile = File(...), spec: s
 def thumbnail_remove(project_id: int):
     p = _project_or_404(project_id)
     folder = store.project_dir(project_id)
-    for f in [*folder.glob("thumbnail.jpg"), *folder.glob("thumbnail-source.*")]:
+    for f in [*folder.glob("thumbnail.jpg"), *folder.glob("thumbnail-source.*"),
+              *(folder / covers.file_name(n) for n in covers.PLATFORMS)]:
         f.unlink(missing_ok=True)
     store.thumbnail_delete(project_id)
     return _thumb_out(p)

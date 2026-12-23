@@ -241,7 +241,44 @@ DEFAULT_SETTINGS = {
     # The channel name (or any short text) as a faint watermark at the right middle of every frame. Like the
     # subtitles it comes from "your default", so it is set once for every new reel.
     "watermark": {"text": "", "opacity": 15, "size": 3},
+    # The vintage finish (finish.py), on for every new reel; a reel made before it existed has none (FINISH_OFF).
+    "finish": {
+        "vintage": 60,          # 0-100: faded warm film colour, a soft glow around bright parts, darker edges
+        "grain": 35,            # 0-100: film grain
+        "flicker": 30,          # 0-100: the picture's brightness wavers a little, like old film
+        "flare": 35,            # 0-100: a small lens flare and a soft light leak
+        "border": True,         # a line along the frame's edge that grows as the reel plays (a timeline)
+        "border_color": "auto",  # "auto": a different colour for each reel (BORDER_COLORS), or #RRGGBB
+        "subscribe": "auto",    # SUBSCRIBE_STYLES, "auto": a different one for each reel, or "off"
+    },
 }
+FINISH_OFF = {"vintage": 0, "grain": 0, "flicker": 0, "flare": 0, "border": False, "border_color": "auto",
+              "subscribe": "off"}
+# The timeline border's colours when it is "auto"; each reel gets one by its id
+BORDER_COLORS = ["#FFC42E", "#FF6B5A", "#3DD6C6", "#B98CFF", "#7EE081", "#FF9F43", "#5AC8FA", "#FF7EB6",
+                 "#E8D8B0", "#F5E663"]
+# The animated subscribe button (assets/subscribe-<style>.mov), shown twice in a long reel and once at the end
+SUBSCRIBE_STYLES = {
+    "classic": {"label": "Red button"},
+    "row": {"label": "Like, subscribe, bell"},
+    "outline": {"label": "Outline button"},
+}
+
+
+def clean_finish(raw, base: dict | None) -> dict:
+    """The vintage finish with every key present. Nothing given: the base's finish, or none at all (FINISH_OFF)
+    when there is no base (a reel saved before the finish existed keeps its look)."""
+    base = {**FINISH_OFF, **(base or {})}
+    if not isinstance(raw, dict):
+        return dict(base)
+    color = raw.get("border_color", base["border_color"])
+    sub = raw.get("subscribe", base["subscribe"])
+    return {
+        **{k: round(_num(raw.get(k), 0, 100, base[k])) for k in ("vintage", "grain", "flicker", "flare")},
+        "border": bool(raw.get("border", base["border"])),
+        "border_color": color.upper() if isinstance(color, str) and _HEX.match(color) else "auto",
+        "subscribe": sub if sub in SUBSCRIBE_STYLES or sub in ("auto", "off") else "auto",
+    }
 WATERMARK_MAX = 40  # characters
 TOPICS_MAX = 12
 # The favourites, or a category made by hand in Footage Analyzer (db.FAVOURITES, db.CUSTOM_PREFIX)
@@ -275,7 +312,9 @@ def _num(value, low, high, default):
 
 
 def clean_settings(raw: dict | None, base: dict | None = None) -> dict:
-    """Settings with every key present and every value allowed (unknown keys dropped)."""
+    """Settings with every key present and every value allowed (unknown keys dropped). The vintage finish is the
+    one exception to "missing comes from the base": with no base given, a reel without one gets none."""
+    finish_base = (base or {}).get("finish")
     base = copy.deepcopy(base or DEFAULT_SETTINGS)
     raw = raw or {}
     out = {
@@ -316,6 +355,7 @@ def clean_settings(raw: dict | None, base: dict | None = None) -> dict:
         "opacity": round(_num(wm_raw.get("opacity"), 5, 60, wm_base.get("opacity", 15))),     # %
         "size": round(_num(wm_raw.get("size"), 1.5, 6, wm_base.get("size", 3)), 1),           # % of the short side
     }
+    out["finish"] = clean_finish(raw.get("finish"), finish_base)
     out["overlays"] = clean_overlays(raw.get("overlays"))  # belong to one reel: never taken from the defaults
     out["audio"] = clean_audio(raw.get("audio"))  # the same
     out["footage"] = clean_footage(raw.get("footage"))  # the same
@@ -334,5 +374,5 @@ def catalog() -> dict:
         "motions": MOTIONS, "transitions": TRANSITIONS, "colors": COLORS, "fonts": FONTS,
         "system_fonts": system_fonts(),
         "font_by_language": FONT_BY_LANGUAGE, "default_font": DEFAULT_FONT, "positions": list(POSITIONS),
-        "defaults": DEFAULT_SETTINGS,
+        "defaults": DEFAULT_SETTINGS, "subscribe_styles": SUBSCRIBE_STYLES, "border_colors": BORDER_COLORS,
     }

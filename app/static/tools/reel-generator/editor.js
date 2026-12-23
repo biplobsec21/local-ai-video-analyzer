@@ -191,7 +191,7 @@ function setupPreview() {
     cropDone: () => endCrop(),
     cropAspect: (k) => setCropAspect(k),
   });
-  preview.afterDraw = (t, force) => { clipStage.draw(force); stage.draw(t, force); paintWatermark(); };
+  preview.afterDraw = (t, force) => { clipStage.draw(force); stage.draw(t, force); paintWatermark(); paintFinish(t); };
   // a click on the video outside the text and shapes lets go of the selected one
   $('#screen').addEventListener('pointerdown', (e) => { if (ed.ov && !e.target.closest('[data-ov], .ov-h')) selectOverlay(null); });
   preview.onTime = (t) => {
@@ -1955,6 +1955,68 @@ function paintWatermark() {
   el.style.setProperty('--wm-stroke', `${Math.max(1, Math.min(width, height) / 1080) * scale}px`);
 }
 
+/* ---------- vintage finish: the timeline border and where the subscribe button shows (finish.py) ----------
+   The same sums as the export: "auto" picks by the reel's id; the button is a still here, animated in the export. */
+const FIN = { frames: { classic: 138, row: 165, outline: 138 }, long: 27, lowest: 0.86, line: 1.18,
+  inset: 26, radius: 44, width: 7, size: [820, 210] };
+let finKey = '';
+function finishPlan(fin, width, height, duration) {
+  const id = ed.id || 0;
+  const styles = Object.keys(catalog.subscribe_styles || {});
+  const style = fin.subscribe === 'off' || !styles.length ? null : styles.includes(fin.subscribe) ? fin.subscribe : styles[id % styles.length];
+  const colors = catalog.border_colors || ['#FFC42E'];
+  const color = fin.border_color === 'auto' ? colors[id % colors.length] : fin.border_color;
+  if (!style) return { color, style, starts: [] };
+  const seconds = FIN.frames[style] / 30;
+  const k = Math.min(width, height) / 1080;
+  const bw = Math.round(FIN.size[0] * k / 2) * 2;
+  const bh = Math.round(FIN.size[1] * k / 2) * 2;
+  const st = ed.layout?.style;
+  const lowest = height * FIN.lowest - bh;
+  let y = height * 0.72;
+  if (st?.show && ed.layout?.groups?.length && st.position === 'bottom') {
+    const below = height - st.margin + 20 * k;
+    y = below <= lowest ? below : height - st.margin - 2 * st.size * FIN.line - 24 * k - bh;
+  }
+  y = Math.round(Math.min(Math.max(y, height * 0.40), lowest));
+  const starts = duration < seconds + 1 ? [] : [Math.max(0, duration - seconds - 0.4)];
+  if (starts.length && duration >= FIN.long) starts.unshift(Math.min(Math.max(7, duration * 0.3), duration - 2 * seconds - 4));
+  return { color, style, seconds, starts, x: (width - bw) / 2, y, w: bw, h: bh };
+}
+function paintFinish(t) {
+  const svg = $('#fin-border');
+  const img = $('#fin-sub');
+  const fin = ed.settings?.finish;
+  const { width, height } = outSize();
+  const scale = $('#screen').clientWidth / width;
+  const duration = ed.duration || 0;
+  if (!fin || !duration) { svg.innerHTML = ''; img.hidden = true; finKey = ''; return; }
+  const plan = finishPlan(fin, width, height, duration);
+  const k = Math.min(width, height) / 1080;
+  // the border: a path from the top centre, clockwise; the part drawn is the share of the reel played
+  const key = `${fin.border}|${plan.color}|${width}x${height}|${scale.toFixed(4)}`;
+  if (key !== finKey) {
+    finKey = key;
+    const i = FIN.inset * k;
+    const r = FIN.radius * k;
+    const x0 = i, y0 = i, x1 = width - i, y1 = height - i;
+    const d = `M ${width / 2} ${y0} H ${x1 - r} A ${r} ${r} 0 0 1 ${x1} ${y0 + r} V ${y1 - r} A ${r} ${r} 0 0 1 ${x1 - r} ${y1} `
+      + `H ${x0 + r} A ${r} ${r} 0 0 1 ${x0} ${y1 - r} V ${y0 + r} A ${r} ${r} 0 0 1 ${x0 + r} ${y0} Z`;
+    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    svg.innerHTML = fin.border ? `<path d="${d}" fill="none" stroke="rgb(255 255 255 / 22%)" stroke-width="${(FIN.width * 0.45 * k).toFixed(1)}"/>`
+      + `<path class="fin-line" d="${d}" pathLength="1" fill="none" stroke="${plan.color}" stroke-width="${(FIN.width * k).toFixed(1)}" stroke-linecap="round"/>` : '';
+  }
+  const line = svg.querySelector('.fin-line');
+  if (line) line.setAttribute('stroke-dasharray', `${Math.min(1, Math.max(0, t / duration)).toFixed(4)} 1`);
+  // the subscribe button while it shows
+  const on = plan.starts.find((s) => t >= s && t < s + plan.seconds);
+  img.hidden = on === undefined;
+  if (on === undefined) return;
+  const src = `/static/tools/reel-generator/finish/subscribe-${plan.style}.png`;
+  if (!img.src.endsWith(src)) img.src = src;
+  Object.assign(img.style, { left: `${plan.x * scale}px`, top: `${plan.y * scale}px`, width: `${plan.w * scale}px`, height: `${plan.h * scale}px` });
+}
+
 /* ---------- Look panel ---------- */
 function segmented(name, options, value, path) {
   return `<div class="segctl" role="radiogroup" aria-label="${esc(name)}">${Object.entries(options).map(([k, o]) =>
@@ -2009,6 +2071,7 @@ function renderLook() {
       <label class="lbl">Text background</label>${colorDots('subtitles.box', sub.box)}
       ${pct('Background opacity', 'subtitles.box_opacity', sub.box_opacity)}
     </section>
+    ${s.finish ? finishSection(s.finish) : ''}
     <section class="look-sec"><h3>Watermark</h3>
       <label class="lbl" for="wm-text">Channel name</label>
       <input id="wm-text" class="wm-input" type="text" maxlength="40" spellcheck="false" autocomplete="off"
@@ -2019,6 +2082,28 @@ function renderLook() {
       <label class="range">Size <b>${wm.size}%</b><input type="range" min="1.5" max="6" step="0.1" value="${wm.size}" data-num="watermark.size"></label>
     </section></div>
     <button class="btn small block" data-default type="button" title="Text and shapes stay with this reel">Use these settings for new reels</button>`;
+}
+
+/* The vintage finish (finish.py): on for every new reel, set per reel here */
+function finishSection(f) {
+  const colors = catalog.border_colors || [];
+  const styles = { off: 'Off', auto: 'Mixed', ...Object.fromEntries(Object.entries(catalog.subscribe_styles || {}).map(([k, v]) => [k, v.label])) };
+  return `<section class="look-sec"><h3>Vintage finish</h3>
+      ${pct('Vintage colour', 'finish.vintage', f.vintage)}
+      ${pct('Film grain', 'finish.grain', f.grain)}
+      ${pct('Flicker', 'finish.flicker', f.flicker)}
+      ${pct('Lens flare', 'finish.flare', f.flare)}
+      <label class="check"><input type="checkbox" data-bool="finish.border" ${f.border ? 'checked' : ''}>
+        <span>Timeline border <small class="muted">a line round the edge that closes as the reel ends</small></span></label>
+      ${f.border ? `<label class="lbl">Border colour</label><div class="dots">
+        <button type="button" class="dot-btn auto" aria-label="A different colour for each reel" title="A different colour for each reel"
+          aria-pressed="${f.border_color === 'auto'}" data-set="finish.border_color" data-val="auto"></button>
+        ${colors.map((hex) => `<button type="button" class="dot-btn" style="--c:${hex}" aria-label="${hex}" title="${hex}"
+          aria-pressed="${f.border_color === hex}" data-set="finish.border_color" data-val="${hex}"></button>`).join('')}</div>` : ''}
+      <label class="lbl">Subscribe button</label>${segmented('Subscribe button', styles, f.subscribe, 'finish.subscribe')}
+      <p class="muted small">Mixed: each reel gets one of the three buttons. It shows about a third of the way into a reel of 27 s or
+        more, and again just before the end. Grain, flicker and the lens flare show only in the export.</p>
+    </section>`;
 }
 
 /* a 0-100 slider; 0 shows as "off" */

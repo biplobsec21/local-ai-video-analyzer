@@ -15,12 +15,23 @@
    repair(): a part that fails its checks is written once more, and kept only if it then passes.
 4. checks(): a checklist of the rules below, so a weak result is easy to see.
 
+Each step is checked before the next one builds on it (see "checkpoints" below; shown in the panel):
+  1. plan      the main phrase is spelled as said (not as the video's own captions misspell it) and means what is
+               said (closeness.py); else planned once more, told what was wrong
+  2. searches  the main phrase is a real search; if none means the same, a real one that fits and is close in
+               meaning takes its place
+  3. rules     a part failing the checklist is written once more (repair())
+  4. review    misspellings and misheard surah names (surahs.py) put right, tags far off in meaning dropped, then the
+               text model checks each sentence against the narration; one that says what the speaker doesn't is
+               written again (twice at most), kept only when it is better and breaks no rule
+
 The rules follow YouTube's limits (title 100 characters, description 5,000, tags 500) and common Shorts practice:
 the main search phrase early in the title (about 40 characters show before it is cut), a description that answers
 the topic in its first line (shown in search, and what AI answers quote), 3-5 short hashtags, no tag stuffing
 (YouTube: tags play a minimal role, mostly for misspellings). docs/seo-audit.md has the review behind this.
 """
 
+import hashlib
 import json
 import logging
 import math
@@ -38,7 +49,7 @@ import httpx
 from .. import config, gpu
 from ..analyzer import AnalysisError
 from ..seo import _chat
-from . import onscreen, store
+from . import closeness, onscreen, store, surahs
 
 log = logging.getLogger("reelgen.seo")
 
@@ -112,6 +123,8 @@ def brief(project: dict, shown: list[dict] | None = None) -> dict:
     tr = project.get("transcript") or {}
     segs = tr.get("segments") or []
     text = " ".join(" ".join((s.get("text") or "").split()) for s in segs).strip()
+    # a surah the transcript mishears ("Surah Al-Ma'arish") is named right for everything the SEO does with it
+    text = surahs.put_right(text, surahs.wrong_names(text))
     shown = onscreen.cached(project) if shown is None else shown
     return {
         "name": reel_name(project.get("name") or ""),
@@ -379,6 +392,20 @@ thing about it (its meaning, its words, when to say it).
 """
 
 
+SPELLING = """SPELLING AND MEANING: spell names and Islamic terms the way the narration spells them (awrah, tawbah,
+Laylatul Qadr).{screen} Every search phrase must mean what the video means: a word with another meaning ("aura" as
+energy) brings viewers who want something else."""
+SPELLING_SCREEN = (" The text shown in the video is read automatically and a video's own captions are often misspelled "
+                   '("aura" for "awrah"): never take a spelling from it for a word the narration says.')
+
+
+def spelling_rule(b: dict) -> str:
+    return SPELLING.format(screen=SPELLING_SCREEN if b.get("shown") else "")
+
+FAITHFUL = """THE SPEAKER'S POINT: say what the speaker says, as he says it. Never reverse it, soften it, or add a
+conclusion, advice or explanation of your own; if the narration doesn't say why, don't say why."""
+
+
 def _narration(b: dict) -> str:
     lang = b["language_name"] or b["language"]
     return (f"Narration ({lang}; an automatic transcript{', cut short' if b['cut'] else ''}, it may have recognition "
@@ -412,6 +439,8 @@ prayer time, a place, a person).
 {narration}
 {context}
 {subject}
+{spelling}
+{feedback}
 Answer in {lang_name}, except search phrases, which use the words people type (often English or transliterated).
 - topic: what the video is about, one plain sentence.
 - intent: why people watch it: learn, how_to, inspiration, reminder, story, news or entertainment.
@@ -446,11 +475,13 @@ def grounded(phrase: str, said: set[str]) -> bool:
     return hit >= math.ceil(len(words) * 0.6)
 
 
-def strategy(b: dict, lang_name: str, same_language: bool = True) -> dict:
+def strategy(b: dict, lang_name: str, same_language: bool = True, feedback: str = "") -> dict:
     """The plan. `same_language`: it is written in the narration's language, so a named thing that is never said
-    can be told apart and left out (a reminder about hard days got "fajr" and "mosque" as its named things)."""
+    can be told apart and left out (a reminder about hard days got "fajr" and "mosque" as its named things).
+    `feedback`: what was wrong with a first plan (checkpoint 1, plan_problems())."""
     prompt = STRATEGY_PROMPT.format(narration=_narration(b), context=_context(b), lang_name=lang_name,
-                                    subject=SUBJECT if _subject_known(b) else "")
+                                    subject=SUBJECT if _subject_known(b) else "", spelling=spelling_rule(b),
+                                    feedback=f"A first plan had these problems; avoid them:\n{feedback}\n" if feedback else "")
     raw = _ask(prompt, STRATEGY_SCHEMA, temperature=0.3, num_predict=700)
     s = {
         "topic": " ".join(str(raw.get("topic") or "").split())[:240],
@@ -667,9 +698,13 @@ def on_topic(phrase: str, known: set[str]) -> bool:
     return {_sound(w) for w in left} <= {_sound(w) for w in known}
 
 
+SEARCH_MEANING = 3  # score a search fully about what is said gets for its meaning (closeness.py), on top of its words
+TITLE_MEANING = 2   # the same for a title option
+
+
 def research(s: dict, b: dict, hl: str) -> dict:
     """Search suggestions for the seeds, from YouTube and Google, ranked by how often they come up and how
-    close they are to what is said."""
+    close they are to what is said: by its words, and by meaning when the meaning model can be used."""
     seeds = _clean_list([s["primary_keyword"], *s["search_seeds"]], 5, 50)
 
     def look_up(queries: list[str]) -> list[tuple[tuple[str, bool], list[str] | None]]:
@@ -704,10 +739,14 @@ def research(s: dict, b: dict, hl: str) -> dict:
             f["hits"] += 1
     spoken = topic_words(b, s)
     sounds = {_sound(w) for w in spoken}
-    for f in found.values():
+    near = closeness.to_said(b, [f["text"] for f in found.values()]) or [None] * len(found)
+    for f, n in zip(found.values(), near, strict=True):
         w = _words(f["text"])
         f["fit"] = round(sum(x in spoken or _sound(x) in sounds for x in w) / max(1, len(w)), 2)
-        f["score"] = f["hits"] + 2 * f["fit"] + (1 if f["youtube"] and f["google"] else 0)
+        f["score"] = round(f["hits"] + 2 * f["fit"] + (1 if f["youtube"] and f["google"] else 0)
+                           + closeness.said_bonus(n, SEARCH_MEANING), 2)
+        if n is not None:
+            f["near"] = round(n, 3)  # how close in meaning to what is said
     ranked = sorted(found.values(), key=lambda f: (-f["score"], len(f["text"])))
     ok = any(items is not None for _, items in results)  # YouTube or Google answered (even with nothing)
     return {"seeds": seeds, "queries": ranked[:24], "ok": ok, "at": time.time(), "hl": hl}
@@ -717,7 +756,28 @@ def _content(phrase: str) -> set[str]:
     return {w for w in _words(phrase) if (len(w) > 2 or w.isdigit()) and w not in FORMAT_WORDS}
 
 
+MEANING_GAP = 0.1  # a search this much further in meaning from what is said than the closest one is about something else
 SAME_SEARCH = 0.75  # share of words two phrases have in common to count as the same search (4 of 5, 3 of 4)
+
+
+def meaning_floor(r: dict | None) -> float:
+    """By meaning, a search well below the closest one found is about something else, even when its words sound
+    alike: "cover your aura" (spiritual energy, 0.43) in a video about the awrah, whose best search is 0.58.
+    0 when nothing was measured."""
+    nears = [q["near"] for q in (r or {}).get("queries") or [] if "near" in q]
+    return max(nears) - MEANING_GAP if nears else 0.0
+
+
+def heard_words(b: dict) -> set[str]:
+    """The words said, and the creator's note: the spellings to trust."""
+    return _words(" ".join([b.get("text") or "", b.get("about") or ""]))
+
+
+def screen_only_words(b: dict) -> set[str]:
+    """Words only the screen shows (not said in any form, not in the note). It is read automatically, and a video's own
+    captions can be wrong ("COVER YOUR AURA" over a talk about the awrah)."""
+    heard = heard_words(b)
+    return {w for w in _words(supported_text(b)) - heard if not _near(w, heard)}
 
 
 def settle_keyword(s: dict, r: dict | None, b: dict) -> dict:
@@ -737,6 +797,12 @@ def settle_keyword(s: dict, r: dict | None, b: dict) -> dict:
     want, given = content(kw), _words(kw) | _words(supported_text(b))
     real = [q for q in r.get("queries") or [] if 2 <= len(q["text"].split()) <= 7 and on_topic(q["text"], known)
             and not other_language(q["text"], b)]
+    floor = meaning_floor(r)
+    real = [q for q in real if q.get("near", 1.0) >= floor]
+    screen_only = screen_only_words(b)
+
+    def respelled(q: dict) -> int:  # a search built on a word only the screen shows ranks after one built on words said
+        return len(_content(q["text"]) & screen_only)
 
     def close(q: dict) -> float:
         got = content(q["text"])
@@ -746,14 +812,16 @@ def settle_keyword(s: dict, r: dict | None, b: dict) -> dict:
         return len([w for w in _words(q["text"]) if w in ADD_ONS and w not in given])
 
     same = sorted((q for q in real if close(q) >= SAME_SEARCH),
-                  key=lambda q: (-close(q), not q.get("youtube"), extra(q), -q.get("score", 0), len(q["text"])))
+                  key=lambda q: (-close(q), respelled(q), not q.get("youtube"), extra(q), -q.get("score", 0),
+                                 len(q["text"])))
     # The note or a verse on screen names the subject: a real search that names it too is about the same thing in fewer
     # words ("al-fatihah meaning daily recitation" -> "al-fatihah meaning"), and better than a guess nobody types. A
     # surah's name is enough; of another subject every word counts ("first Friday of Muharram" is not any Friday).
     named = content(" ".join(surahs_named(b))) & want or content(b.get("about") or "") & want
     if not same and named:
         same = sorted((q for q in real if named <= content(q["text"]) and not extra(q) and not re.search(r"\d", q["text"])),
-                      key=lambda q: (-close(q), -len(_words(q["text"]) & _words(kw)), not q.get("youtube"), -q.get("score", 0)))
+                      key=lambda q: (respelled(q), -q.get("near", 0.0), -close(q), -len(_words(q["text"]) & _words(kw)),
+                                     not q.get("youtube"), -q.get("score", 0)))
     if same:
         best = same[0]["text"]
         if _squash(best) != _squash(kw):
@@ -763,7 +831,7 @@ def settle_keyword(s: dict, r: dict | None, b: dict) -> dict:
         s["keyword_source"] = "search"
         return s
     fits = sorted((q for q in real if q.get("fit", 0) >= 0.67 and not extra(q)),  # the most specific one first:
-                  key=lambda q: (not q.get("youtube"), -len(_content(q["text"])), -q.get("score", 0), len(q["text"])))
+                  key=lambda q: (respelled(q), not q.get("youtube"), -len(_content(q["text"])), -q.get("score", 0), len(q["text"])))
     s["keyword_source"] = "model"
     s["keyword_alt"] = fits[0]["text"] if fits else ""
     return s
@@ -774,15 +842,17 @@ def settle_keyword(s: dict, r: dict | None, b: dict) -> dict:
 RULES = {
     "title": """TITLE rules:
 - Up to 70 characters (never over 100). Put the main search phrase, or a close real search from the list, in the
-  first 40 characters.
+  first 40 characters. Use its words so the title reads as natural English: add small words or change the word
+  order where a search phrase doesn't read well ("cover your awrah islam" -> "Covering Your Awrah in Islam").
 - Specific and true to the narration; it should make the viewer feel the vibe ({vibe}) and want to watch.
 - Capitalised like a headline (Dua After Fajr Prayer for Knowledge), not all lowercase.
 - No hashtags, no emojis, no clickbait the video does not deliver, no hype words (powerful, amazing, must watch),
   no words in ALL CAPS except short acronyms.
 - Give 3 different options: one keyword-first, one emotional or curiosity-led, one phrased as the viewer's question.""",
     "description": """DESCRIPTION rules:
-- First line: answer the main question or state the core message directly, using the main search phrase, in at most
-  150 characters. This line shows in search results and is what AI answers quote.
+- First line: one full sentence that answers the main question or states the core message directly, using the
+  main search phrase (its words may be reworded to read naturally), in at most 150 characters. Never the search
+  phrase alone. This line shows in search results and is what AI answers quote.
 - Then 2-4 short lines with the key points or a short quote from the narration, naturally using related phrases and
   named things. No keyword lists.
 - Then one short line: a simple question about the viewer's own experience with this topic, that they can answer
@@ -919,6 +989,10 @@ Write in {lang_name}. Tags may mix {lang_name} and the English or transliterated
 
 {style}
 
+{spelling}
+
+{faithful}
+
 {connected}
 
 {rules}{extra}"""
@@ -933,8 +1007,10 @@ def _plan_text(s: dict) -> str:
 def _searches_text(r: dict | None, known: set[str], b: dict) -> str:
     """The real searches the writer may use: only those about this video (not another prayer, month or person) and
     in its language."""
+    floor = meaning_floor(r)
     qs = [q["text"] for q in (r or {}).get("queries") or []
-          if q.get("fit", 0) >= 0.34 and on_topic(q["text"], known) and not other_language(q["text"], b)]
+          if q.get("fit", 0) >= 0.34 and on_topic(q["text"], known) and not other_language(q["text"], b)
+          and q.get("near", 1.0) >= floor]
     return "\n".join(f"- {q}" for q in qs[:15]) if qs else "(none that fit)" if r else "(not looked up)"
 
 
@@ -1006,14 +1082,18 @@ def shorten_title(t: str) -> str:
     return " ".join(words).strip(" .,:;!?-–—،؛")
 
 
-def rank_titles(titles: list[str], s: dict, r: dict | None, taken: list[str]) -> list[str]:
+def rank_titles(titles: list[str], s: dict, r: dict | None, taken: list[str], b: dict | None = None) -> list[str]:
     """The title options, best first: the one used is the one that meets the rules, not the one written first.
-    Main phrase early, a length that shows in full, no hype words, a real search in it, not another reel's title."""
+    Main phrase early, a length that shows in full, no hype words, a real search in it, not another reel's title.
+    With the brief `b` and the meaning model, also: closest in meaning to what is said, and not another reel's
+    title in other words."""
     kw = s.get("primary_keyword") or ""
     searches = [q["text"] for q in (r or {}).get("queries") or [] if q.get("fit", 0) >= 0.5]
+    near = dict(zip(titles, closeness.to_said(b, titles) or [], strict=False)) if b and len(titles) > 1 else {}
+    twin = dict(zip(titles, closeness.twins(titles, taken) or [], strict=False)) if near and taken else {}
 
-    def score(t: str) -> int:
-        n = 0
+    def score(t: str) -> float:
+        n = closeness.said_bonus(near.get(t), TITLE_MEANING) - (4 if twin.get(t) else 0)
         n += 3 if kw and _has_phrase(t[:TITLE_FRONT + 10], kw) else 1 if kw and _has_phrase(t, kw) else 0
         n += 2 if 20 <= len(t) <= TITLE_GOOD else 0
         n += 1 if any(_has_phrase(t, q) for q in searches) else 0
@@ -1033,7 +1113,7 @@ def write(b: dict, s: dict, r: dict | None, lang_name: str, parts: list[str], cu
     taken = taken or []
     if taken and "title" in parts:
         extra += ("\n\nTitles your other videos already have (do not reuse one; take another angle or other words):\n"
-                  + "\n".join(f"- {t}" for t in taken[:8]))
+                  + "\n".join(f"- {t}" for t in taken[:10]))
     if current and parts != ["title", "description", "tags"]:
         prev = {}
         if "title" in parts:
@@ -1069,6 +1149,7 @@ def write(b: dict, s: dict, r: dict | None, lang_name: str, parts: list[str], cu
                                  alt=f'\nA real search that fits this video: "{alt}". Use its words in the title '
                                      "or in the first line of the description." if alt else "",
                                  connected=CONNECTED.format(kw=s.get("primary_keyword") or ""),
+                                 spelling=spelling_rule(b), faithful=FAITHFUL,
                                  style=STYLE.format(slop=SLOP_EXAMPLES, lang_name=lang_name))
     raw = _ask(prompt, schema, temperature=0.55 if len(parts) == 3 else 0.8, num_predict=1600)
     out = clean_parts(raw, english=lang_name == "English")
@@ -1083,7 +1164,7 @@ def write(b: dict, s: dict, r: dict | None, lang_name: str, parts: list[str], cu
         short = shorten_title(out["titles"][0])
         out["titles"] = [short, *out["titles"]] if len(short) >= 20 else out["titles"]
     if out.get("titles"):
-        out["titles"] = rank_titles(list(dict.fromkeys(out["titles"])), s, r, taken)
+        out["titles"] = rank_titles(list(dict.fromkeys(out["titles"])), s, r, taken, b)
     if out.get("description") and quotes_narration(b, lang_name, instruction if by_creator else ""):
         out["description"] = quoted_description(out["description"], b, s.get("primary_keyword") or "")
     if "description" in out:
@@ -1153,6 +1234,7 @@ SLOP = [  # English phrases that say nothing about the video (other languages: t
     r"don'?t forget to", r"like,? (?:and|&) subscribe", r"hit the bell", r"smash (?:that|the) like",
     r"stay tuned", r"share if (?:it|this) helped(?: you)?", r"comment below", r"let us know", r"check (?:it|this) out",
     r"powerful", r"amazing", r"incredible", r"stunning", r"breathtaking", r"ultimate", r"with reverence",
+    r"(?:the|this|in the|as stated in the) narration", r"the transcript",  # the prompt's words: viewers just watch
 ]
 SLOP_RE = re.compile(r"\b(?:" + "|".join(SLOP) + r")\b", re.IGNORECASE)
 SLOP_EXAMPLES = ", ".join(f'"{x}"' for x in ("perfect for", "journey", "unlock", "dive into", "powerful",
@@ -1351,7 +1433,7 @@ def chapter_check(desc: str, duration: float | None) -> dict:
 
 # How much a check counts in the score (1 when not listed). The main phrase being a real search outweighs all the
 # others together: a tidy title, description and tags built on a phrase nobody types still reach nobody.
-WEIGHTS = {"kw_real": 25, "title_kw": 3, "title_unique": 2, "desc_first": 2, "searches": 2, "connected": 2,
+WEIGHTS = {"spelling": 2, "faithful": 2, "kw_real": 25, "title_kw": 3, "title_unique": 2, "desc_first": 2, "searches": 2, "connected": 2,
            "tags_fit": 2, "tags_language": 2, "chapters_match": 2}
 KEY_WEIGHT = 10  # a failed check this heavy makes the whole result weak
 
@@ -1400,8 +1482,11 @@ def checks(seo: dict, duration: float | None = None, others: list[str] | None = 
          "label": f"Title is {len(title)} characters", "tip": f"Up to {TITLE_GOOD} reads in full; YouTube allows {TITLE_MAX}."},
         {"id": "title_kw", "ok": bool(kw) and _has_phrase(title[:TITLE_FRONT + 10], kw),
          "label": "Main search phrase early in the title", "tip": f"“{kw}” in the first {TITLE_FRONT} characters, before it is cut."},
-        {"id": "desc_first", "ok": bool(kw) and _has_phrase(first[:200], kw) and len(first) <= 200,
-         "label": "Description opens with the answer", "tip": "The first line uses the main phrase and says what the video gives."},
+        {"id": "desc_first", "ok": bool(kw) and _has_phrase(first[:200], kw) and len(first) <= 200
+         and (len(_content(first) - _content(kw)) >= 2  # a sentence, not the search phrase on its own, unless the
+              or bool(narration and narration in desc)),  # narration follows quoted whole (quoted_description())
+         "label": "Description opens with the answer",
+         "tip": "The first line uses the main phrase and says what the video gives, as a sentence, not the phrase alone."},
         # a short narration quoted whole is complete as it is: there is nothing more to say without inventing it
         {"id": "desc_len", "ok": 150 <= len(desc) <= 1500 or bool(narration and narration in desc and len(desc) <= 1500),
          "label": f"Description is {len(desc)} characters", "tip": "150-1,500 is enough for a short video."},
@@ -1414,8 +1499,9 @@ def checks(seo: dict, duration: float | None = None, others: list[str] | None = 
     ]
     if outdated(seo):
         out.insert(0, {"id": "rules", "ok": False, "label": "Written before the latest SEO fixes",
-                       "tip": "Press Write everything again: the plan now also uses your note and the text shown in "
-                              "the reel's own video, and chapters are named after what is said at their time."})
+                       "tip": "Press Write everything again: it is now checked step by step (the plan, the real "
+                              "searches by meaning, the rules) and then reviewed against what is said, with "
+                              "misspellings put right and anything the speaker doesn't say written again."})
     source = s.get("keyword_source")
     if kw and source in ("search", "model"):  # the searches were looked up
         alt = s.get("keyword_alt") or ""
@@ -1424,10 +1510,12 @@ def checks(seo: dict, duration: float | None = None, others: list[str] | None = 
                        else f"YouTube and Google suggest nothing for “{kw}”."
                        + (f" A real search that fits: “{alt}”." if alt else " Try other words in the title.")})
     twin = next((x for x in others or [] if title and same_title(title, x)), None)
+    meant = None if twin or not title or not others else ((closeness.twins([title], others) or [None])[0])
     if others is not None and title:
-        out.insert(2, {"id": "title_unique", "ok": not twin, "label": "Title differs from your other reels",
+        out.insert(2, {"id": "title_unique", "ok": not twin and not meant, "label": "Title differs from your other reels",
                        "tip": f"Nearly the same as “{twin}”: two videos with one title compete for the same search."
-                       if twin else "No other reel has this title."})
+                       if twin else f"Says the same as “{meant[0]}” in other words ({meant[1]:.0%} alike in meaning): "
+                       "two videos that compete for the same search." if meant else "No other reel has this title."})
     if searches:
         used = [q for q in searches if _has_phrase(title + " " + " ".join(tags), q)]
         out.append({"id": "searches", "ok": bool(used), "label": "Uses a real search people type",
@@ -1435,6 +1523,23 @@ def checks(seo: dict, duration: float | None = None, others: list[str] | None = 
     out.append(chapter_check(desc, duration))
     if match := chapters_match_check(desc, b, kw):
         out.append(match)
+    everything = " ".join([title, desc, *tags])
+    said_as = dict(respelled_words(everything, b))  # and what the review put right, if it is back (typed by hand)
+    for w, r in (s.get("review") or {}).get("spelling") or []:
+        if w in _words(everything):
+            said_as.setdefault(w, r)
+    said_as.update({w: r for w, r in surahs.wrong_names(everything)})  # "Surah Al-Ma'arish": Al-Ma'arij
+    wrong = sorted(said_as.items())
+    out.append({"id": "spelling", "ok": not wrong, "label": "Words spelled as the narration says them",
+                "tip": "Not spelled as said, or not a surah's name: "
+                + ", ".join(f"“{w}” (said: “{r}”)" for w, r in wrong) + "." if wrong
+                else "Names and terms are spelled the way they are said."})
+    rv = s.get("review") or {}
+    if rv.get("ok") is not None and rv.get("signature") == text_signature(seo):  # reviewed, and not edited since
+        left = rv.get("unsupported") or []
+        out.append({"id": "faithful", "ok": not left, "label": "Says only what the speaker says",
+                    "tip": "The review found: " + "; ".join(f"“{x['text']}” ({x['said']})" for x in left) + "."
+                    if left else "Reviewed against the narration: nothing added, nothing changed."})
     slop = slop_found(title + "\n" + desc)
     stuffed = kw and len(re.findall(re.escape(kw.lower()), desc.lower())) > 3
     out.append({"id": "no_slop", "ok": not slop and not stuffed, "label": "No filler or hype words",
@@ -1521,6 +1626,76 @@ def thumbnail_clean(texts: list, b: dict, lang_name: str, seo: dict) -> list[str
 
 # ---------- one reel, start to finish (the SEO panel and the background "seo" job) ----------
 
+# ---------- the creator's note ("What is this video about?") ----------
+
+ABOUT_PROMPT = """Write the note that says what a short Islamic video is about. A YouTube SEO writer reads it to know the
+video's subject, so it names the subject the way people search for it.
+
+{context}
+
+{narration}
+
+Rules:
+- One or two plain sentences in English, 80-300 characters.
+- Start with the subject in the words people search for (for example "Covering the faults of others in Islam",
+  "Tawbah after repeating a sin", "Laylatul Qadr"), then say the main point the speaker makes.
+- Name the speaker only when the file name, the reel name or the text on screen names them ({speaker}).
+- Name a hadith, a verse or a surah only when it is said or shown, with its reference only when that is given.
+- Only what is said or shown: no advice of your own, no hype words (powerful, amazing, life-changing, journey),
+  no emojis, no hashtags.
+{examples}
+Give 3 different notes."""
+
+ABOUT_SCHEMA = {"type": "object", "properties": {"notes": {"type": "array", "items": {"type": "string"}, "minItems": 3, "maxItems": 3}},
+                "required": ["notes"]}
+ABOUT_EXAMPLE_MIN = 60  # characters: a shorter note of yours ("The speaker name is ...") isn't shown as an example
+
+
+def file_name(p: dict) -> str:
+    """The reel's source file name, as context: without its extension, [numbers] and symbols."""
+    return reel_name(re.sub(r"\.(mp4|mov|m4v|mkv|webm|mp3|m4a|wav)$", "", p.get("source_name") or "", flags=re.IGNORECASE))
+
+
+def about_examples(b: dict, notes: list[str]) -> list[str]:
+    """Up to 2 of the creator's own notes on other reels, the closest in meaning to this one first, as examples of
+    how they write it."""
+    notes = [n for n in dict.fromkeys(notes) if len(n) >= ABOUT_EXAMPLE_MIN]
+    return (closeness.closest(b["text"][:800], notes, 2) or notes[:2]) if notes else []
+
+
+def draft_about(p: dict) -> dict:
+    """Notes for "What is this video about?", written by the text model from the narration, the names and the text on
+    screen (not from the note there now). The one closest in meaning to what is said comes first.
+    -> {"about": the best, "options": all, best first}. Nothing is saved."""
+    b = {**brief(p, onscreen.read(p)), "about": ""}
+    if not b["text"]:
+        raise NoTranscript("This reel has no transcript yet: the note is written from what is said.")
+    fname = file_name(p)
+    names = [x for x in (fname, b["name"]) if x]
+    context = "\n".join([f"File name: {fname}" if fname else "", f"Reel name: {b['name']}" if b["name"] else "",
+                          _context({**b, "name": ""})])
+    examples = about_examples(b, store.about_notes(p["id"]))
+    prompt = ABOUT_PROMPT.format(
+        context=context.strip(), narration=_narration(b),
+        speaker=" / ".join(names) if names else "no name is given, so name no one",
+        examples=("Notes the creator wrote for other videos (match their style, not their subject):\n"
+                  + "\n".join(f'- "{x}"' for x in examples) + "\n") if examples else "")
+    with gpu.model_lock:
+        raw = _ask(prompt, ABOUT_SCHEMA, temperature=0.7, num_predict=400)
+    notes = []
+    for n in raw.get("notes") or []:
+        n = clean_about(EMOJI.sub("", re.sub(r"#\S+", "", _plain(str(n)))).strip(" \"'“”"))
+        if len(n) >= 20 and n not in notes:
+            notes.append(n)
+    if not notes:
+        raise AnalysisError("The model gave no usable note. Try again.")
+    clean = [n for n in notes if not slop_found(n)] or notes
+    near = closeness.to_said(b, clean)
+    if near:
+        clean = [n for _, n in sorted(zip(near, clean, strict=True), key=lambda x: -x[0])]
+    return {"about": clean[0], "options": clean, "ranked": bool(near)}
+
+
 class NoTranscript(ValueError):
     pass
 
@@ -1583,13 +1758,292 @@ def repair(b: dict, plan: dict, found: dict | None, lang_name: str, seo: dict, o
     return seo
 
 
+# ---------- checkpoints ----------
+# The SEO is written in steps, and each step is checked before the next one builds on it:
+#   1. plan      plan_problems(): the main search phrase is spelled as said and means what is said; else planned once more
+#   2. searches  settle_keyword(): the main phrase becomes a real search that means the same (meaning_floor())
+#   3. rules     repair(): a part that fails the checklist is written once more
+#   4. review    review(): the text model reads the result against the narration: what it says that the speaker doesn't
+#                (written again), words spelled unlike the narration (put right), tags about something else (dropped)
+# What each step found is kept in the plan (strategy["checkpoints"], strategy["review"]) and shown with the checklist.
+
+RESPELL_MIN = 0.6  # how alike two spellings are to be one word ("aura" / "awrah": 0.67); _near() says the same at 0.8
+
+
+def respelled_words(text: str, b: dict) -> list[tuple[str, str]]:
+    """(word, the narration's word) for each word of `text` that only the screen shows and that looks like a word said
+    in another spelling: ("aura", "awrah"). Only Latin words of 4 letters or more: short ones look alike by chance."""
+    heard = [w for w in heard_words(b) if len(w) >= 4 and w.isascii()]
+    out = []
+    for w in sorted(_words(text) & screen_only_words(b)):
+        if len(w) < 4 or not w.isascii():
+            continue
+        best = max(heard, key=lambda x: SequenceMatcher(None, w, x).ratio(), default="")
+        if best and best[0] == w[0] and SequenceMatcher(None, w, best).ratio() >= RESPELL_MIN:
+            out.append((w, best))
+    return out
+
+
+def plan_problems(s: dict, b: dict) -> list[str]:
+    """Checkpoint 1: what is wrong with the plan's main search phrase, everything else is built on it."""
+    kw = s.get("primary_keyword") or ""
+    if not kw:
+        return ["There is no main search phrase."]
+    out = [f'The main search phrase "{kw}" spells "{w}" as the text on screen does; the narration says "{x}".'
+           for w, x in respelled_words(kw, b)]
+    near = closeness.to_said(b, [kw])
+    if near and near[0] < closeness.SAID_FROM:
+        out.append(f'The main search phrase "{kw}" means something other than what is said: use the words the '
+                   "speaker uses for his subject.")
+    return out
+
+
+REVIEW_PROMPT = """Check each numbered sentence, written about a short video, against what is said in the video.
+
+{narration}
+{names}
+Sentences:
+{lines}
+
+Tags: {tags}
+
+For each sentence give its number and a verdict:
+- "said": the narration says this (in other words is fine).
+- "not_said": the narration does not say this: a claim, reason, advice or detail it never gives.
+- "changed": the narration says something different, or the opposite.
+For "not_said" and "changed", give in "said" what the narration says instead, in at most 15 words.
+Then list the tags that would bring viewers who want something else (another meaning of a word, another subject,
+another person) in "off_topic_tags", copied exactly; an empty list when every tag fits."""
+
+REVIEW_SCHEMA = {"type": "object", "properties": {
+    "verdicts": {"type": "array", "items": {"type": "object", "properties": {
+        "n": {"type": "integer"}, "verdict": {"type": "string", "enum": ["said", "not_said", "changed"]},
+        "said": {"type": "string"}}, "required": ["n", "verdict", "said"]}},
+    "off_topic_tags": {"type": "array", "items": {"type": "string"}}},
+    "required": ["verdicts", "off_topic_tags"]}
+UNSUPPORTED_MAX = 4  # mistakes handed to the rewrite at once
+
+
+def text_signature(seo: dict) -> str:
+    """What the review was of: when the title, the description or the tags change, it no longer says anything."""
+    joined = "\n".join([seo.get("title") or "", seo.get("description") or "", "|".join(seo.get("tags") or [])])
+    return hashlib.sha1(joined.encode()).hexdigest()[:16]
+
+
+def _in_text(phrase: str, text: str) -> bool:
+    p, t = _squash(phrase), _squash(text)
+    return len(p) >= 8 and p in t
+
+
+def claims(seo: dict, kw: str = "") -> list[str]:
+    """What the title and the description say, one sentence each: not the chapters (labels, checked on their own),
+    not the closing question, and not a line that only repeats the main search phrase `kw` (a label, not a claim)."""
+    desc = (seo.get("description") or "").split("\n")
+    body = [ln for ln in desc if not TIMESTAMP_LINE.match(ln) and not HASHTAG_LINE.match(ln.strip())]
+    out = [seo.get("title") or ""] + [x.strip() for ln in body for x in SENTENCE_END.split(ln)]
+    label = _content(kw) if kw else set()
+    return [x for x in dict.fromkeys(out) if len(x) >= 12 and not x.rstrip().endswith(("?", "؟"))
+            and not (label and _content(x) <= label)]
+
+
+def ask_review(b: dict, seo: dict, names: str = "", kw: str = "") -> dict:
+    """The text model checks the title and each sentence of the description against the narration, one verdict per
+    sentence (a small model asked "find the mistakes" in a whole text finds none), and names tags about something
+    else. -> {"unsupported": [{"text", "said"}], "off_tags": [...]}, only what is really in the text."""
+    lines = claims(seo, kw)
+    if not lines:
+        return {"unsupported": [], "off_tags": []}
+    right = [n for n in dict.fromkeys(surahs.known((m.group(2) or "") + m.group(3)) for m in surahs.SURAH.finditer(
+        f"{seo.get('title')} {seo.get('description')}")) if n]
+    names_line = (f"Names given with the video (they count as said): {names}\n" if names else "") + (
+        f"Surah names here are spelled right even where the narration mishears them: "
+        f"{', '.join('Surah ' + x for x in dict.fromkeys(right))}\n" if right else "") + (
+        f'The creator says the video is about: "{b["about"]}" (this counts as said)\n' if b.get("about") else "")
+    prompt = REVIEW_PROMPT.format(narration=_narration(b), names=names_line, tags=", ".join(seo.get("tags") or []),
+                                  lines="\n".join(f"{i}. {x}" for i, x in enumerate(lines, 1)))
+    raw = _ask(prompt, REVIEW_SCHEMA, temperature=0.1, num_predict=200 + 60 * len(lines))
+    unsupported = []
+    for v in raw.get("verdicts") or []:
+        n = v.get("n")
+        if v.get("verdict") in ("not_said", "changed") and isinstance(n, int) and 1 <= n <= len(lines):
+            said = " ".join(str(v.get("said") or "").split())
+            unsupported.append({"text": lines[n - 1], "said": " ".join(said.split()[:20]), "how": v["verdict"]})
+    tags = {t.lower(): t for t in seo.get("tags") or []}
+    off = [tags[t.lower()] for t in raw.get("off_topic_tags") or [] if isinstance(t, str) and t.lower() in tags]
+    return {"unsupported": list({x["text"]: x for x in unsupported}.values())[:UNSUPPORTED_MAX], "off_tags": off}
+
+
+def _respell(text: str, wrong: str, right: str) -> str:
+    def same_case(m: re.Match) -> str:
+        w = m.group(0)
+        return right.upper() if w.isupper() and len(w) > 1 else right.capitalize() if w[0].isupper() else right
+    return re.sub(rf"(?<![^\W_]){re.escape(wrong)}(?![^\W_])", same_case, text, flags=re.IGNORECASE)
+
+
+def fix_spelling(seo: dict, pairs: list[tuple[str, str]]) -> dict:
+    """Each wrong spelling replaced by the narration's in the title, its options, the description, the tags and the
+    hashtags; tags that become the same are kept once."""
+    if not pairs:
+        return seo
+    out = {**seo}
+    for wrong, right in pairs:
+        out["title"] = _respell(out.get("title") or "", wrong, right)
+        out["titles"] = list(dict.fromkeys(_respell(t, wrong, right) for t in out.get("titles") or []))
+        out["description"] = _respell(out.get("description") or "", wrong, right)
+        out["tags"] = list(dict.fromkeys(_respell(t, wrong, right) for t in out.get("tags") or []))
+        out["hashtags"] = list(dict.fromkeys(h.replace(wrong, right).replace(wrong.capitalize(), right.capitalize())
+                                             for h in out.get("hashtags") or []))
+    return out
+
+
+def fix_surahs(seo: dict) -> tuple[dict, list[tuple[str, str]]]:
+    """A surah named wrongly after "Surah" ("Al-Ma'arish", misheard in the transcript) is given its right name
+    (surahs.py), in the title, its options, the description, the tags (in small letters) and the hashtags."""
+    every = " ".join([seo.get("title") or "", *(seo.get("titles") or []), seo.get("description") or "",
+                      *(seo.get("tags") or [])])
+    pairs = surahs.wrong_names(every)
+    if not pairs:
+        return seo, []
+    low = [(w, r.lower()) for w, r in pairs]
+    return {**seo, "title": surahs.put_right(seo.get("title") or "", pairs),
+            "titles": list(dict.fromkeys(surahs.put_right(t, pairs) for t in seo.get("titles") or [])),
+            "description": surahs.put_right(seo.get("description") or "", pairs),
+            "tags": list(dict.fromkeys(surahs.put_right(t, low) for t in seo.get("tags") or [])),
+            "hashtags": list(dict.fromkeys(surahs.put_right(h, low) for h in seo.get("hashtags") or []))}, pairs
+
+
+def tags_off_meaning(seo: dict, b: dict, r: dict | None, flagged: list[str]) -> list[str]:
+    """Tags about something else, by meaning: one built on a word only the screen shows ("protect your aura") when it
+    is below the meaning floor of the searches (meaning_floor()); one the review calls off-topic only when it is about
+    something else outright (under closeness.SAID_FROM): short tags score lower than searches, and the small model
+    calls good ones off-topic too ("abu bakr zoud", "cover awrah hadith")."""
+    tags = seo.get("tags") or []
+    near = closeness.to_said(b, tags)
+    if not near:
+        return []
+    floor = meaning_floor(r) or closeness.SAID_FROM
+    screen = screen_only_words(b)
+    heard = heard_words(b)  # a tag of words all said ("depression") is about the video, whatever its short score
+    return [t for t, n in zip(tags, near, strict=True)
+            if (_words(t) & screen and n < floor)
+            or (t in flagged and n < closeness.SAID_FROM and not _words(t) <= heard)]
+
+
+def review(b: dict, plan: dict, found: dict | None, lang_name: str, seo: dict, others: list[str],
+           taken: list[str], names: str = "") -> tuple[dict, dict]:
+    """Checkpoint 4. -> (the SEO with what the review found put right, what it found and did).
+    First without the model: words spelled the way only the screen shows them are put right ("aura" -> "awrah") and
+    tags far off in meaning that rest on such a word are dropped. Then the text model checks each sentence against the
+    narration (ask_review()); tags it calls off-topic are dropped when they are far off in meaning too, and the title or
+    description that says what the speaker doesn't is written once more with the mistakes named, kept only when a
+    second check finds fewer and the checklist passes as much as before. `names`: the file and reel name."""
+    duration = b.get("duration")
+
+    def failing(x: dict) -> set[str]:
+        return {c["id"] for c in checks({**x, "strategy": plan, "research": found}, duration, others, b=b) if not c["ok"]}
+
+    spelling = respelled_words(" ".join([seo.get("title") or "", seo.get("description") or "", *(seo.get("tags") or [])]), b)
+    dropped = tags_off_meaning(seo, b, found, [])
+    seo = fix_spelling({**seo, "tags": [t for t in seo.get("tags") or [] if t not in dropped]}, spelling)
+    seo, named = fix_surahs(seo)
+    spelling = [*spelling, *dict.fromkeys((w.lower(), r) for w, r in named)]
+    kw = plan.get("primary_keyword") or ""
+    try:
+        found_ = ask_review(b, seo, names, kw)
+    except AnalysisError as e:
+        log.warning("SEO review failed: %s", e)
+        return seo, {"ok": None, "note": "The review could not run.", "spelling": [list(x) for x in spelling],
+                     "dropped_tags": dropped, "at": time.time()}
+    if more := tags_off_meaning(seo, b, found, found_["off_tags"]):
+        dropped += more
+        seo = {**seo, "tags": [t for t in seo.get("tags") or [] if t not in more]}
+    unsupported, rewritten = found_["unsupported"], []
+    for part in ("title", "description", "description"):  # the description gets a second try: a rewrite can fix one
+        mine = [x for x in unsupported if _in_text(x["text"], seo.get(part) or "")]  # mistake and make another
+        if not mine:
+            continue
+        ask = ("Write it again without these, which the video does not say: "
+               + "; ".join(f'"{x["text"]}" (the speaker says: {x["said"]})' for x in mine)
+               + (f'. Keep "{kw}" in the first line' if kw and part == "description" else "")
+               + ". Keep the main search phrase and everything else that is right.")
+        try:
+            new = write(b, plan, found, lang_name, [part], seo, ask, taken, by_creator=False)
+        except AnalysisError as e:
+            log.warning("SEO review rewrite of the %s failed: %s", part, e)
+            continue
+        trial = {**seo}
+        if part == "title" and new.get("titles"):
+            trial.update(title=new["titles"][0],
+                         titles=list(dict.fromkeys([*new["titles"], *(seo.get("titles") or [])]))[:12])
+        elif part == "description" and new.get("description"):
+            trial.update(description=new["description"])
+        else:
+            continue
+        trial = fix_surahs(fix_spelling(trial, respelled_words(trial.get(part) or "", b)))[0]
+        try:
+            again = [x for x in ask_review(b, trial, names, kw)["unsupported"] if _in_text(x["text"], trial.get(part) or "")]
+        except AnalysisError:
+            continue
+        worse = failing(trial) - failing(seo)
+        kept = len(again) < len(mine) and not worse
+        log.info("SEO review of the %s: %d things the video doesn't say, %d after writing it again (%s)", part,
+                 len(mine), len(again), "kept" if kept else f"first kept; it would fail {sorted(worse)}" if worse
+                 else "first kept")
+        if kept:
+            seo = trial
+            if part not in rewritten:
+                rewritten.append(part)
+            unsupported = [x for x in unsupported if x not in mine] + again
+    result = {"ok": not unsupported, "unsupported": unsupported, "spelling": [list(x) for x in spelling],
+              "dropped_tags": dropped, "rewritten": rewritten, "signature": text_signature(seo), "at": time.time()}
+    return seo, result
+
+
+def _checkpoint(step: str, ok: bool | None, note: str) -> dict:
+    return {"step": step, "ok": ok, "note": note}
+
+
+def alt_means_the_video(alt: str, found: dict | None) -> bool:
+    """The real search offered in place of the model's phrase is close enough in meaning to what is said to take
+    its place (by meaning_floor(); without the meaning model it isn't taken: the words alone don't say it)."""
+    q = next((q for q in (found or {}).get("queries") or [] if q["text"] == alt), None)
+    return bool(q and "near" in q and q["near"] >= meaning_floor(found))
+
+
 def plan_and_research(b: dict, code: str, lang_name: str, research_on: bool = True) -> tuple[dict, dict | None]:
     """Steps 1 and 2: the plan, the real searches, and the main phrase settled against them. The plan carries the
     version of the rules it was made with. (bench/seo_check.py uses this too, so it checks what the app does.)"""
+    same = code == b["language"]
     with gpu.model_lock:
-        plan = strategy(b, lang_name, same_language=code == b["language"])
+        plan = strategy(b, lang_name, same_language=same)
+        problems = plan_problems(plan, b)
+        first = problems
+        if problems:  # checkpoint 1: planned once more, told what was wrong; the better plan is kept
+            second = strategy(b, lang_name, same_language=same, feedback="\n".join(f"- {x}" for x in problems))
+            left = plan_problems(second, b)
+            if len(left) < len(problems):
+                plan, problems = second, left
+            log.info("SEO plan checked: %s -> %s", first, problems or "fixed")
+    cp = [_checkpoint("Plan", not problems, "The main search phrase is spelled as said and means what is said."
+                      if not first else "Planned again: " + " ".join(first) if not problems
+                      else "Still: " + " ".join(problems))]
     found = research(plan, b, code if code in LANGUAGES else "en") if research_on else None
-    return {**settle_keyword(plan, found, b), "rules": store.SEO_RULES}, found
+    settled = settle_keyword(plan, found, b)
+    source, kw, alt = settled.get("keyword_source"), settled["primary_keyword"], settled.get("keyword_alt") or ""
+    switched = ""
+    if source == "model" and alt and alt_means_the_video(alt, found):  # checkpoint 2: a real search takes over
+        log.info("SEO main phrase: %r is no real search; the real search %r fits the video and takes over", kw, alt)
+        settled = {**settled, "primary_keyword": alt, "keyword_source": "search", "keyword_alt": "",
+                   "secondary_keywords": _clean_list([kw, *settled["secondary_keywords"]], 6)}
+        switched, source, kw = kw, "search", alt
+    cp.append(_checkpoint("Real searches", None if source == "unchecked" else source == "search",
+                          (f"“{switched}” is not a search people type; the real search “{kw}” fits the video and took "
+                           "its place." if switched else
+                           f"“{kw}” is a search people type and means the same as the video.") if source == "search"
+                          else f"No real search means the same as “{kw}”, and none that fits is close enough in "
+                          "meaning to take its place." if source == "model"
+                          else "Searches were not looked up."))
+    return {**settled, "rules": store.SEO_RULES, "checkpoints": cp}, found
 
 
 def run(p: dict, part: str = "all", instruction: str = "", language: str = "auto", research_on: bool = True) -> dict:
@@ -1610,13 +2064,38 @@ def run(p: dict, part: str = "all", instruction: str = "", language: str = "auto
     about = _content(" ".join([plan.get("primary_keyword") or "", *(plan.get("secondary_keywords") or [])]))
     others = store.seo_titles(p["id"])
     taken = sorted((t for t in others if _content(t) & about), key=lambda t: -len(_content(t) & about))[:8]
+    near = closeness.closest(" ".join(x for x in (plan.get("topic"), plan.get("primary_keyword")) if x), others, 8)
+    taken = list(dict.fromkeys([*taken[:5], *near, *taken[5:]]))[:10]  # alike in words, then in meaning
     parts = ["title", "description", "tags"] if whole else [part]
     with gpu.model_lock:
         new = write(b, plan, found, lang_name, parts, current, " ".join(instruction.split()), taken)
         if whole and new.get("titles"):
             new = {**new, "title": new["titles"][0]}
-            fixed = repair(b, plan, found, lang_name, new, others, taken)
+
+            def failing(x: dict) -> list[str]:
+                return [c["label"] for c in checks({**x, "strategy": plan, "research": found}, b.get("duration"),
+                                                   others, b=b) if not c["ok"]]
+
+            before = failing(new)
+            fixed = repair(b, plan, found, lang_name, new, others, taken)  # checkpoint 3
             new = {**fixed, "titles": fixed.get("titles") or new["titles"]}
+            after = failing(new)
+            cps = [*(plan.get("checkpoints") or []), _checkpoint(
+                "Rules", not after, "Every rule of the checklist is met." if not before and not after
+                else f"Written again for: {', '.join(before)}." + (f" Still: {', '.join(after)}." if after else "")
+                if before else f"Still: {', '.join(after)}.")]
+            names = " / ".join(x for x in (file_name(p), b["name"]) if x)
+            new, rv = review(b, plan, found, lang_name, new, others, taken, names)  # checkpoint 4
+            fixes = [f"spelled {w} → {r}" for w, r in rv.get("spelling") or []]
+            fixes += [f"dropped tag{'s' if len(rv.get('dropped_tags') or []) > 1 else ''} "
+                      + ", ".join(f"“{t}”" for t in rv["dropped_tags"])] if rv.get("dropped_tags") else []
+            fixes += [f"wrote the {p} again" for p in rv.get("rewritten") or []]
+            left = rv.get("unsupported") or []
+            cps.append(_checkpoint("Review", rv.get("ok"), rv.get("note") or (
+                ("Put right: " + "; ".join(fixes) + ". " if fixes else "")
+                + (f"Says what the speaker doesn't: {'; '.join('“' + x['text'] + '”' for x in left)}." if left
+                   else "Says only what the speaker says."))))
+            plan = {**plan, "checkpoints": cps, "review": rv}
     seo = {k: current.get(k) for k in ("title", "description", "tags", "hashtags", "titles", "descriptions")}
     old = current.get("description")
     if new.get("description") and old and old != new["description"]:  # the replaced one stays as an option

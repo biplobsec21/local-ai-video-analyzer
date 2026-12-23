@@ -155,7 +155,9 @@ SEO_JSON = ("tags", "hashtags", "titles", "descriptions", "strategy", "research"
 #   1  before the audit of December 2026 (docs/seo-audit.md)
 #   2  footage words kept out, main phrase checked against real searches, non-Latin narrations quoted
 #   3  the creator's note and the text in the reel's own video used; chapters named after their own part
-SEO_RULES = 3
+#   4  checkpoints: the plan checked and planned again, searches checked by meaning, the result reviewed against
+#      the narration (what the speaker doesn't say written again, misspellings put right, tags about something else dropped)
+SEO_RULES = 4
 
 
 def seo_get(project_id: int) -> dict | None:
@@ -176,6 +178,14 @@ def seo_titles(except_id: int | None = None) -> list[str]:
         rows = c.execute("SELECT title FROM reel_seo WHERE project_id IS NOT ? AND title IS NOT NULL AND title != '' "
                          "ORDER BY updated_at DESC LIMIT 500", (except_id,)).fetchall()
     return [r["title"] for r in rows]
+
+
+def about_notes(except_id: int | None = None) -> list[str]:
+    """The creator's notes on what the other reels are about ("What is this video about?"), newest first."""
+    with connect() as c:
+        rows = c.execute("SELECT about FROM projects WHERE id IS NOT ? AND about IS NOT NULL AND about != '' "
+                         "ORDER BY updated_at DESC LIMIT 200", (except_id,)).fetchall()
+    return [r["about"] for r in rows]
 
 
 # The number Download Any Content puts in every file name: "[1066227280538925593].mp4".

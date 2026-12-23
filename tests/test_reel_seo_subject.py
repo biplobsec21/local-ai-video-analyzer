@@ -18,6 +18,8 @@ os.environ["ANALYZER_DATA_DIR"] = tempfile.mkdtemp(prefix="seo-subject-tests-") 
 from app import config, screentext
 from app.reelgen import effects, onscreen, routes, seo, store, timeline
 
+config.SEO_MEANING = False  # canned model answers: no live meaning model (tests/test_reel_seo_meaning.py fakes it)
+
 SEGMENTS = [{"start": a, "end": b, "text": t} for a, b, t in (
     (0.1, 3.44, "You say these words 17 times every single day."), (3.64, 4.56, "Do you know what they mean?"),
     (5.94, 7.99, "Praise and thanks."), (8.31, 9.69, "All of it belongs to Allah."),

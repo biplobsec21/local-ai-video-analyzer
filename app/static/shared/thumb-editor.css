@@ -79,6 +79,8 @@ dialog.te::backdrop { background: rgba(10, 14, 12, .5); }
 .te-italic { width: 34px; height: 31px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); font: italic 700 15px Georgia, serif; color: var(--ink); }
 .te-italic.on { border-color: var(--accent); background: var(--accent-soft); }
 .te-smallsec canvas { border-radius: 6px; box-shadow: var(--shadow-sm); justify-self: start; }
+.te-covers { display: flex; gap: 12px; align-items: flex-end; }
+.te-covers figure { margin: 0; display: grid; gap: 4px; justify-items: start; }
 .te-msg { color: var(--bad); font-size: 13.5px; margin: 0; width: 100%; }
 .te-spin { width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid var(--line); border-top-color: var(--accent); animation: te-spin .8s linear infinite; display: inline-block; vertical-align: -5px; }
 .te-spin.sm { width: 14px; height: 14px; border-width: 2px; vertical-align: -2px; }

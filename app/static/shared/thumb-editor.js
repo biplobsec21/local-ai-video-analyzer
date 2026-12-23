@@ -11,6 +11,11 @@ const SHAPES = {
   '9:16': { w: 1080, h: 1920, label: 'Vertical 9:16', note: 'Shorts feed' },
   '16:9': { w: 1920, h: 1080, label: 'Wide 16:9', note: 'search and channel page' },
 };
+/* Facebook and Instagram covers, drawn with the thumbnail and saved beside it (covers.py says why): 9:16, with the
+   words kept in the middle band SAFE that the 4:5 feeds, Instagram's 3:4 grid and the players' captions leave alone;
+   for a wide thumbnail, Facebook uses it as it is and Instagram gets a 4:5 cover. */
+const COVERS = { facebook: 'Facebook', instagram: 'Instagram' };
+const SAFE = [0.15, 0.8];
 const COLORS = ['#ffffff', '#ffd400', '#ff3b30', '#34c759', '#0a84ff', '#111111'];
 const BOX_COLORS = ['#000000', '#ffffff', '#ffd400', '#ff3b30', '#0a84ff', '#1f7a4d'];
 const STYLES = { outline: 'Outline', shadow: 'Shadow', box: 'Box' };
@@ -411,9 +416,17 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function paint(canvas) {
+/* The size of the picture for YouTube or a cover, and the band its words must stay in (null: the whole picture). */
+function frameOf(s, target = 'youtube') {
+  const { w, h } = SHAPES[s.shape];
+  if (target === 'youtube' || (s.shape === '16:9' && target === 'facebook')) return { W: w, H: h, band: null };
+  if (s.shape === '16:9') return { W: 1080, H: 1350, band: null }; // Instagram: 4:5
+  return { W: w, H: h, band: [SAFE[0] * h, SAFE[1] * h] };
+}
+
+function paint(canvas, target = 'youtube') {
   const s = st.spec;
-  const { w: W, h: H } = SHAPES[s.shape];
+  const { W, H, band } = frameOf(s, target);
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d');
@@ -442,14 +455,17 @@ function paint(canvas) {
   let lines = layout(ctx, s, toks, px, W * 0.9);
   const sumH = (ls) => ls.reduce((a, l) => a + l.h, 0);
   const pad = (ls) => (toks.some((t) => wordLook(s, t.i, t.w).style === 'box') ? Math.max(...ls.flatMap((l) => l.items.map((x) => x.px))) * 0.7 : 0);
-  const room = Math.min(W * 0.92 / (Math.max(...lines.map((l) => l.width)) + pad(lines)), (H * 0.8) / sumH(lines)); // a long word, many lines
+  const tall = band ? (band[1] - band[0]) * 0.94 : H * 0.8;
+  const room = Math.min(W * 0.92 / (Math.max(...lines.map((l) => l.width)) + pad(lines)), tall / sumH(lines)); // a long word, many lines
   if (room < 1) {
     px = Math.floor(px * room);
     lines = layout(ctx, s, toks, px, W * 0.9);
   }
   const block = sumH(lines);
   const margin = H * (s.shape === '9:16' ? 0.14 : 0.1);
-  const top = s.pos === 'top' ? margin : s.pos === 'bottom' ? H - margin - block : (H - block) / 2;
+  const [b0, b1] = band || [margin, H - margin]; // a cover keeps the words in its middle band
+  const top = band ? (s.pos === 'top' ? b0 + H * 0.01 : s.pos === 'bottom' ? b1 - block : (b0 + b1 - block) / 2)
+    : (s.pos === 'top' ? margin : s.pos === 'bottom' ? H - margin - block : (H - block) / 2);
   if (s.shade) { // a soft shade behind the text so it reads on any picture
     const pad = block * 0.9 + px;
     const g = ctx.createLinearGradient(0, top - pad, 0, top + block + pad);
@@ -527,6 +543,8 @@ function draw() {
     small.height = Math.round(c.height * k);
     small.getContext('2d').drawImage(c, 0, 0, small.width, small.height);
   }
+  clearTimeout(coverTimer);
+  coverTimer = setTimeout(drawCovers, 120);
   const b = st.sel != null && st.boxes.find((x) => x.i === st.sel);
   if (b) { // a dashed frame around the selected word (only on screen, not in the saved picture)
     const ctx = c.getContext('2d');
@@ -536,6 +554,27 @@ function draw() {
     ctx.strokeStyle = '#3ddc97';
     ctx.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
     ctx.restore();
+  }
+}
+
+let coverTimer = 0;
+
+/* The covers, small: Facebook as its 4:5 feed shows it, Instagram as its 3:4 profile grid does (a wide thumbnail:
+   Facebook whole, Instagram's 4:5 cover). Drawn a moment after the thumbnail so typing stays smooth. */
+function drawCovers() {
+  if (!dlg?.open || !st?.spec) return;
+  const big = document.createElement('canvas');
+  for (const name of Object.keys(COVERS)) {
+    const out = dlg.querySelector(`#te-cover-${name}`);
+    if (!out) continue;
+    paint(big, name);
+    const crop = st.spec.shape === '9:16' ? (name === 'instagram' ? 3 / 4 : 4 / 5) : null; // width / height shown
+    const sh = crop ? Math.min(big.height, big.width / crop) : big.height;
+    const sy = (big.height - sh) / 2;
+    const k = 150 / Math.max(big.width, sh);
+    out.width = Math.round(big.width * k);
+    out.height = Math.round(sh * k);
+    out.getContext('2d').drawImage(big, 0, sy, big.width, sh, 0, 0, out.width, out.height);
   }
 }
 
@@ -624,11 +663,15 @@ ${lookHtml()}
           <label class="te-check"><input type="checkbox" id="te-shade" ${s.shade ? 'checked' : ''}> Shade behind the text</label>
         </section>
         <section class="te-sec te-smallsec"><h3>Small, as in a list</h3><canvas id="te-small"></canvas></section>
+        <section class="te-sec te-smallsec"><h3>Facebook and Instagram covers</h3>
+          <p class="muted small">Saved with the thumbnail. ${s.shape === '9:16' ? 'The words move into the middle, so the feed and grid crops keep them.' : 'Instagram gets a 4:5 cover; Facebook uses the wide thumbnail.'}</p>
+          <div class="te-covers">${Object.entries(COVERS).map(([k, v]) => `<figure><canvas id="te-cover-${k}"></canvas><figcaption class="muted small">${v}${s.shape === '9:16' ? (k === 'instagram' ? ' grid' : ' feed') : ''}</figcaption></figure>`).join('')}</div>
+        </section>
       </div>
     </div>
     <footer class="te-foot">
       <p class="te-msg" role="alert" ${st.msg ? '' : 'hidden'}>${esc(st.msg)}</p>
-      <span class="grow muted small">YouTube: 9:16 for Shorts, 16:9 for videos. The channel must be verified for custom thumbnails.</span>
+      <span class="grow muted small">YouTube: 9:16 for Shorts, 16:9 for videos. The channel must be verified for custom thumbnails. Facebook and Instagram covers are saved with it.</span>
       ${info.thumbnail ? `<button type="button" class="btn small danger" data-te="remove">${I.trash}Remove</button>` : ''}
       <button type="button" class="btn" data-te="close">Cancel</button>
       <button type="button" class="btn primary" data-te="save" ${st.busy ? 'disabled' : ''}>${st.busy === 'save' ? '<span class="te-spin sm"></span>' : ''}Save thumbnail</button>
@@ -695,6 +738,18 @@ async function save() {
     fd.append('image', blob, 'thumbnail.jpg');
     fd.append('spec', JSON.stringify(st.spec));
     if (st.spec.bg.kind === 'image' && st.file) fd.append('source', st.file, st.file.name || 'picture');
+    if (tokens(st.spec.text).length) { // the covers with the words moved (without words, the app makes them)
+      for (const name of Object.keys(COVERS)) {
+        const cc = document.createElement('canvas');
+        paint(cc, name);
+        let cb = null;
+        for (const q of [0.9, 0.82, 0.72]) {
+          cb = await toBlob(cc, q);
+          if (cb.size <= MAX_BYTES) break;
+        }
+        fd.append(`image_${name}`, cb, `thumbnail-${name}.jpg`);
+      }
+    }
     fd.append('keep_source', String(st.spec.bg.kind === 'image' && !st.file && st.hadSource));
     const r = await api(`/projects/${st.id}/thumbnail`, { method: 'POST', body: fd });
     st.onSaved?.(r.thumbnail);

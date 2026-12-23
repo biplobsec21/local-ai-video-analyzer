@@ -17,7 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .. import config, db, media
-from . import audio, effects, framing, overlays, store, subtitles, timeline
+from . import audio, effects, finish, framing, overlays, store, subtitles, timeline
 
 FPS = 30
 CLIP_SHARE = 0.7  # of the progress bar: stage 1; the rest is stage 2
@@ -353,6 +353,9 @@ def export(project: dict, out_path: Path, report: Callable[[float, str], None], 
         # Text & shapes are drawn in their own passes, in their order (layers_graph); this last file has the
         # watermark and the subtitles, which always stay on top
         ov_events = overlays.watermark_event(settings.get("watermark"), w, h, duration)
+        fin = settings["finish"]
+        seed = project.get("id") or 0
+        ov_events += finish.border_events(fin, w, h, duration, seed)  # the timeline border, under the subtitles
         subs = bool(lay["groups"]) or bool(ov_events)
         images = fx_images(ffmpeg, lay["fx"], w, h, work)
         if subs:
@@ -379,6 +382,7 @@ def export(project: dict, out_path: Path, report: Callable[[float, str], None], 
         for k, name in enumerate(images):  # the effect images come after the narration
             args += ["-loop", "1", "-t", f"{duration + 1:.3f}", "-i", images[name].name]
             index[name] = audio_index + 1 + k
+        looks, source = finish.picture_steps(source, fin, w, h, seed)  # vintage, flare, grain, flicker
         blurs, source = blur_graph(source, settings["overlays"], w, h)
         steps, source = fx_graph(source, lay["fx"], images, index)
         first = audio_index + 1 + len(images)
@@ -389,14 +393,24 @@ def export(project: dict, out_path: Path, report: Callable[[float, str], None], 
         sounds = audio.playing(settings["audio"], duration)
         for a in sounds:  # and the background audio after those
             args += audio.input_args(project["id"], a)
-        graph += blurs + steps + layers + source + ("ass=subs.ass" if subs else "null") + "[v]"
+        later = first + len(pictures) + len(sounds)  # the finish's flare and subscribe buttons come last
+        flare = finish.flare_input_args(fin, seed)
+        args += flare
+        looks = looks.replace(finish.FLARE_IN, f"[{later}:v]")
+        shown = {**lay["style"], "show": lay["style"]["show"] and bool(lay["groups"])}  # subtitles with words
+        plan = finish.subscribe_plan(fin, seed, duration, w, h, shown)
+        for p in plan:
+            args += ["-i", p["file"]]
+        graph += (looks + blurs + steps + layers + source + ("ass=subs.ass" if subs else "null") + "[sv];"
+                  + finish.subscribe_steps("[sv]", plan, later + (1 if flare else 0), "[v]"))
         if sounds:
             graph += ";" + audio.mix_graph(audio_index, sounds, first + len(pictures), duration) + "[a]"
         args += ["-filter_complex", graph, "-map", "[v]", "-map", "[a]" if sounds else f"{audio_index}:a:0",
                  "-t", f"{duration:.3f}", "-r", str(FPS), "-s", f"{w}x{h}",
                  "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
                  "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(part.resolve())]
-        step = ("Adding text, shapes, subtitles and narration" if layers or ov_events
+        step = ("Adding the vintage finish, subtitles and narration" if finish.active(fin)
+                else "Adding text, shapes, subtitles and narration" if layers or ov_events
                 else "Adding the text effects, subtitles and narration" if images else step_name(subs))
         report(CLIP_SHARE, step)
         runner.run(args, duration, lambda f: report(CLIP_SHARE + (1 - CLIP_SHARE) * f, step), cwd=work)

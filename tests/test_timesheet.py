@@ -114,7 +114,7 @@ class SheetTest(unittest.TestCase):
         self.assertEqual((r1["title"], r1["status"], r1["url"]), ("A reel", "published", "https://www.facebook.com/reel/r1"))
         self.assertIn("published_posts", r1["studio_url"])
         self.assertEqual(r2["status"], "scheduled")
-        self.assertEqual(r2["studio_url"], f"https://business.facebook.com/latest/posts/scheduled_posts?asset_id={PAGE_ID}")
+        self.assertEqual(r2["studio_url"], f"https://business.facebook.com/latest/edit_composer/?entry_point=biz_web_scheduled_posts&profile_id={PAGE_ID}&video_id={r2['video_id']}")
 
     def test_route(self):
         video(self.yt, "pub")

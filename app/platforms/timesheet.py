@@ -16,7 +16,7 @@ import time
 
 CHECKED_AFTER = 5 * 60  # a sync this long after a time counts as having checked it (the switch to public isn't instant)
 
-from . import store
+from . import facebook, store
 from . import sync as yt_sync
 
 YT_WATCH = "https://www.youtube.com/watch?v={}"
@@ -42,7 +42,10 @@ def _links(a: dict, video_id: str | None, url: str | None, status: str, story: b
     if not video_id:
         return {"url": None, "studio_url": None}
     if a["platform"] == "facebook":
-        where = "scheduled_posts" if status in ("scheduled", "due", "late") else "published_posts"
+        if status == "scheduled":  # that reel, open for editing
+            return {"url": url or f"https://www.facebook.com/{video_id}",
+                    "studio_url": facebook.suite_edit_url(a["account_id"], video_id)}
+        where = "scheduled_posts" if status in ("due", "late") else "published_posts"
         return {"url": url or f"https://www.facebook.com/{video_id}",
                 "studio_url": FB_SUITE.format(where, a["account_id"])}
     return {"url": YT_WATCH.format(video_id), "studio_url": YT_STUDIO.format(video_id)}

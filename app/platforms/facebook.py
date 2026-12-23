@@ -24,6 +24,7 @@ import json
 import logging
 import re
 import secrets
+import subprocess
 import threading
 import time
 from datetime import datetime, timezone
@@ -244,13 +245,13 @@ def page_token(account: dict) -> str:
 
 
 def _call(method: str, path: str, token: str, app: dict, params: dict | None = None,
-          account: dict | None = None, data: dict | None = None) -> dict:
+          account: dict | None = None, data: dict | None = None, files: dict | None = None) -> dict:
     """One Graph API call; a token Meta ended marks the Page "Sign in again". data: a POST's form body (text that
-    shouldn't be in an address, like a reel's description)."""
+    shouldn't be in an address, like a reel's description); files: a file sent with it."""
     try:
         with _http() as h:
             r = h.request(method, f"{GRAPH}/{path}", params={**(params or {}), "appsecret_proof": _proof(token, app)},
-                          data=data, headers={"Authorization": f"Bearer {token}"})
+                          data=data, files=files, headers={"Authorization": f"Bearer {token}"})
     except httpx.TransportError as e:
         raise FacebookError("Couldn't reach Facebook. Check the internet connection, then try again.") from e
     data = _json(r)
@@ -511,6 +512,147 @@ def upload_reel(up: dict, account: dict, progress, cancel: threading.Event) -> s
     if d.get("success") is False:
         raise FacebookError(f"Facebook didn't post the reel ({d.get('message') or 'no reason given'}).")
     return video_id
+
+
+# ---------- changing a scheduled time ----------
+
+READ_BACK = (0, 2, 4)  # seconds before each look at whether the new time is there
+
+
+class NotScheduled(FacebookError):
+    """The reel was posted, canceled or deleted meanwhile."""
+
+
+def suite_edit_url(page_id: str, video_id: str) -> str:
+    """One scheduled reel, open for editing in Meta Business Suite."""
+    return ("https://business.facebook.com/latest/edit_composer/?"
+            + urlencode({"entry_point": "biz_web_scheduled_posts", "profile_id": page_id, "video_id": video_id}))
+
+
+def _look(account: dict, video_id: str) -> dict:
+    return video_of(_call("GET", video_id, page_token(account), _app(), {"fields": SCHEDULED_FIELDS}, account), set())
+
+
+def _scheduled_post(account: dict, video_id: str) -> str | None:
+    """The id of the scheduled Page post that holds this video."""
+    token, after = page_token(account), None
+    for _ in range(20):
+        d = _call("GET", f"{account['account_id']}/scheduled_posts", token, _app(),
+                  {"fields": "id,attachments{type,target{id}}", "limit": PAGE_SIZE, **({"after": after} if after else {})}, account)
+        for post in d.get("data", []):
+            for a in ((post.get("attachments") or {}).get("data") or []):
+                if str((a.get("target") or {}).get("id") or "") == video_id:
+                    return post.get("id")
+        after = _next(d)
+        if not after:
+            return None
+    return None
+
+
+def reschedule(account: dict, video_id: str, at: float) -> tuple[str, bool]:
+    """Move a scheduled reel to a new time, on Facebook itself. Only the time is sent, so its text, cover and the rest
+    stay. The video is asked first, then its Page post: Meta's API takes the time on both, but its guides don't say which
+    one it lets an app change for a reel (nor one scheduled in Business Suite). Read back afterwards. -> (the time as
+    ISO, whether Facebook shows it already)."""
+    try:
+        now = _look(account, video_id)
+    except FacebookError as e:
+        if e.code == 100:
+            raise NotScheduled("This reel isn't on Facebook any more. Sync to see the Page as it is now.", e.status, e.code) from e
+        raise
+    if now["privacy"] == "public" or not now["publish_at"]:
+        raise NotScheduled("This reel isn't scheduled any more (it may be posted already). Sync to see it as it is now.")
+    iso = _iso(int(at))
+    if now["publish_at"] == iso:
+        return iso, True
+    refused, taken = None, False
+    for find in (lambda: video_id, lambda: _scheduled_post(account, video_id)):
+        target = find()
+        if not target:
+            continue
+        try:
+            d = _call("POST", target, page_token(account), _app(), account=account,
+                      data={"scheduled_publish_time": str(int(at))})
+        except FacebookError as e:
+            if isinstance(e, NeedsSignIn) or passing(e):
+                raise
+            refused = refused or e
+            continue
+        if d.get("success") is False:
+            continue
+        taken = True
+        for wait in READ_BACK:
+            time.sleep(wait)
+            seen = _look(account, video_id)
+            if seen["publish_at"] == iso:
+                return iso, True
+            if seen["privacy"] == "public":
+                raise NotScheduled("Facebook posted this reel while its time was being changed. Check it on the Page.")
+    if taken:
+        return iso, False
+    why = refused.message if refused else "Facebook didn't take the new time (no reason given)."
+    raise FacebookError(f"{why} Its time hasn't changed.", refused.status if refused else 0, refused.code if refused else None)
+
+
+# ---------- a reel's cover ----------
+
+def cover_state(account: dict, video_id: str) -> str:
+    """Whether a sent reel can take its cover yet: processing | ready | failed."""
+    st = _call("GET", video_id, page_token(account), _app(), {"fields": "status"}, account).get("status") or {}
+    state = st.get("video_status")
+    if state in ("error", "upload_failed", "expired"):
+        return "failed"
+    return "processing" if state in ("processing", "uploading", "upload_complete") else "ready"
+
+
+def set_cover(account: dict, video_id: str, path: Path) -> None:
+    """Give a reel (posted, scheduled or a draft) its own cover: a JPEG or PNG of up to 10 MB, the video's shape."""
+    data = path.read_bytes()
+    png = data[:4] == b"\x89PNG"
+    try:
+        d = _call("POST", f"{video_id}/thumbnails", page_token(account), _app(), account=account,
+                  data={"is_preferred": "true"},
+                  files={"source": ("cover.png" if png else "cover.jpg", data, "image/png" if png else "image/jpeg")})
+    except NeedsSignIn:
+        raise
+    except FacebookError as e:
+        if e.code == 10 or 200 <= (e.code or 0) < 300:  # Meta lists more permissions for covers than for posting
+            raise FacebookError(f"{e.message} The reel itself is fine: this sign-in may post reels but not set covers. "
+                                "Set the cover in Meta Business Suite.", e.status, e.code) from e
+        raise
+    if d.get("success") is False:
+        raise FacebookError("Facebook didn't take the cover (no reason given).")
+
+
+ALIKE = 15  # of 255: how far apart two pictures may be, made tiny and grey, and still be the same one
+
+
+def cover_shown(account: dict, video_id: str, path: Path) -> bool | None:
+    """Whether the reel still shows this cover: Facebook can put a frame of the video in its place minutes after taking
+    it. None: can't tell."""
+    d = _call("GET", video_id, page_token(account), _app(), {"fields": "thumbnails.limit(50){is_preferred,uri}"}, account)
+    uri = next((t.get("uri") for t in (d.get("thumbnails") or {}).get("data") or [] if t.get("is_preferred")), None)
+    if not uri:
+        return None
+    try:
+        with _http() as h:
+            r = h.get(uri)
+        a, b = _tiny(r.content if r.status_code == 200 else b""), _tiny(path.read_bytes())
+    except (httpx.HTTPError, OSError, subprocess.SubprocessError):
+        return None
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a) < ALIKE if a and b else None
+
+
+def _tiny(data: bytes) -> bytes:
+    """A picture as 16 x 16 greys; empty when it isn't one."""
+    out = subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-frames:v", "1", "-vf", "scale=16:16:flags=area,format=gray",
+                          "-f", "rawvideo", "-"], input=data, capture_output=True, timeout=30).stdout
+    return out if len(out) == 256 else b""
+
+
+def passing(e: FacebookError) -> bool:
+    """An error that goes away by itself: offline, Meta's own trouble, or too many calls."""
+    return not isinstance(e, NeedsSignIn) and (not e.status or e.status >= 500 or e.code in RATE_LIMIT)
 
 
 def _sent_so_far(video_id: str, token: str, app: dict, account: dict, size: int) -> int | None:

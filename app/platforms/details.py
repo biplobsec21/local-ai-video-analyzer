@@ -3,7 +3,8 @@
 A finished video that wasn't made in the Reel Generator has no SEO in reels.db, but often has two files beside it:
 
     01-no-hardship-lasts.mp4
-    01-no-hardship-lasts-upload.txt        TITLE / DESCRIPTION / TAGS / ... each on a line of its own, its text below
+    01-no-hardship-lasts-upload.txt        TITLE / DESCRIPTION / TAGS / FACEBOOK CAPTION / ... each on a line of its own,
+                                           its text below
     01-no-hardship-lasts-thumbnail.jpg
 
 or, in a folder with one video (and other versions of it), upload.txt and thumbnail-vertical.jpg / thumbnail-wide.jpg.
@@ -37,8 +38,9 @@ HEADINGS = [
     (r"CHAPTERS|CREDITS", "body"),
     (r"HASHTAGS", "hashtags"),
     (r"TAGS|KEYWORDS", "tags"),
+    (r"FACEBOOK (?:CAPTION|POST|TEXT)", "facebook"),
     (r"BEFORE (?:UPLOADING|POSTING)|CHECK BEFORE (?:UPLOADING|POSTING)", "check"),
-    (r"PINNED COMMENT|AFTER (?:UPLOADING|POSTING)|UPLOAD SETTINGS|SOURCES|REEL NAME|SCHEDULED", "notes"),
+    (r"PINNED COMMENT|AFTER (?:UPLOADING|POSTING)|UPLOAD SETTINGS|FACEBOOK SETTINGS|INSTAGRAM (?:CAPTION|SETTINGS)|SOURCES|REEL NAME|SCHEDULED", "notes"),
 ]
 _HEADINGS = [(re.compile(rf"({names})\s*(\([^)]*\))?\s*(?::\s*(.*))?"), to) for names, to in HEADINGS]
 _UPLOADED = re.compile(r"UPLOADED\b.*")  # "UPLOADED 16-12-2026 (private)": anything may follow
@@ -60,7 +62,7 @@ def _heading(line: str) -> tuple[str, str, str] | None:
 
 
 def parse(text: str) -> dict | None:
-    """What an upload text says -> {title, titles, description, tags, check, notes}; None when it isn't one."""
+    """What an upload text says -> {title, titles, description, tags, facebook_caption, check, notes}; None when it isn't one."""
     parts: list[tuple[str, str, list[str]]] = []
     for raw in text.lstrip("﻿").splitlines():
         line = raw.strip()
@@ -78,7 +80,8 @@ def parse(text: str) -> dict | None:
                  if to in ("description", "body")]
     hashtags = " ".join(f"#{h.lstrip('#')}" for t in texts("hashtags") for h in re.split(r"[\s,]+", t) if h.strip("#"))
     description = "\n\n".join([f"{name}\n{t}" if name else t for name, t in described if t] + ([hashtags] if hashtags else []))
-    if not title and not description:
+    caption = "\n\n".join(texts("facebook"))
+    if not title and not description and not caption:
         return None
     tags = [t for x in texts("tags") for t in (t.strip().lstrip("#").strip() for t in re.split(r"[,\n]", x)) if t]
     titles = [t for x in texts("titles") for t in (re.sub(r"^\s*(?:[-*•]|\d+[.)])\s+", "", t).strip() for t in x.splitlines()) if t]
@@ -87,9 +90,9 @@ def parse(text: str) -> dict | None:
         return [{"name": name[:1] + name[1:].lower() if name.isupper() else name.replace("UPLOADED", "Uploaded"), "text": "\n".join(lines).strip()} for t, name, lines in parts
                 if t == to and (to == "check" or "\n".join(lines).strip())]
 
-    check = [{"name": "Still to fill in", "text": p} for p in dict.fromkeys(_PLACEHOLDER.findall(f"{title}\n{description}"))]
+    check = [{"name": "Still to fill in", "text": p} for p in dict.fromkeys(_PLACEHOLDER.findall(f"{title}\n{description}\n{caption}"))]
     return {"title": title, "titles": list(dict.fromkeys(t for t in titles if t != title)), "description": description,
-            "tags": list(dict.fromkeys(tags)), "check": check + said("check"), "notes": said("notes")}
+            "tags": list(dict.fromkeys(tags)), "facebook_caption": caption, "check": check + said("check"), "notes": said("notes")}
 
 
 # ---------- which files belong to a video ----------
@@ -184,7 +187,7 @@ def read(video: Path, checksum: str | None) -> dict | None:
     now = {"text_path": str(text) if text else None, "text_mtime": _mtime(text),
            "thumb_path": str(picture) if picture else None, "thumb_mtime": _mtime(picture),
            "checksum": checksum or (was or {}).get("checksum")}
-    if was and all(was[k] == v for k, v in now.items()):
+    if was and was["facebook_caption"] is not None and all(was[k] == v for k, v in now.items()):
         return was
     said = series.upload_text(row) if row else None
     if text and not row:
@@ -201,7 +204,8 @@ def read(video: Path, checksum: str | None) -> dict | None:
     said = said or {}
     w, h = _size(picture) if picture else (None, None)
     store.save_details({"path": str(video), **now, "title": said.get("title") or None,
-                        "description": said.get("description") or "", "titles_json": json.dumps(said.get("titles") or []),
+                        "description": said.get("description") or "",
+                        "facebook_caption": said.get("facebook_caption") or "", "titles_json": json.dumps(said.get("titles") or []),
                         "tags_json": json.dumps(said.get("tags") or []), "check_json": json.dumps(said.get("check") or []),
                         "notes_json": json.dumps(said.get("notes") or []), "thumb_width": w, "thumb_height": h,
                         "read_at": time.time()})

@@ -1094,8 +1094,11 @@ away). Then **Post now**, **Schedule** (the Page's best times are one click; any
 or **Save as draft**. The upload queue sends it in the background (a cut-off upload carries on from where it
 stopped) and Facebook publishes it; **Reels on their way** above the list shows the progress, with Cancel and Try
 again, and the Page syncs by itself once a reel is up. Meta's limits are checked first: reels of 3 to 90 seconds,
-and 30 a day per Page from apps. Reels go up public; Facebook picks the cover from the video. Exported Items has
-**Post reel** for each Page too.
+and 30 a day per Page from apps. Reels go up public. The reel's Facebook
+cover (or `name-thumbnail.jpg` next to the video) is sent too, once Facebook has processed the video; if Facebook
+refuses it, the reel stays up and **Reels on their way** says why, with Try again. Facebook sometimes puts a frame of
+the video in a cover's place minutes later, so the app looks again a few times over the next hour (and after a
+scheduled reel goes up) and puts yours back. Exported Items has **Post reel** for each Page too.
 
 **Also post to Instagram** (a switch in the panel, remembered) sends the video to the Page's linked Instagram
 account as a reel that shows in the feed too. Like Meta Business Suite, Instagram takes the **same caption** as
@@ -1107,7 +1110,9 @@ posts a day from apps. Instagram takes reels of up to 25 Mbps, 300 MB and 1,920 
 app sends a lighter copy it makes for the upload and deletes afterwards (your file isn't changed). Instagram also
 gives up on a long or heavy video after about half a minute, though it often finishes all the same: the app checks, and
 sends a lighter copy if it didn't. If it still refuses, its reason is shown, and **Try again** sends the file again.
-A video that starts black shows a frame from after the black.
+The reel's Instagram cover goes with it (Instagram reads covers from a web address, so the picture is put on the Page as
+an unpublished photo that Facebook deletes after a day; nobody sees it there). Without a cover, a video that starts black
+shows a frame from after the black. A posted reel's cover can only be changed in the Instagram app.
 
 **Made or changed with AI** (in every upload panel: YouTube, Facebook and Instagram, and Exported Items' **Upload to
 channels**; off at first, then remembered) makes each platform show viewers its AI label. They ask for it when realistic
@@ -1151,8 +1156,10 @@ Three views:
   The same switch shows the Page's Instagram account: its followers, views (with
   `instagram_manage_insights`), likes and comments, and its most watched posts, which open on Instagram.
 
-A scheduled reel's panel has **Change time** too, but it opens the Page's scheduled posts in Meta Business Suite:
-Facebook has no way for apps to move a reel that is already scheduled. The next sync here shows the new time.
+A scheduled reel has **Change time** too, in **Coming up** and in its panel: pick a free best time or any time (15
+minutes to 29 days ahead) and it is moved on Facebook right away, then read back to be sure. It says so when another
+reel goes out at about that time. If Facebook refuses (Meta's guides don't promise it for a reel scheduled somewhere
+else), nothing changes and the panel links to that one reel in Meta Business Suite.
 
 **The page.** Your channels are in a row at the top; click one to switch. Its card has **New upload**, **Sync with
 YouTube** and channel settings, and below it are five views (each has its own address, for example
@@ -1247,6 +1254,13 @@ visibility and category on the right; the channel to upload to at the top. The f
 ⌘ Return uploads. Closing the panel (Esc, Close or a click outside) keeps the draft; the button then says
 **Continue upload**. Uploads carry on in the background and show at the top of **Videos**.
 
+**Several videos at once:** tick them in the file picker (in one folder or more; Shift ticks a range, **Tick all** the
+whole folder) or among the latest reels, then **Add**. They become a list: each has its own title, description, tags and
+thumbnail, filled in as for one video, and the channel, "made for kids", visibility and category are shared. With
+**Scheduled**, the times are the next free ones from Best times or a fixed gap in hours, and each can be changed. They
+are queued in the list's order and upload one after another. One that can't be queued stays in the list with the reason;
+the others aren't sent again. A click on a single video still opens the usual form.
+
 When the video is a reel (found as described under Reel Generator → SEO), the panel also has:
 
 - **Other titles** (click to use) and **Other descriptions** (the SEO's earlier ones), with the hashtags.
@@ -1272,7 +1286,8 @@ When the video is a reel (found as described under Reel Generator → SEO), the 
 ```
 
 In the text, each heading has a line of its own, with its text below: `TITLE`, `OTHER TITLES TO TRY` (shown as titles to
-pick), `DESCRIPTION`, `TAGS`. `CHAPTERS` and `CREDITS` stay in the description with their headings. `CHECK BEFORE
+pick), `DESCRIPTION`, `TAGS`. `FACEBOOK CAPTION` is the caption for Facebook and Instagram: **Post a reel** and Exported
+Items use it instead of the description, for a reel with its own SEO too. `CHAPTERS` and `CREDITS` stay in the description with their headings. `CHECK BEFORE
 POSTING`, `BEFORE UPLOADING`, `UPLOADED …` and anything like `[ADD THE NAME]` are shown as a warning; the rest (pinned
 comment, after uploading, sources) under **Your other notes in that file**. In a folder that holds one video, or versions
 of one (`salah.mp4`, `salah-flux.mp4`), a plain `upload.txt` and `thumbnail.jpg` do too; `upload-full.txt` goes with
@@ -1325,6 +1340,9 @@ every connected YouTube channel and Facebook Page:
   "Time passed, still private"). Use **←** and **→** for the day before or after, and **T** for today. The address
   keeps the day (`/time-sheet?day=2026-12-24`). Pills under the date show each channel and Page with how many it has
   that day: pick one to see only its timeline (**All** shows them together; the pick is remembered).
+- **Sync**: reads every channel, Page and Instagram account again (it only reads) and says how many videos changed. The
+  page does it by itself when it is opened or come back to and the last sync is over 10 minutes old, so times set in
+  YouTube Studio or Business Suite show without asking; under the title it says when it last synced.
 - **Checking passed times**: a time that passed after the last sync shows "Time passed, checking", not as late: the
   page syncs that channel or Page (it only reads) and shows what it says. Only one still private after a sync that
   came later is late.
@@ -1337,11 +1355,8 @@ every connected YouTube channel and Facebook Page:
 - **Click a video** and a panel slides in from the right with its picture, when it goes (or went) public and its
   details. A scheduled YouTube video has **Change time**, as on Platforms: pick one of the channel's free best times
   or any time, and it is moved on YouTube right away (a channel needs the sign-in that allows editing first; the
-- **Sync**: reads every channel, Page and Instagram account again (it only reads) and says how many videos changed. The
-  page does it by itself when it is opened or come back to and the last sync is over 10 minutes old, so times set in
-  YouTube Studio or Business Suite show without asking; under the title it says when it last synced.
-  panel offers **Sign in again**). A scheduled Facebook reel's **Change time** opens the Page's scheduled posts in
-  Meta Business Suite, because Facebook doesn't let apps move one. **Watch**, **Edit in Studio**, **Business Suite**
+  panel offers **Sign in again**). A scheduled Facebook reel's **Change time** moves it on
+  Facebook the same way. **Watch**, **Edit in Studio**, **Business Suite**
   and **Open this channel on Platforms** are there too.
 
 It shows what the last sync found and the uploads from here that no sync has seen yet, so sync on Platforms to
@@ -1412,6 +1427,7 @@ without ComfyUI. Sources: [FLUX.2 [klein] 4B](https://huggingface.co/black-fores
 | Sidebar says *Ollama is not running* | `brew services start ollama` |
 | *Model not installed* | `ollama pull qwen3-vl:4b-instruct` |
 | *Whisper model not found* | Run `./scripts/setup.sh`, or set `WHISPER_MODEL_DIR` in `.env` |
+| Download failed: *Facebook marks this reel 18+* | Facebook only shows it to people who are logged in, and the downloader never logs in. **Retry failed** won't help; look for the same video on another page or site |
 | Queue *Paused automatically: drive not connected* | Plug the drive in and press **Resume**; nothing was marked as failed |
 | Bangla transcription is slow | Expected (~3× real time with large-v3); set `WHISPER_SLOW_MAX_SECONDS=60` to only do the first minute |
 | Mac gets hot or loud on long runs | Normal under sustained AI load, and the Mac protects itself. To keep it cooler: leave the heat guard on and set a **rest between videos** (sidebar → *Mac temperature*), switch on **Low Power** mode (System Settings → Energy), keep the space around the Mac free, or use the 2B model |
@@ -1424,7 +1440,6 @@ without ComfyUI. Sources: [FLUX.2 [klein] 4B](https://huggingface.co/black-fores
 
 ## 🗺 Roadmap
 
-| Download failed: *Facebook marks this reel 18+* | Facebook only shows it to people who are logged in, and the downloader never logs in. **Retry failed** won't help; look for the same video on another page or site |
 - [x] Desktop app (Tauri) with a settings screen and first-run checks: [`desktop/`](desktop)
 - [x] `.dmg` download in [GitHub Releases](https://github.com/biplobsec21/local-ai-video-analyzer/releases/latest)
 - [ ] Notarized by Apple (no right-click → Open needed)

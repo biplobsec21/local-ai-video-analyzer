@@ -39,7 +39,7 @@ class BulkUpload(unittest.TestCase):
         store.set_link(self.ig, self.page)
         store.set_sign_in(self.ig, None, can_edit=True)
         self.seconds = 30.0
-        p = mock.patch.object(routes.media, "probe", side_effect=lambda _p: {"duration": self.seconds})
+        p = mock.patch.object(routes.media, "probe", side_effect=lambda _p: {"duration": self.seconds, "width": 1080, "height": 1920})
         p.start()
         self.addCleanup(p.stop)
         self.api = TestClient(main.app)  # not entered: the background workers don't start
@@ -134,6 +134,24 @@ class BulkUpload(unittest.TestCase):
         r = self.send(self.item(b, {"account_id": self.page, "instagram": True}, description=""), when="now")
         self.assertEqual(len(r["results"][0]["upload_ids"]), 2)
         self.assertEqual(store.uploads(self.ig)[0]["description"], "A short")  # no text: its title
+
+    def test_facebook_gets_the_cover_too(self):
+        path = self.video()
+        cover = path.removesuffix(".mp4") + "-thumbnail.jpg"
+        with open(cover, "wb") as f:
+            f.write(b"\xff\xd8\xffcover")
+        self.addCleanup(os.unlink, cover)
+        self.send(self.item(path, self.one, {"account_id": self.page, "instagram": True}), when="now")
+        self.assertEqual({u["account_id"]: bool(u["thumbnail_path"]) for u in store.all_uploads()},
+                         {self.one: True, self.page: True, self.ig: True})
+
+    def test_facebook_and_instagram_get_their_own_caption(self):
+        both = {"account_id": self.page, "instagram": True}
+        self.send(self.item(self.video(), self.one, both, caption="Stop here."), when="now")
+        self.send(self.item(self.video(), both), when="now")
+        said = sorted((u["account_id"], u["description"]) for u in store.all_uploads())
+        self.assertEqual(said, sorted([(self.one, "About it #one"), (self.page, "Stop here."), (self.ig, "Stop here."),
+                                       (self.page, "About it #one"), (self.ig, "About it #one")]))
 
     def test_a_reel_too_long_for_facebook_still_goes_to_youtube(self):
         self.seconds = 200.0

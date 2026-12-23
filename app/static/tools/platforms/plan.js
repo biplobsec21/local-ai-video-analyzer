@@ -71,6 +71,8 @@ export async function upcomingSlots(account) {
       idea: s.idea?.topic || '', booked: booked.find((u) => Math.abs(u.publish_at - t) <= 20 * 60) || null };
   })).filter((s) => Date.parse(s.at) > now);
 }
+/* What is scheduled on a YouTube channel already: [{ publish_at, title, … }]. */
+export const bookedTimes = async (account) => (await api(schedPath(account))).items;
 let deps = { toast: () => {}, icon: () => '', glyph: () => '', schedule: () => {}, onSignedOut: () => {} };
 
 const nf = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });

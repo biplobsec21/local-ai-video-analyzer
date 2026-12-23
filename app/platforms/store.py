@@ -75,7 +75,9 @@ CREATE TABLE IF NOT EXISTS uploads (
     thumbnail_path TEXT,                    -- a copy of the custom thumbnail to set once the video is processed
     thumbnail_status TEXT,                  -- NULL (none) | waiting | set | failed
     thumbnail_error TEXT,
-    thumbnail_next REAL,                    -- when to look again whether the video is ready for its thumbnail
+    thumbnail_next REAL,                    -- when to look again whether the video is ready for its thumbnail, or
+                                            -- (set, on Facebook) whether it still shows it
+    thumbnail_looks INTEGER NOT NULL DEFAULT 0,  -- how often that was looked at since it was set
     hidden         INTEGER NOT NULL DEFAULT 0,  -- 1: taken off the uploads list (still on the map of where reels are)
     publish_at     REAL,                    -- scheduled: YouTube makes the (private) video public at this time
     post_as        TEXT,                    -- NULL: a video or reel | story (Facebook and Instagram)
@@ -143,6 +145,7 @@ CREATE TABLE IF NOT EXISTS file_details (
     checksum     TEXT,                      -- media.fingerprint of the video: finds its copies
     text_path    TEXT,                      -- the .txt it was read from
     text_mtime   REAL,
+    facebook_caption TEXT,                  -- its own words for Facebook ('' none); NULL: read before this was kept
     title        TEXT,
     titles_json  TEXT NOT NULL DEFAULT '[]',  -- other titles to pick
     description  TEXT NOT NULL DEFAULT '',
@@ -187,7 +190,7 @@ CREATE INDEX IF NOT EXISTS idx_video_files_checksum ON video_files(checksum);
 """
 
 UPLOAD_FIELDS = {"status", "bytes_sent", "session_url", "video_id", "error", "finished_at", "thumbnail_path",
-                 "thumbnail_status", "thumbnail_error", "thumbnail_next", "project_id"}
+                 "thumbnail_status", "thumbnail_error", "thumbnail_next", "thumbnail_looks", "project_id"}
 THUMBS_DIR = config.DATA_DIR / "platform-thumbnails"
 
 
@@ -222,11 +225,13 @@ def init() -> None:
         for col in ("kind", "url", "description"):
             if col not in have:
                 c.execute(f"ALTER TABLE videos ADD COLUMN {col} TEXT")
+        if "facebook_caption" not in {r["name"] for r in c.execute("PRAGMA table_info(file_details)")}:
+            c.execute("ALTER TABLE file_details ADD COLUMN facebook_caption TEXT")
         have = {r["name"] for r in c.execute("PRAGMA table_info(uploads)")}
         for col, kind in (("project_id", "INTEGER"), ("thumbnail_path", "TEXT"), ("thumbnail_status", "TEXT"),
                           ("thumbnail_error", "TEXT"), ("thumbnail_next", "REAL"),
                           ("hidden", "INTEGER NOT NULL DEFAULT 0"), ("publish_at", "REAL"), ("post_as", "TEXT"),
-                          ("ai_label", "INTEGER NOT NULL DEFAULT 0")):
+                          ("ai_label", "INTEGER NOT NULL DEFAULT 0"), ("thumbnail_looks", "INTEGER NOT NULL DEFAULT 0")):
             if col not in have:
                 c.execute(f"ALTER TABLE uploads ADD COLUMN {col} {kind}")
         # an upload cut off by quitting the app carries on from where the platform says it got to
@@ -418,10 +423,11 @@ def all_uploads() -> list[dict]:
 
 
 def claim_due_thumbnail() -> dict | None:
-    """A finished upload whose thumbnail waits for YouTube to finish processing the video, and is due a look."""
+    """A finished upload whose thumbnail waits for YouTube to finish processing the video, or whose cover was set on
+    Facebook and may have been replaced, and is due a look."""
     with connect() as c:
-        row = c.execute("SELECT * FROM uploads WHERE status='done' AND thumbnail_status='waiting' "
-                        "AND COALESCE(thumbnail_next, 0) <= ? ORDER BY thumbnail_next LIMIT 1", (time.time(),)).fetchone()
+        row = c.execute("SELECT * FROM uploads WHERE status='done' AND (thumbnail_status='waiting' "
+                        "OR (thumbnail_status='set' AND thumbnail_next IS NOT NULL)) AND COALESCE(thumbnail_next, 0) <= ? ORDER BY thumbnail_next LIMIT 1", (time.time(),)).fetchone()
     return _upload(row) if row else None
 
 

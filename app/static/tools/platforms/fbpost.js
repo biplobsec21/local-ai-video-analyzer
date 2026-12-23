@@ -19,6 +19,9 @@ const WHEN = [
   ['draft', 'Save as draft', 'Kept in Meta Business Suite, not posted'],
 ];
 const BUSY = { queued: ['Waiting', ''], uploading: ['Sending', 'info'], failed: ['Failed', 'bad'], canceled: ['Canceled', ''] };
+// a reel that is up, but whose cover isn't yet (or was refused)
+const COVER = { waiting: ['Adding cover', 'info'], failed: ['Cover not set', 'bad'] };
+const coverOf = (u) => (u.status === 'done' && !u.ig ? COVER[u.thumbnail_status] : null);
 
 const post = {
   page: null, // the Page it goes to
@@ -27,6 +30,8 @@ const post = {
   file: null, // { path, name, size, duration, reel_export_id, project_id, seo, looking }
   caption: '',
   title: '',
+  auto: { caption: '', title: '' }, // what the picked video filled in, to replace while unchanged
+  cover: true, // send the video's own cover with it
   ai: localStorage.getItem('pfAi') === '1', // made or changed with AI: Facebook and Instagram show their label
   when: 'now',
   at: '', // ISO, for "scheduled"
@@ -113,7 +118,7 @@ function render() {
         ${igOf() ? `<h3 class="sec"><span class="num">4</span>Instagram</h3>` : ''}
         <div id="fp-ig">${igPane()}</div>
         <p class="note">${icon('lock')}<span>Reels go up <b>public</b> on the Page; Facebook doesn’t take other audiences for Page reels.
-          It picks the cover from the video. A Page can get ${30} reels a day from apps.</span></p>
+          A Page can get ${30} reels a day from apps.</span></p>
       </section>
     </div>
     <footer class="dr-foot">
@@ -137,8 +142,8 @@ function videoPane() {
         <small class="muted">${[f.reel_export_id ? 'From Reel Generator' : '', f.size ? bytes(f.size) : '', f.duration ? secs(f.duration) : ''].filter(Boolean).join(' · ')}</small></div>
         <button id="fp-change" class="btn small" type="button">Change</button></div>
       ${bad ? `<p class="callout bad">${icon('warn')}<span>This video is ${secs(f.duration)} long. Facebook takes reels of ${MIN} to ${MAX} seconds from apps: post it in Meta Business Suite, or pick a shorter one.</span></p>` : ''}
-      ${f.looking ? '<p class="seo-note muted">Looking for this video’s reel and its SEO…</p>' : f.seoFrom ? `<p class="seo-note ok">${icon('check')}<span>Caption from the SEO of the reel <b>${esc(f.seoFrom)}</b>.</span></p>` : ''}
-      ${whereRow(f)}`;
+      ${f.looking ? '<p class="seo-note muted">Looking for this video’s reel and its SEO…</p>' : f.facebook ? `<p class="seo-note ok">${icon('check')}<span>Facebook caption from <b>${esc(f.facebook.name)}</b>, next to the video.</span></p>` : f.seoFrom ? `<p class="seo-note ok">${icon('check')}<span>Caption from the SEO of the reel <b>${esc(f.seoFrom)}</b>.</span></p>` : ''}
+      ${coverRow(f)}${whereRow(f)}`;
   }
   const reels = (post.reels || []).slice(0, 8);
   return `${post.reels === null ? '<p class="hint">Loading your latest reels…</p>' : reels.length ? `<p class="hint">Your latest reels from the Reel Generator</p>
@@ -153,6 +158,17 @@ function videoPane() {
 function aiRow() {
   return `<label class="fp-check"><input type="checkbox" id="fp-ai" ${post.ai ? 'checked' : ''}><span class="fp-box" aria-hidden="true">${icon('check')}</span>
     <span><b>Made or changed with AI</b><small>${igOn() ? 'Facebook and Instagram show' : 'Facebook shows'} viewers an AI label on the reel. Meta asks for this when a realistic video or voice was made or changed with AI.</small></span></label>`;
+}
+
+/* The cover that goes with the reel: its Facebook cover from the Reel Generator, or the picture next to the video. */
+function coverRow(f) {
+  if (f.looking || f.cover === undefined) return '';
+  const c = f.cover;
+  if (!c) return '<p class="thumb-row muted small">No cover of its own: the reel shows a frame of the video. To send your own, put it next to the video, named like it with -thumbnail.jpg at the end.</p>';
+  return `<div class="thumb-row"><span class="thumb-pic ${c.width > c.height ? 'wide' : 'tall'}"><img src="${esc(c.url)}" alt="Cover"></span>
+    <div class="grow"><b>Cover</b>${c.file ? `<small class="muted">${esc(c.file)}</small>` : ''}
+      <label class="thumb-send"><input type="checkbox" id="fp-cover" ${post.cover ? 'checked' : ''}> Send it with this reel</label>
+      ${post.cover ? `<small class="muted">${igOn() ? 'Instagram gets it with the reel, Facebook' : 'Added'} right after the video, once Facebook has processed it.</small>` : '<small class="muted">The reel shows a frame of the video.</small>'}</div></div>`;
 }
 
 /* Where this reel already is (from the map of where each reel is): so it isn't posted twice by mistake. */
@@ -373,19 +389,24 @@ async function useReel(id) {
     project_id: r.project_id, seo: r.seo || null, seoFrom: r.seo ? r.project_name : '' });
 }
 
-/* A file picked or handed over (Exported Items, a reel): fill the caption from its reel's SEO when it is empty. */
+/* A file picked or handed over (Exported Items, a reel): fill the caption with the one written for Facebook
+   next to it, else from its reel's SEO. What you typed stays. */
 export async function useFile(file) {
   read();
   post.file = { ...file, name: file.name || base(file.path), looking: !file.seo };
   if (file.seo) fill(file.seo);
   paintVideo();
   const [seo, map] = await Promise.all([
-    file.seo ? null : api(`/reel-seo?path=${encodeURIComponent(file.path)}`).catch(() => null),
+    api(`/reel-seo?path=${encodeURIComponent(file.path)}`).catch(() => null),
     api('/map').catch(() => null)]);
   if (post.file?.path !== file.path) return;
   if (seo) {
     post.file.project_id = post.file.project_id || seo.match?.project_id || null;
-    if (seo.seo) { post.file.seo = seo.seo; post.file.seoFrom = seo.match?.name || seo.written?.name || ''; fill(seo.seo); }
+    if (seo.seo && !file.seo) { post.file.seo = seo.seo; post.file.seoFrom = seo.match?.name || seo.written?.name || ''; }
+    post.file.facebook = seo.facebook || null;
+    post.file.cover = seo.cover; // undefined: the app wasn't restarted since covers were added
+    read();
+    if (post.file.seo || seo.facebook) fill(post.file.seo || {}, seo.facebook?.caption);
   }
   const pid = post.file.project_id;
   post.file.where = pid ? (map?.reels.find((r) => r.project_id === pid)?.uploads || []) : [];
@@ -393,9 +414,13 @@ export async function useFile(file) {
   paintVideo();
 }
 
-function fill(seo) {
-  if (!post.caption.trim()) post.caption = seo.description || seo.title || '';
-  if (!post.title.trim()) post.title = seo.title || '';
+function fill(seo, caption = '') {
+  const now = { caption: caption || seo.description || seo.title || '', title: seo.title || '' };
+  for (const k of ['caption', 'title']) {
+    if (!now[k] || (post[k].trim() && post[k] !== post.auto[k])) continue;
+    post[k] = now[k];
+    post.auto[k] = now[k];
+  }
   if ($('#fp-caption')) { $('#fp-caption').value = post.caption; $('#fp-title').value = post.title; }
 }
 
@@ -420,7 +445,7 @@ async function go() {
     const u = await send(`/facebook/accounts/${post.page.id}/uploads`, 'POST', {
       file_path: f.path, description: post.caption.trim(), title: post.title.trim(), when: post.when,
       publish_at: post.when === 'scheduled' ? new Date(post.at).toISOString() : null,
-      reel_export_id: f.reel_export_id || null, project_id: f.project_id || null, ai_label: post.ai, facebook_story: fbStory(),
+      reel_export_id: f.reel_export_id || null, project_id: f.project_id || null, cover: Boolean(f.cover && post.cover), ai_label: post.ai, facebook_story: fbStory(),
       instagram: igOn(), instagram_caption: igOn() && post.igCap === 'own' ? post.igCaption.trim() : null,
       instagram_when: post.igTime === 'at' ? 'scheduled' : post.igTime,
       instagram_publish_at: post.igTime === 'at' && post.igAt ? new Date(post.igAt).toISOString() : null,
@@ -428,7 +453,7 @@ async function go() {
     toast(`Sending “${u.title}”: ${plan().join(' · ')}`);
     // a fresh panel for the next reel (it keeps the Page, the "when" and the story choices)
     Object.assign(post, { file: null, caption: '', title: '', at: '', slots: null, sending: false,
-      igCap: 'same', igCaption: '', igTime: 'same', igAt: '' });
+      igCap: 'same', igCaption: '', igTime: 'same', igAt: '', cover: true });
     $('#fb-post').close();
     render();
     loadUploads(true);
@@ -459,6 +484,10 @@ export async function loadUploads(soon = false) {
     let done = false;
     for (const u of post.uploads) {
       const w = was.get(u.id);
+      if (w && w.thumbnail_status !== u.thumbnail_status && !u.ig) {
+        if (u.thumbnail_status === 'set') { done = true; toast(`Cover set on “${u.title}”`); }
+        if (u.thumbnail_status === 'failed') toast(`Cover not set: ${u.thumbnail_error}`, true);
+      }
       if (!w || w.status === u.status) continue;
       if (u.status === 'done') {
         done = true;
@@ -475,7 +504,8 @@ export async function loadUploads(soon = false) {
   const later = (u) => (u.ig || u.post_as === 'story') && u.status === 'queued' && u.publish_at && u.publish_at * 1000 > Date.now() + 60000;
   const busy = post.uploads.some((u) => (u.status === 'queued' && !later(u)) || u.status === 'uploading');
   const waiting = post.uploads.some(later);
-  if (busy || soon || waiting) post.timer = setTimeout(loadUploads, busy ? 1500 : soon ? 4000 : 30000);
+  const covers = post.uploads.some((u) => coverOf(u) && u.thumbnail_status === 'waiting');
+  if (busy || soon || covers || waiting) post.timer = setTimeout(loadUploads, busy ? 1500 : soon || covers ? 4000 : 30000);
 }
 
 export function stopUploads() { clearTimeout(post.timer); post.uploads = []; deps.onUploads(); }
@@ -485,10 +515,11 @@ const igWaiting = (u) => u.ig && u.post_as !== 'story' && u.status === 'queued' 
 export const igScheduled = () => post.uploads.filter(igWaiting).sort((a, b) => a.publish_at - b.publish_at);
 
 export function renderBusy() {
-  const list = post.uploads.filter((u) => BUSY[u.status] && !(deps.igComing() && igWaiting(u)));
+  const list = post.uploads.filter((u) => (BUSY[u.status] || coverOf(u)) && !(deps.igComing() && igWaiting(u)));
   paint($('#fp-busy'), !list.length ? '' : `<section class="card busy" aria-labelledby="fp-busy-h"><h3 id="fp-busy-h">Reels on their way</h3>
     ${list.map((u) => {
-    let [label, tone] = BUSY[u.status];
+    const cover = coverOf(u);
+    let [label, tone] = cover || BUSY[u.status];
     const pct = u.file_size ? Math.min(100, Math.round((u.bytes_sent / u.file_size) * 100)) : 0;
     const going = u.status === 'uploading' || u.status === 'queued';
     // Instagram and stories: a scheduled one waits here until its time (Instagram's is sent half an hour before)
@@ -504,12 +535,12 @@ export function renderBusy() {
       <div class="up-text"><b title="${esc(u.file_path)}">${site}${esc(u.title)}${story}</b>
         <small class="muted tnum">${u.status === 'uploading' ? `${pct}% · ${bytes(u.bytes_sent)} of ${bytes(u.file_size)}`
     : ready ? 'Sent to Instagram, posted at its time' : igWait ? (u.ig ? 'Waits on this Mac: sent 30 minutes before its time' : 'Waits on this Mac until its time')
-      : u.status === 'queued' ? (u.bytes_sent ? `Paused at ${pct}%` : 'Starts after the one before it') : `${bytes(u.file_size)} · ${ago(u.finished_at || u.created_at)}`} · ${plan}</small>
+      : u.status === 'queued' ? (u.bytes_sent ? `Paused at ${pct}%` : 'Starts after the one before it') : `${bytes(u.file_size)} · ${ago(u.finished_at || u.created_at)}`} · ${cover ? (u.publish_at ? plan : 'the reel is on Facebook') : plan}</small>
         ${going && !igWait ? `<div class="bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Sending ${esc(u.title)}"><span style="width:${pct}%"></span></div>` : ''}
-        ${u.error ? `<p class="up-err">${esc(u.error)}</p>` : ''}</div>
+        ${u.error || (cover && u.thumbnail_error) ? `<p class="up-err">${esc(u.error || u.thumbnail_error)}</p>` : ''}</div>
       <span class="pill ${tone}">${label}</span>
       <div class="up-acts">${going ? `<button class="btn small" data-fp-act="cancel" data-k="fpc-${u.id}" type="button">Cancel</button>`
-    : `<button class="btn small" data-fp-act="retry" data-k="fpr-${u.id}" type="button">Try again</button>
+    : cover && u.thumbnail_status === 'waiting' ? '' : `<button class="btn small" data-fp-act="${cover ? 'cover' : 'retry'}" data-k="fpr-${u.id}" type="button">Try again</button>
         <button class="icon-btn" data-fp-act="remove" data-k="fpx-${u.id}" type="button" title="Remove from this list" aria-label="Remove ${esc(u.title)} from this list">${icon('x')}</button>`}</div>
     </article>`;
   }).join('')}</section>`);
@@ -521,6 +552,7 @@ async function act(btn) {
   try {
     if (btn.dataset.fpAct === 'cancel') await send(`/uploads/${id}/cancel`, 'POST');
     else if (btn.dataset.fpAct === 'retry') await send(`/uploads/${id}/retry`, 'POST');
+    else if (btn.dataset.fpAct === 'cover') await send(`/uploads/${id}/thumbnail`, 'POST');
     else { await api(`/uploads/${id}`, { method: 'DELETE' }); toast('Removed from the list'); }
   } catch (err) { toast(err.message, true); }
   loadUploads(true);
@@ -555,6 +587,9 @@ export function bindPost(d) {
       read();
       paintOptions();
       counts();
+    } else if (e.target.id === 'fp-cover') {
+      post.cover = e.target.checked;
+      paint($('#fp-video'), videoPane());
     } else if (e.target.id === 'fp-ai') {
       post.ai = e.target.checked;
       localStorage.setItem('pfAi', post.ai ? '1' : '0');
@@ -562,6 +597,7 @@ export function bindPost(d) {
       read();
       post.ig = e.target.checked;
       localStorage.setItem('pfFbIg', post.ig ? '1' : '0');
+      paint($('#fp-video'), videoPane());
       paintOptions();
       counts();
     } else if (e.target.id === 'fp-fb-story' || e.target.id === 'fp-ig-story') {

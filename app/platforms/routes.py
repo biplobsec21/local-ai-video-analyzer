@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from .. import config, media
 from ..folders import places
+from ..reelgen import covers
 from ..reelgen import store as reel_store
 from . import details, facebook, instagram, match, schedule, store, timesheet, youtube
 from . import sync as yt_sync
@@ -423,11 +424,14 @@ def facebook_library(account_pk: int):
     """The Page's videos and reels (newest first) as Facebook had them at the last sync. No call to Facebook."""
     a = _fb_account(account_pk)
     page = f"https://business.facebook.com/latest/posts/published_posts?asset_id={a['account_id']}"
+    def suite(v: dict) -> str:
+        return facebook.suite_edit_url(a["account_id"], v["id"]) if yt_sync.state_of(v) == "scheduled" else page
+
     links = store.video_files(account_pk)
     pool = {f.checksum: f for f in match.files()} if links else {}
     return {"synced_at": store.synced_at(account_pk),
             "items": [{**v, "state": yt_sync.state_of(v), "file": _file_of(links.get((account_pk, v["id"])), pool),
-                       "url": v["url"] or f"https://www.facebook.com/{v['id']}", "studio_url": page}
+                       "url": v["url"] or f"https://www.facebook.com/{v['id']}", "studio_url": suite(v)}
                       for v in store.videos(account_pk)]}
 
 
@@ -441,6 +445,30 @@ def _file_of(link: dict | None, pool: dict) -> dict | None:
     return {"how": link["how"], "checksum": link["checksum"], "project_id": link["project_id"] or (f and f.project_id),
             "name": f.name if f else None, "path": f.path if f else None, "reel": f.reel if f else None,
             "gone": f is None}
+
+
+class PublishAtBody(BaseModel):
+    publish_at: str  # ISO time with offset, 15 minutes ahead at least; at most 6 months (YouTube) or 29 days (Facebook)
+
+
+@router.put("/facebook/accounts/{account_pk}/videos/{video_id}/publish-at")
+def change_facebook_time(account_pk: int, video_id: str, body: PublishAtBody):
+    """Move a scheduled reel to a new time, on Facebook itself. confirmed: false when Facebook took the new time but
+    doesn't show it yet; the kept copy then stays as it is until a sync."""
+    a = _fb_account(account_pk)
+    if not video_id.isalnum():
+        raise HTTPException(404, "There is no such reel.")
+    at = _publish_time(body.publish_at, facebook.SCHEDULE_MAX, "29 days: Facebook doesn't take later ones")
+    try:
+        iso, confirmed = facebook.reschedule(a, video_id, at)
+    except facebook.NotScheduled as e:
+        raise HTTPException(409, e.message) from e
+    except facebook.FacebookError as e:
+        _fb_fail(e)
+    if confirmed:
+        store.set_publish_at(a["id"], video_id, iso, yt_sync.timestamp(iso) or at)
+    log.info("Page %s: reel %s now posts at %s%s", a["id"], video_id, iso, "" if confirmed else " (not shown yet)")
+    return {"video_id": video_id, "publish_at": iso, "at": yt_sync.timestamp(iso) or at, "confirmed": confirmed}
 
 
 @router.get("/facebook/accounts/{account_pk}/videos/{video_id}/files")
@@ -493,6 +521,7 @@ class FacebookUploadBody(BaseModel):
     publish_at: str | None = None    # with "scheduled": ISO time with offset, 15 minutes to 29 days ahead
     reel_export_id: int | None = None
     project_id: int | None = None
+    cover: bool = False              # send the reel's own cover: to Facebook once it has processed the video, to Instagram with it
     ai_label: bool = False           # made or changed with AI: Facebook and Instagram show their label (not on stories)
     facebook_story: bool = False     # also share it to the Page's story (at the reel's time)
     instagram: bool = False          # also post it to the Instagram account linked to the Page
@@ -582,12 +611,16 @@ def facebook_upload(account_pk: int, body: FacebookUploadBody):
         "description": text, "privacy": "draft" if body.when == "draft" else "private" if publish_at else "public",
         "reel_export_id": body.reel_export_id, "project_id": _reel_of(path, fp, body.project_id),
         "publish_at": publish_at, "ai_label": body.ai_label})
+    if body.cover:
+        _queue_thumbnail(up_id, store.get_upload(up_id)["project_id"])
     same = {"file_path": str(path), "file_name": path.name, "file_size": size, "fingerprint": fp, "title": title,
             "reel_export_id": body.reel_export_id, "project_id": store.get_upload(up_id)["project_id"]}
     ig_id, stories = None, []
     if ig:
         ig_id = store.add_upload(ig["id"], {**same, "description": ig_text, "privacy": "private" if ig_at else "public",
                                             "publish_at": ig_at, "ai_label": body.ai_label})
+        if body.cover:
+            _queue_thumbnail(ig_id, same["project_id"])
     if body.facebook_story:  # a story has no caption
         stories.append(store.add_upload(a["id"], {**same, "privacy": "private" if publish_at else "public",
                                                   "publish_at": publish_at, "post_as": "story"}))
@@ -769,11 +802,15 @@ THUMB_MAX = 2 * 1024 * 1024  # what YouTube takes
 
 def _queue_thumbnail(upload_id: int, project_id: int | None, now: bool = False) -> bool:
     """Copy the reel's thumbnail, or else the one next to the video, for this upload (later edits don't change what
-    was sent). now: the video is already on YouTube, send it at the next chance."""
+    was sent). now: the video is already up, send it at the next chance. Facebook and Instagram get the cover
+    the reel has for them."""
+    up = store.get_upload(upload_id)
+    account = store.get_account(up["account_id"])
     t = reel_store.thumbnail_get(project_id) if project_id else None
     source = Path(t["file_path"]) if t and Path(t["file_path"]).is_file() else None
+    if source and account and account["platform"] in (facebook.PLATFORM, instagram.PLATFORM):
+        source = _cover(project_id, account["platform"]) or source
     if not source:
-        up = store.get_upload(upload_id)
         source = details.thumbnail(_written(Path(up["file_path"]), up["fingerprint"]))
     if not source:
         return False
@@ -786,6 +823,12 @@ def _queue_thumbnail(upload_id: int, project_id: int | None, now: bool = False) 
         fields.update(thumbnail_status="waiting", thumbnail_next=0)
     store.update_upload(upload_id, **fields)
     return True
+
+
+def _cover(project_id: int | None, platform: str = facebook.PLATFORM) -> Path | None:
+    """The Facebook or Instagram cover saved with a reel's thumbnail (its words where they aren't cropped: covers.py)."""
+    p = reel_store.project_dir(project_id) / covers.file_name(platform) if project_id else None
+    return p if p and p.is_file() else None
 
 
 @router.post("/youtube/accounts/{account_pk}/uploads")
@@ -822,10 +865,6 @@ def add_upload(account_pk: int, body: UploadBody):
 def list_uploads(account_id: int | None = None, limit: int = 50):
     return {"items": [_with_progress(u) for u in store.uploads(account_id, max(1, min(limit, 200)))],
             "uploading": worker.current["id"] if worker.current else None}
-
-
-class PublishAtBody(BaseModel):
-    publish_at: str  # ISO time with offset, 15 minutes to 6 months ahead
 
 
 @router.put("/youtube/accounts/{account_pk}/videos/{video_id}/publish-at")
@@ -873,6 +912,9 @@ def resend_thumbnail(upload_id: int):
     up = store.get_upload(upload_id)
     if not up or up["status"] != "done" or not up.get("video_id"):
         raise HTTPException(409, "Only a finished upload can get a thumbnail.")
+    account = store.get_account(up["account_id"])
+    if up.get("post_as") == "story" or (account and account["platform"] == instagram.PLATFORM):
+        raise HTTPException(400, "Stories and Instagram reels can't get a cover from here.")
     if not _queue_thumbnail(upload_id, up.get("project_id"), now=True):
         raise HTTPException(400, "No thumbnail found. Make one for the reel (Reel Generator → SEO → Thumbnail), or put "
                                  "name-thumbnail.jpg next to the video.")
@@ -1036,7 +1078,9 @@ def reel_seo(path: str):
     """The SEO of the reel a picked file belongs to, wherever the file is: the export path, the same bytes, or the
     [number] in its name. A video without a reel's SEO gets what was written by hand next to it (details.py).
     -> {match: {project_id, name, how, file_id} | None, seo | None, thumbnail | None,
-        written: {name, check, notes} | None (the text file the seo is from)}."""
+        written: {name, check, notes} | None (the text file the seo is from),
+        facebook: {caption, name} | None (the caption written for Facebook in a text file, for a reel too),
+        cover: like thumbnail | None (the picture a Facebook upload sends as the cover)}."""
     p = Path(path).expanduser()
     try:
         fp = media.fingerprint(p) if p.is_file() else None
@@ -1051,7 +1095,12 @@ def reel_seo(path: str):
     pid = match and match["project_id"]
     seo = _upload_seo(pid)
     d = _written(p, fp)
-    out = {"match": match, "seo": seo, "thumbnail": _thumb(pid) or _file_thumb(d), "written": None}
+    out = {"match": match, "seo": seo, "thumbnail": _thumb(pid) or _file_thumb(d), "written": None,
+           "facebook": {"caption": d["facebook_caption"], "name": Path(d["text_path"]).name}
+           if d and d["facebook_caption"] and d["text_path"] else None}
+    own = _cover(pid) if _thumb(pid) else None
+    out["cover"] = {**out["thumbnail"], "url": f"/api/reel-generator/projects/{pid}/cover/facebook.jpg"
+                                               f"?v={int(own.stat().st_mtime)}"} if own else out["thumbnail"]
     if d and not seo and (d["title"] or d["description"]):
         out["seo"] = {"title": d["title"] or "", "titles": d["titles"], "description": d["description"],
                       "descriptions": [], "tags": d["tags"]}

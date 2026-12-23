@@ -80,6 +80,14 @@ class ParseTest(unittest.TestCase):
         d = details.parse("TITLE\nX\n\nDESCRIPTION\nRecitation: [ADD THE RECITER'S NAME]\nAudio: [1233860].m4a")
         self.assertEqual(d["check"], [{"name": "Still to fill in", "text": "[ADD THE RECITER'S NAME]"}])
 
+    def test_a_caption_for_facebook(self):
+        d = details.parse(TEXT + "\nFACEBOOK CAPTION (also fits Instagram)\nStop here.\n\nSecond line.\n\n#Quran\n\nFACEBOOK SETTINGS\n- AI label: on")
+        self.assertEqual(d["facebook_caption"], "Stop here.\n\nSecond line.\n\n#Quran")
+        self.assertEqual(d["notes"][-1], {"name": "Facebook settings", "text": "- AI label: on"})
+        self.assertEqual({k: v for k, v in details.parse(TEXT).items() if k not in ("facebook_caption", "notes")},
+                         {k: v for k, v in d.items() if k not in ("facebook_caption", "notes")})
+        self.assertEqual(details.parse(TEXT)["facebook_caption"], "")
+
     def test_another_kind_of_text(self):
         self.assertIsNone(details.parse("Just a transcript of the talk.\nNothing more."))
 
@@ -154,6 +162,30 @@ class FilesTest(unittest.TestCase):
         self.assertEqual(r["seo"], {"title": "From the reel"})
         self.assertIsNone(r["written"])
         self.assertEqual(r["thumbnail"]["file"], "a-thumbnail.jpg")  # the reel has none
+
+    def test_the_facebook_caption_reaches_the_form(self):
+        v = self.files("a.mp4")
+        text = self.root / "a-upload.txt"
+        text.write_text(TEXT)
+        self.assertIsNone(routes.reel_seo(str(v))["facebook"])
+        text.write_text(TEXT + "\nFACEBOOK CAPTION\nStop here.")
+        os.utime(text, (1, 1))
+        want = {"caption": "Stop here.", "name": "a-upload.txt"}
+        self.assertEqual(routes.reel_seo(str(v))["facebook"], want)
+        with mock.patch.object(routes.reel_store, "reel_for_file", lambda *a: {"project_id": 1, "name": "R", "how": "path"}), \
+                mock.patch.object(routes, "_upload_seo", lambda pid: {"title": "From the reel"}), \
+                mock.patch.object(routes, "_thumb", lambda pid: None):
+            self.assertEqual(routes.reel_seo(str(v))["facebook"], want)
+
+    def test_a_text_read_before_captions_were_kept_is_read_again(self):
+        v = self.files("a.mp4")
+        (self.root / "a-upload.txt").write_text(TEXT + "\nFACEBOOK CAPTION\nStop here.")
+        details.find(v, None)
+        with store.connect() as c:
+            c.execute("ALTER TABLE file_details DROP COLUMN facebook_caption")  # as an older app left it
+        store.init()
+        self.assertIsNone(store.get_details(str(v))["facebook_caption"])
+        self.assertEqual(details.find(v, None)["facebook_caption"], "Stop here.")
 
     def test_kept_changed_copied_and_gone(self):
         v = self.files("a.mp4", "a-thumbnail.jpg")

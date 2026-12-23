@@ -31,6 +31,7 @@ class Video(BaseModel):
     file_path: str = Field(max_length=4096)
     title: str = Field(default="", max_length=500)
     description: str = Field(default="", max_length=20_000)
+    caption: str = Field(default="", max_length=10_000)  # for Facebook and Instagram; empty: the description
     tags: list[str] = Field(default_factory=list, max_length=200)
     project_id: int | None = None
     to: list[Target] = Field(min_length=1, max_length=50)
@@ -71,9 +72,9 @@ def _add(account: dict | None, v: Video, t: Target, body: BulkBody, fp: str | No
     if account and account["platform"] == facebook.PLATFORM:
         ig = instagram.linked(account["id"]) if t.instagram and body.when != "private" else None
         return routes.facebook_upload(account["id"], routes.FacebookUploadBody(
-            file_path=v.file_path, title=v.title[:255], description=v.description or v.title, project_id=v.project_id,
+            file_path=v.file_path, title=v.title[:255], description=v.caption or v.description or v.title, project_id=v.project_id,
             when="draft" if body.when == "private" else body.when, publish_at=at,
-            ai_label=body.ai_label, instagram=bool(ig) and fp not in _there(ig["id"])))
+            cover=body.thumbnails, ai_label=body.ai_label, instagram=bool(ig) and fp not in _there(ig["id"])))
     raise HTTPException(404, "That channel isn't connected here.")
 
 

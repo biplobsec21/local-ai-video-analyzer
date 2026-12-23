@@ -1,7 +1,7 @@
 /* Time Sheet: every video on every connected channel and Page, and every upload from here, by the day and time it went
    (or goes) public: a month to find the days, the chosen day as a timeline, and a panel from the right for one video,
-   where a scheduled YouTube time can be changed (retime.js, as on Platforms). Everything comes from this Mac's copy
-   (GET /api/platforms/timesheet: the last sync and the uploads list); only Change time calls YouTube. A time that passed
+   where a scheduled time can be changed (retime.js, as on Platforms). Everything comes from this Mac's copy
+   (GET /api/platforms/timesheet: the last sync and the uploads list); only Change time calls YouTube or Facebook. A time that passed
    after the last sync ("due") makes the page sync that channel or Page once (read only) and show what it says; so does a
    sync that is some minutes old when the page is opened or come back to, for times that were set in YouTube Studio. */
 import { esc } from '../../shared/html.js';
@@ -400,13 +400,11 @@ sideKind('item', (key) => {
   const ig = it.platform === 'instagram';
   const where = SITES[it.platform] || it.platform;
   if (it.url && (ig || !['scheduled', 'due', 'late', 'queued', 'uploading', 'failed'].includes(it.status))) acts.push(ext(it.url, yt ? 'Watch' : ig ? 'Open Instagram' : 'Open on Facebook'));
-  // (a scheduled reel's Change time is that same Business Suite page)
-  if (it.platform === 'facebook' && it.status === 'scheduled' && it.studio_url) acts.push(ext(it.studio_url, `${icon('clock')} Change time`, 'btn small primary'));
-  else if (it.studio_url) acts.push(ext(it.studio_url, yt ? 'Edit in Studio' : 'Business Suite'));
-  if (yt) acts.push(retimeButton(r));
+  const fbSoon = it.platform === 'facebook' && it.status === 'scheduled' && !it.by_this_mac && it.video_id;
+  if (it.studio_url) acts.push(ext(it.studio_url, yt ? 'Edit in Studio' : fbSoon ? 'Edit in Business Suite' : 'Business Suite'));
+  if (yt || fbSoon) acts.push(retimeButton(r));
   let note = '';
   if (it.by_this_mac && it.status === 'scheduled') note = `<p class="callout">${icon('clock')}<span>${ig ? 'Instagram' : 'Facebook'} can’t schedule ${it.kind === 'story' ? 'stories' : 'posts'} from apps: this Mac ${ig ? 'sends it half an hour before and ' : ''}posts it at this time, so leave the app running then. To move it, cancel it on Platforms → Facebook and post it again.</span></p>`;
-  else if (it.platform === 'facebook' && it.status === 'scheduled') note = '<p class="callout">' + icon('clock') + '<span>Facebook doesn’t let apps move a scheduled reel. <b>Change time</b> opens the Page’s scheduled posts in Business Suite; sync the Page on Platforms afterwards.</span></p>';
   else if (it.status === 'due') note = `<p class="callout">${icon('refresh')}<span>Its time came after the last sync, so this Mac doesn’t know yet whether ${where} made it public. ${checking.has(it.account_id) ? 'Checking now…' : 'Sync it on Platforms to check.'}</span></p>`;
   else if (it.status === 'late') note = `<p class="callout warn">${icon('warn')}<span>Its time came, but ${where} still has it private. Make it public in ${yt ? 'YouTube Studio' : 'Business Suite'}, or sync on Platforms if it already is.</span></p>`;
   else if (['queued', 'uploading'].includes(it.status)) note = `<p class="callout">${icon('up')}<span>Still being sent from this Mac. ${yt ? 'Its time can be changed here once it is on YouTube.' : ''}</span></p>`;
@@ -433,7 +431,7 @@ sideKind('item', (key) => {
       </section>
       ${note}
       <div class="side-acts">${acts.join('')}</div>
-      ${yt ? retimeSection(r, a) : ''}
+      ${yt || fbSoon ? retimeSection(r, a) : ''}
       <section><h3>Details</h3><dl class="facts">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join('')}</dl></section>
       <section><button type="button" class="link" data-open-pf="${it.account_id}">Open ${yt ? 'this channel' : ig ? 'its Page' : 'this Page'} on Platforms ${icon('next')}</button></section>`,
   };

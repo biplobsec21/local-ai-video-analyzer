@@ -27,7 +27,7 @@ let last = null; // the last tick, for Shift-click
 const form = {
   open: false,
   sending: false,
-  videos: [], // { sum, path, name, size, duration, title, description, tags, project_id, thumb, note, looking, open }
+  videos: [], // { sum, path, name, size, duration, title, description, caption (Facebook’s own, or null), tags, project_id, thumb, note, looking, open }
   to: new Set(), // channel ids
   ig: new Set(), // Pages whose Instagram gets it too
   pages: {}, // Page id -> its Instagram account
@@ -49,6 +49,7 @@ const name = (c) => c.title || c.handle || 'a channel';
 const chans = () => deps.channels().filter((c) => c.status === 'connected').sort((a, b) => (b.platform === 'youtube') - (a.platform === 'youtube'));
 const chosen = () => chans().filter((c) => form.to.has(c.id));
 const hasYt = () => chosen().some((c) => c.platform === 'youtube');
+const hasFb = () => chosen().some((c) => c.platform === 'facebook');
 const localInput = (iso) => {
   const d = new Date(iso);
   const z = (n) => String(n).padStart(2, '0');
@@ -107,7 +108,7 @@ function tick(sum, on, range) {
 }
 
 /* ---------- what goes where ---------- */
-const igText = (v) => v.description.trim() || v.title.trim();
+const igText = (v) => v.caption?.trim() || v.description.trim() || v.title.trim();
 /* One video on one channel: { state: go | off | there | cant, why, at, ig }. at: ISO, '' (still needed) or null. */
 function cell(v, c) {
   const it = deps.item(v.sum);
@@ -223,16 +224,18 @@ function whenPane() {
 }
 
 function audiencePane() {
+  if (!hasYt() && !hasFb()) return '';
+  const thumbs = form.videos.filter((v) => v.thumb).length;
+  const own = thumbs ? `<label class="fp-check"><input type="checkbox" id="b-thumbs" data-k="b-thumbs" ${form.thumbs ? 'checked' : ''}><span class="fp-box" aria-hidden="true">${icon('check')}</span>
+      <span><b>Send their own ${hasYt() ? 'thumbnails' : 'covers'}</b><small>${thumbs === form.videos.length ? `Every video has one${hasYt() && hasFb() ? ', for YouTube and Facebook' : ''}.` : `${thumbs} of ${form.videos.length} have one; ${hasYt() && hasFb() ? 'YouTube and Facebook pick' : hasYt() ? 'YouTube picks' : 'Facebook picks'} a frame for the rest.`}</small></span></label>` : '';
   const ai = `<label class="fp-check"><input type="checkbox" id="b-ai" data-k="b-ai" ${form.ai ? 'checked' : ''}><span class="fp-box" aria-hidden="true">${icon('check')}</span>
       <span><b>Made or changed with AI</b><small>For every video here: each platform shows viewers its AI label. They ask for this when realistic people, places, events or voices were made or changed with AI.</small></span></label>`;
-  if (!hasYt()) return chosen().length ? `<h3 class="sec"><span class="num">3</span>For Facebook</h3>${ai}` : '';
-  const thumbs = form.videos.filter((v) => v.thumb).length;
+  if (!hasYt()) return `<h3 class="sec"><span class="num">3</span>For Facebook</h3>${ai}${own}`;
   return `<h3 class="sec"><span class="num">3</span>For YouTube</h3>
     <fieldset class="field"><legend>Made for kids? <b class="req" aria-hidden="true">*</b> <span class="opt">the same answer for every video</span></legend>
       <div class="seg" role="radiogroup">${[['0', 'No'], ['1', 'Yes']].map(([v, n]) => `<label><input type="radio" name="b-kids" value="${v}" ${form.kids === v ? 'checked' : ''}><span>${n}</span></label>`).join('')}</div></fieldset>
     <label class="field cat"><span>Category</span><select id="b-cat" data-k="b-cat">${CATEGORIES.map(([id, n]) => `<option value="${id}" ${form.category === id ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-    ${ai}${thumbs ? `<label class="fp-check"><input type="checkbox" id="b-thumbs" data-k="b-thumbs" ${form.thumbs ? 'checked' : ''}><span class="fp-box" aria-hidden="true">${icon('check')}</span>
-      <span><b>Send their own thumbnails</b><small>${thumbs === form.videos.length ? 'Every video has one.' : `${thumbs} of ${form.videos.length} have one; YouTube picks a frame for the rest.`}</small></span></label>` : ''}`;
+    ${ai}${own}`;
 }
 
 const picOf = (v) => `<img src="/api/exported-items/${v.sum}/picture.jpg" alt="" loading="lazy">`;
@@ -266,8 +269,10 @@ function videoRow(v, g) {
       ${bad && !v.looking ? `<small class="bad-text">${esc(bad)}</small>` : ''}
       ${cells.length ? `<div class="bchips">${cells.map(chip).join('')}</div>` : ''}
       ${v.open ? `<div class="bv-more">
-        <label class="field"><span>Description <span class="opt">also the caption on Facebook and Instagram</span></span>
+        <label class="field"><span>Description <span class="opt">${v.caption === null ? 'also the caption on Facebook and Instagram' : 'for YouTube'}</span></span>
           <textarea rows="5" data-desc="${v.sum}" data-k="bd-${v.sum}">${esc(v.description)}</textarea></label>
+        ${v.caption === null ? '' : `<label class="field"><span>Facebook caption <span class="opt">also on Instagram; left empty: the description</span></span>
+          <textarea rows="5" maxlength="10000" data-caption="${v.sum}" data-k="bc-${v.sum}">${esc(v.caption)}</textarea></label>`}
         <label class="field"><span>Tags <span class="opt">for YouTube, with commas</span></span><input type="text" data-tags="${v.sum}" data-k="bg-${v.sum}" value="${esc(v.tags.join(', '))}" autocomplete="off"></label>
         ${form.when === 'scheduled' && go.length ? `<div class="btimes">${go.map((x) => `<label><span>${esc(name(x.c))}</span>
           <input type="datetime-local" data-at="${esc(key(v, x.c))}" data-k="ba-${esc(key(v, x.c))}" value="${x.at ? localInput(x.at) : ''}" min="${localInput(new Date(Date.now() + LEAD).toISOString())}"></label>`).join('')}</div>` : ''}</div>` : ''}
@@ -343,7 +348,7 @@ export async function openBulk() {
     videos: sums.map((sum) => {
       if (old.has(sum)) return old.get(sum);
       const it = deps.item(sum);
-      return { sum, path: it.files[0].path, name: it.files[0].name, size: it.size, duration: it.duration, title: '', description: '', tags: [],
+      return { sum, path: it.files[0].path, name: it.files[0].name, size: it.size, duration: it.duration, title: '', description: '', caption: null, tags: [],
         project_id: it.reel?.id || null, thumb: null, note: '', looking: true, open: false };
     }) });
   shell();
@@ -372,6 +377,7 @@ async function lookUp(v) {
   // what was typed meanwhile stays
   v.title = v.title || (seo?.title || deps.title(v.sum)).slice(0, 100);
   v.description = v.description || (seo?.description || '').slice(0, 4500);
+  v.caption = v.caption ?? (r?.facebook?.caption || null);
   if (!v.tags.length) v.tags = seo?.tags ? [...seo.tags] : [];
   v.project_id = r?.match?.project_id || v.project_id;
   v.thumb = r?.thumbnail || null;
@@ -410,7 +416,7 @@ async function go() {
   renderFoot(g);
   $('#b-msg').hidden = true;
   const videos = form.videos.map((v) => ({
-    file_path: v.path, title: v.title.trim(), description: v.description.trim(), tags: v.tags, project_id: v.project_id,
+    file_path: v.path, title: v.title.trim(), description: v.description.trim(), caption: v.caption?.trim() || '', tags: v.tags, project_id: v.project_id,
     to: going(g).filter((x) => x.v === v).map((x) => ({ account_id: x.c.id, publish_at: x.at ? new Date(x.at).toISOString() : null, instagram: Boolean(x.ig?.ok) })),
   })).filter((v) => v.to.length);
   try {
@@ -520,9 +526,9 @@ export function bindBulk(d) {
   });
   el.addEventListener('input', (e) => {
     const b = e.target.dataset;
-    const v = form.videos.find((x) => x.sum === (b.title || b.desc || b.tags));
+    const v = form.videos.find((x) => x.sum === (b.title || b.desc || b.caption || b.tags));
     if (!v) return;
-    if (b.title) { v.title = e.target.value; v.note = ''; } else if (b.desc) v.description = e.target.value;
+    if (b.title) { v.title = e.target.value; v.note = ''; } else if (b.desc) v.description = e.target.value; else if (b.caption) v.caption = e.target.value;
     else v.tags = e.target.value.split(',').map((x) => x.trim().replace(/^#/, '')).filter(Boolean);
     renderFoot();
   });

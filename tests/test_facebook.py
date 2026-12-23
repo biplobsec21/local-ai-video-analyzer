@@ -8,6 +8,7 @@ videos and reels into the app (with their daily numbers). Facebook is faked
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
@@ -62,6 +63,12 @@ class FakeFacebook:
         self.posted = {}  # reel id -> the finish call's form
         self.cut_at = None  # bytes after which the connection drops once
         self.started = 0
+        self.states = {}  # reel id -> its video_status once it is posted
+        self.covers = {}  # reel id -> the cover call's raw body
+        self.moves = []  # (id, form) of every change of a scheduled time
+        self.move_error = {}  # id -> Meta's error when its time is changed
+        self.slow = False  # it says yes, but goes on showing the old time
+        self.cover_error = None  # (http status, Meta's error) for the cover call
 
     def rupload(self, r: httpx.Request) -> httpx.Response:
         vid = r.url.path.rsplit("/", 1)[-1]
@@ -83,6 +90,14 @@ class FakeFacebook:
         if r.url.host == "rupload.facebook.com":
             return self.rupload(r)
         path = r.url.path.split("/", 2)[-1]
+        if path.endswith("/thumbnails"):
+            assert r.method == "POST" and r.headers["authorization"] == "Bearer PAGE-1" and r.url.params["appsecret_proof"]
+            assert r.headers["content-type"].startswith("multipart/form-data")
+            self.calls.append((r.method, path, {}, {}, None))
+            if self.cover_error:
+                return httpx.Response(self.cover_error[0], json={"error": self.cover_error[1]})
+            self.covers[path.split("/")[0]] = r.content
+            return httpx.Response(200, json={"success": True})
         body = parse_qs(r.content.decode()) if r.content else {}
         self.calls.append((r.method, path, dict(r.url.params), body, r.headers.get("authorization")))
         assert "client_secret" not in str(r.url) and "access_token=" not in str(r.url), "a secret in an address"
@@ -123,10 +138,26 @@ class FakeFacebook:
             return httpx.Response(200, json={"success": True})
         if path.startswith("r") and r.url.params.get("fields") == "status":
             vid = path
+            if vid in self.states:
+                return httpx.Response(200, json={"status": {"video_status": self.states[vid]}})
             if vid not in self.sent:
                 return httpx.Response(400, json={"error": {"message": "Unsupported get request.", "code": 100}})
             return httpx.Response(200, json={"status": {"video_status": "uploading", "uploading_phase": {
                 "status": "in_progress", "bytes_transfered": len(self.sent[vid])}}})
+        ids = [v["id"] for vs in self.videos.values() for v in vs]
+        if r.method == "POST" and (path in ids or "_p" in path):  # a new time, on the video or on its Page post
+            assert token == "PAGE-1"
+            self.moves.append((path, {k: v[0] for k, v in body.items()}))
+            if path in self.move_error:
+                return httpx.Response(400, json={"error": self.move_error[path]})
+            v = next(v for vs in self.videos.values() for v in vs if v["id"] == path.rsplit("_p", 1)[-1])
+            if not self.slow:
+                v["scheduled_publish_time"] = int(body["scheduled_publish_time"][0])
+            return httpx.Response(200, json={"success": True})
+        if r.method == "GET" and path in ids:
+            return httpx.Response(200, json=next(v for vs in self.videos.values() for v in vs if v["id"] == path))
+        if r.method == "GET" and path == "gone":
+            return httpx.Response(400, json={"error": {"message": "Unsupported get request.", "code": 100}})
         if path == "" and r.method == "POST":  # a batch of reads by id (the scheduled videos)
             import json as _json
             out = []
@@ -460,6 +491,85 @@ class PageSync(unittest.TestCase):
         self.assertEqual(facebook._iso(1797800000), "2026-12-20T20:53:20Z")
 
 
+class MovingTheTime(unittest.TestCase):
+    """Change time: a scheduled reel moved on Facebook from the panel (its video, else its Page post), read back, and
+    nothing else touched."""
+
+    setUp = Facebook.setUp
+    add_app = Facebook.add_app
+    sign_in = Facebook.sign_in
+    connected = PageSync.connected
+
+    def ready(self):
+        import time as _time
+        p = mock.patch.object(facebook, "READ_BACK", (0, 0))
+        p.start()
+        self.addCleanup(p.stop)
+        self.page = self.connected()
+        self.old = int(_time.time()) + 86400
+        self.fb.videos["111"].insert(0, {"id": "s9", "title": "Patience", "description": "Patience", "length": 30.0,
+                                         "published": False, "scheduled_publish_time": self.old,
+                                         "status": {"video_status": "ready"}})
+        with store.connect() as c:
+            c.execute("INSERT OR REPLACE INTO videos(account_id, id, title, privacy, publish_at, upload_status, synced_at) "
+                      "VALUES(?,?,?,?,?,?,?)", (self.page["id"], "s9", "Patience", "private", facebook._iso(self.old), "processed", _time.time()))
+
+    def move(self, hours, vid="s9"):
+        import time as _time
+        from datetime import datetime, timezone
+        self.at = int(_time.time() + hours * 3600)
+        return self.api.put(f"/api/platforms/facebook/accounts/{self.page['id']}/videos/{vid}/publish-at",
+                            json={"publish_at": datetime.fromtimestamp(self.at, timezone.utc).isoformat()})
+
+    def kept(self):
+        items = self.api.get(f"/api/platforms/facebook/accounts/{self.page['id']}/library").json()["items"]
+        return next(i for i in items if i["id"] == "s9")
+
+    def test_moves_it_and_only_its_time(self):
+        self.ready()
+        r = self.move(48)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(r.json()["confirmed"])
+        self.assertEqual(self.fb.moves, [("s9", {"scheduled_publish_time": str(self.at)})])
+        self.assertEqual(self.kept()["publish_at"], facebook._iso(self.at))
+        self.assertIn("video_id=s9", self.kept()["studio_url"])
+
+    def test_its_page_post_when_the_video_says_no(self):
+        self.ready()
+        self.fb.move_error = {"s9": {"message": "(#100) No", "code": 100}}
+        self.assertEqual(self.move(48).status_code, 200)
+        self.assertEqual([m[0] for m in self.fb.moves], ["s9", "111_ps9"])
+        self.assertEqual(self.kept()["publish_at"], facebook._iso(self.at))
+
+    def test_a_refusal_changes_nothing(self):
+        self.ready()
+        no = {"message": "(#200) Not your app's post", "code": 200}
+        self.fb.move_error = {"s9": no, "111_ps9": no}
+        r = self.move(48)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Its time hasn't changed", r.json()["detail"])
+        self.assertEqual(self.kept()["publish_at"], facebook._iso(self.old))
+        self.assertEqual(store.get_account(self.page["id"])["status"], "connected")
+
+    def test_not_shown_yet(self):
+        self.ready()
+        self.fb.slow = True
+        r = self.move(48)
+        self.assertEqual((r.status_code, r.json()["confirmed"]), (200, False))
+        self.assertEqual(self.kept()["publish_at"], facebook._iso(self.old))  # until a sync says so
+
+    def test_only_a_scheduled_reel_and_a_good_time(self):
+        self.ready()
+        for hours in (0.1, 24 * 30):
+            self.assertEqual(self.move(hours).status_code, 400, hours)
+        self.assertEqual(self.move(48, "gone").status_code, 409)
+        self.fb.videos["111"][0]["published"] = True  # it was posted meanwhile
+        r = self.move(48)
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("isn't scheduled any more", r.json()["detail"])
+        self.assertEqual(self.fb.moves, [])
+
+
 class Posting(unittest.TestCase):
     """Posting a reel to a Page: Meta's three steps (start, send the file, finish), carrying on after a cut, and
     Meta's limits (3 to 90 seconds, 15 minutes to 29 days ahead, 30 a day)."""
@@ -477,7 +587,7 @@ class Posting(unittest.TestCase):
         return f.name
 
     def queue(self, pk, **body):
-        with mock.patch.object(routes.media, "probe", return_value={"duration": body.pop("length", 30.0)}):
+        with mock.patch.object(routes.media, "probe", return_value={"duration": body.pop("length", 30.0), "width": 1080, "height": 1920}):
             return self.api.post(f"/api/platforms/facebook/accounts/{pk}/uploads", json=body)
 
     def run_queue(self):
@@ -541,6 +651,87 @@ class Posting(unittest.TestCase):
         offsets = [c[2]["offset"] for c in self.fb.calls if c[1] == "rupload"]
         self.assertEqual(offsets, [0, 50_000])
         self.assertEqual(self.fb.sent["r1"], open(path, "rb").read())
+
+    def with_cover(self, data=b"\xff\xd8\xffTHE COVER", **body):
+        path = Path(self.video(1000))
+        cover = path.with_name(path.stem + "-thumbnail.jpg")
+        cover.write_bytes(data)
+        self.addCleanup(cover.unlink)
+        r = self.queue(self.page["id"], file_path=str(path), description="A reel", cover=True, **body)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.run_queue()
+        return r.json()["id"]
+
+    def look(self, up_id):
+        """The queue's next look at a waiting cover, as if its time had come."""
+        store.update_upload(up_id, thumbnail_next=0)
+        routes.worker._thumbnail(store.claim_due_thumbnail())
+        return store.get_upload(up_id)
+
+    def test_the_cover_goes_once_the_video_is_processed(self):
+        import time as _time
+        from datetime import datetime, timezone
+        self.page = self.connected()
+        at = datetime.fromtimestamp(_time.time() + 7200, timezone.utc).isoformat()
+        for n, body in enumerate(({"when": "now"}, {"when": "scheduled", "publish_at": at}, {"when": "draft"}), 1):
+            up = self.with_cover(**body)
+            self.assertEqual(store.get_upload(up)["thumbnail_status"], "waiting")
+            self.fb.states[f"r{n}"] = "processing"
+            self.assertEqual(self.look(up)["thumbnail_status"], "waiting")
+            self.assertNotIn(f"r{n}", self.fb.covers)
+            self.fb.states[f"r{n}"] = "ready"
+            self.assertEqual(self.look(up)["thumbnail_status"], "set")
+            sent = self.fb.covers[f"r{n}"]
+            self.assertIn(b"THE COVER", sent)
+            self.assertIn(b'name="is_preferred"\r\n\r\ntrue', sent)
+            self.assertIn(b'name="source"; filename="cover.jpg"', sent)
+
+    def test_a_refused_cover_leaves_the_reel_and_can_go_again(self):
+        self.page = self.connected()
+        up = self.with_cover(when="now")
+        self.fb.states["r1"] = "ready"
+        self.fb.cover_error = (400, {"message": "(#200) Permissions error", "code": 200})
+        row = self.look(up)
+        self.assertEqual((row["status"], row["video_id"], row["thumbnail_status"]), ("done", "r1", "failed"))
+        self.assertIn("The reel itself is fine", row["thumbnail_error"])
+        self.assertEqual(store.get_account(self.page["id"])["status"], "connected")
+        self.fb.cover_error = None
+        self.assertEqual(self.api.post(f"/api/platforms/uploads/{up}/thumbnail").status_code, 200)
+        self.assertEqual(self.look(up)["thumbnail_status"], "set")
+
+    def test_trouble_that_passes_is_tried_again(self):
+        self.page = self.connected()
+        up = self.with_cover(when="now")
+        self.fb.states["r1"] = "ready"
+        self.fb.cover_error = (500, {"message": "Try later", "code": 2})
+        self.assertEqual(self.look(up)["thumbnail_status"], "waiting")
+        self.fb.cover_error = None
+        self.assertEqual(self.look(up)["thumbnail_status"], "set")
+
+    def test_no_cover_unless_asked_and_there_is_one(self):
+        self.page = self.connected()
+        up = self.queue(self.page["id"], file_path=self.video(1000), description="x", cover=True).json()["id"]
+        path = Path(self.video(1000))
+        cover = path.with_name(path.stem + "-thumbnail.jpg")
+        cover.write_bytes(b"\xff\xd8\xffX")
+        self.addCleanup(cover.unlink)
+        off = self.queue(self.page["id"], file_path=str(path), description="y").json()["id"]
+        self.run_queue()
+        self.assertEqual([store.get_upload(i)["thumbnail_status"] for i in (up, off)], [None, None])
+
+    def test_a_reel_sends_its_facebook_cover(self):
+        folder = Path(tempfile.mkdtemp())
+        (folder / "thumbnail.jpg").write_bytes(b"\xff\xd8\xffYOUTUBE")
+        (folder / "thumbnail-facebook.jpg").write_bytes(b"\xff\xd8\xffFACEBOOK")
+        page = self.connected()
+        yt = store.save_account("youtube", {"account_id": "yt-c", "title": "C", "handle": "@c", "thumbnail": None, "secret_key": "none"})
+        with mock.patch.object(routes.reel_store, "thumbnail_get", return_value={"file_path": str(folder / "thumbnail.jpg")}), \
+                mock.patch.object(routes.reel_store, "project_dir", return_value=folder):
+            for account, want in ((page["id"], b"FACEBOOK"), (yt, b"YOUTUBE")):
+                up = store.add_upload(account, {"file_path": "/x.mp4", "file_name": "x.mp4", "file_size": 1, "title": "x", "privacy": "private"})
+                self.assertTrue(routes._queue_thumbnail(up, 7))
+                self.assertIn(want, Path(store.get_upload(up)["thumbnail_path"]).read_bytes())
+                store.update_upload(up, status="canceled")
 
     def test_meta_limits(self):
         page = self.connected()

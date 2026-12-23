@@ -1,8 +1,8 @@
 """Platforms' upload queue: one upload at a time, in its own thread.
 
 An upload cut off by quitting the app is queued again on the next start (store.init) and carries on from what the
-platform says it already has. Between uploads it sets the custom thumbnails of finished ones, once YouTube has
-processed each video (a Short's thumbnail may not be applied before that).
+platform says it already has. Between uploads it sets the custom thumbnails of finished ones (a reel's cover on
+Facebook), once YouTube or Facebook has processed each video (a Short's thumbnail may not be applied before that).
 """
 
 import logging
@@ -15,6 +15,7 @@ from . import facebook, instagram, store, youtube
 log = logging.getLogger("platforms.worker")
 THUMB_EVERY = 20          # seconds between looks at a video still processing
 THUMB_GIVE_UP = 2 * 3600  # after this long processing, stop waiting
+COVER_LOOKS = (120, 480, 1200, 1800)  # seconds between looks at whether Facebook still shows a cover it took
 
 
 class UploadWorker:
@@ -130,6 +131,8 @@ class UploadWorker:
         store.update_upload(up["id"], status="done", video_id=video_id, bytes_sent=up["file_size"],
                             session_url=None, finished_at=time.time())
         log.info("upload %s done: Facebook %s %s", up["id"], up.get("post_as") or "reel", video_id)
+        if up.get("thumbnail_path") and up.get("post_as") != "story":
+            store.update_upload(up["id"], thumbnail_status="waiting", thumbnail_error=None, thumbnail_next=time.time() + 5)
 
     def _run_instagram(self, up: dict, account: dict) -> None:
         """A reel to Instagram: sent and processed, then published now or, back in the queue, at its time
@@ -155,7 +158,8 @@ class UploadWorker:
         log.info("upload %s done: Instagram post %s", up["id"], media_id)
 
     def _thumbnail(self, up: dict) -> None:
-        """Set a finished upload's thumbnail once YouTube says the video is processed; look again later if not."""
+        """Set a finished upload's thumbnail once YouTube or Facebook says the video is processed; look again later
+        if not."""
         account = store.get_account(up["account_id"])
         path = Path(up.get("thumbnail_path") or "")
 
@@ -163,18 +167,40 @@ class UploadWorker:
             log.warning("thumbnail of upload %s: %s", up["id"], msg)
             store.update_upload(up["id"], thumbnail_status="failed", thumbnail_error=msg, thumbnail_next=None)
 
+        if up["thumbnail_status"] == "set":  # on Facebook, and maybe replaced since
+            if account and account["status"] == "connected" and path.is_file():
+                return self._cover_again(up, account, path)
+            return store.update_upload(up["id"], thumbnail_next=None)
         if not account or account["status"] != "connected":
             return fail("The channel isn't connected. Connect it, then send the thumbnail again.")
         if not path.is_file():
             return fail("The thumbnail picture isn't there any more. Make it again, then send it.")
+        young = time.time() - (up.get("finished_at") or 0) < THUMB_GIVE_UP
         try:
+            if account["platform"] == facebook.PLATFORM:
+                state = facebook.cover_state(account, up["video_id"])
+                if state == "failed":
+                    return fail("Facebook couldn't process the video, so its cover can't be set.")
+                if state == "processing" and young:
+                    store.update_upload(up["id"], thumbnail_next=time.time() + THUMB_EVERY)
+                    return None
+                facebook.set_cover(account, up["video_id"], path)
+                store.update_upload(up["id"], thumbnail_status="set", thumbnail_error=None, thumbnail_looks=0,
+                                    thumbnail_next=time.time() + COVER_LOOKS[0])
+                log.info("upload %s: cover set on Facebook", up["id"])
+                return None
             state = youtube.processing_status(account, up["video_id"])
             if state in ("failed", "terminated"):
                 return fail("YouTube couldn't process the video, so its thumbnail can't be set.")
-            if state not in ("succeeded", None) and time.time() - (up.get("finished_at") or 0) < THUMB_GIVE_UP:
+            if state not in ("succeeded", None) and young:
                 store.update_upload(up["id"], thumbnail_next=time.time() + THUMB_EVERY)
                 return None
             youtube.set_thumbnail(account, up["video_id"], path)
+        except facebook.FacebookError as e:
+            if young and facebook.passing(e):
+                store.update_upload(up["id"], thumbnail_next=time.time() + 60)
+                return None
+            return fail(e.message)
         except youtube.YouTubeError as e:
             return fail(e.message)
         except OSError as e:
@@ -185,3 +211,26 @@ class UploadWorker:
         store.update_upload(up["id"], thumbnail_status="set", thumbnail_error=None, thumbnail_next=None)
         log.info("upload %s: thumbnail set", up["id"])
         return None
+
+    def _cover_again(self, up: dict, account: dict, path: Path) -> None:
+        """Facebook can replace a cover it took with a frame of the video (while it still makes the other sizes, or on
+        publishing a scheduled reel): look a few times, and after publishing again, and put ours back."""
+        looks = (up.get("thumbnail_looks") or 0) + 1
+        fields = {"thumbnail_looks": looks, "thumbnail_next": time.time() + COVER_LOOKS[looks] if looks < len(COVER_LOOKS) else None}
+        last = fields["thumbnail_next"] is None
+        if last and (up.get("publish_at") or 0) > time.time():
+            fields.update(thumbnail_looks=0, thumbnail_next=up["publish_at"] + COVER_LOOKS[0])
+        try:
+            if facebook.cover_shown(account, up["video_id"], path) is False:
+                facebook.set_cover(account, up["video_id"], path)
+                log.info("upload %s: Facebook had replaced the cover; set again", up["id"])
+                if last and fields["thumbnail_next"] is None:
+                    fields.update(thumbnail_status="failed", thumbnail_error="Facebook keeps showing a frame of the video "
+                                  "instead of the cover. Set it in Meta Business Suite, or try again.")
+        except facebook.FacebookError as e:
+            log.warning("cover of upload %s: %s", up["id"], e.message)
+            if not facebook.passing(e):
+                fields["thumbnail_next"] = None
+        except Exception:  # the queue must go on
+            log.exception("cover of upload %s", up["id"])
+        store.update_upload(up["id"], **fields)

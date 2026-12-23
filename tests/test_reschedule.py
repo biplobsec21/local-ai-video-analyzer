@@ -161,9 +161,10 @@ class Page(unittest.TestCase):
         js = (self.HERE / "retime.js").read_text()
         routes_ = {(m, re.sub(r"\{\w+\}", "{}", r.path)) for r in routes.router.routes for m in getattr(r, "methods", ())}
         calls = [(m, "/api/platforms" + re.sub(r"\$\{[^}]+\}", "{}", p)) for p, m in re.findall(r"send\(`([^`]+)`, '(\w+)'", js)]
-        self.assertEqual(calls, [("PUT", "/api/platforms/youtube/accounts/{}/videos/{}/publish-at")])
-        self.assertIn(calls[0], routes_)
-        for page in ("retime.js", "library.js", "platforms.js"):
+        self.assertEqual(calls, [("PUT", "/api/platforms/facebook/accounts/{}/videos/{}/publish-at"),
+                                 ("PUT", "/api/platforms/youtube/accounts/{}/videos/{}/publish-at")])
+        self.assertLessEqual(set(calls), routes_)
+        for page in ("retime.js", "library.js", "platforms.js", "facebook.js"):
             src = (self.HERE / page).read_text()
             for names, mod in re.findall(r"import \{([^}]*)\} from './(\w+)\.js'", src):
                 have = (self.HERE / f"{mod}.js").read_text()

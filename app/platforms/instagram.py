@@ -12,8 +12,9 @@ Posting a reel (upload_reel, run by worker.py) is Meta's steps for a file on thi
 it (status_code FINISHED), then publish the container. A video over Instagram's limits (25 Mbps, 300 MB, 1920 wide) is
 sent as a lighter copy made for it (_fitting), which is deleted afterwards. Instagram processes the video while the upload
 request is open and refuses it after about half a minute, though the container often finishes all the same: _hand_over
-looks at it, and sends a lighter copy when it doesn't. A video that starts black shows a frame from after the black
-(_first_picture). Instagram's API can't schedule a post, so a scheduled reel
+looks at it, and sends a lighter copy when it doesn't. Its cover is only taken with the container, as a web address, so
+the picture goes to the Page as an unpublished, temporary photo first (_cover_url; Meta deletes it after a day). A reel
+without one gets a frame from after a black start (_first_picture). Instagram's API can't schedule a post, so a scheduled reel
 stays in the queue until SEND_AHEAD before its time (store.claim_next_upload), is sent and processed, then waits
 (still queued, with its container in session_url) and is published by this app at its time. A container lasts 24
 hours; one that expired or failed is made again.
@@ -34,6 +35,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from .. import media
 from . import facebook, store
 
 log = logging.getLogger("platforms.instagram")
@@ -188,17 +190,81 @@ def upload_reel(up: dict, account: dict, progress, cancel: threading.Event) -> s
         cid = None  # cut off while sending: a new container
     if cid and _status(cid, token, app, page)[0] in ("ERROR", "EXPIRED", None):
         cid = None
-    if not cid:
-        cid = _hand_over(up, account, page, path, size, progress, cancel, story)
-    progress(size)
-    _wait_processed(cid, token, app, page, cancel, story)
+    while True:
+        cover = None if story or up.get("thumbnail_status") == "failed" else up.get("thumbnail_path")
+        if not cid:
+            look, why = {}, None
+            if cover:
+                try:
+                    look = {"cover_url": _cover_url(Path(cover), page, token, app)}
+                except facebook.NeedsSignIn:
+                    raise
+                except (facebook.FacebookError, OSError) as e:
+                    if isinstance(e, facebook.FacebookError) and facebook.passing(e):
+                        raise
+                    why = getattr(e, "message", None) or str(e)
+                    cover = None
+            if not cover and not story and (at := _first_picture(path)):
+                look = {"thumb_offset": str(at)}
+            if why:
+                up = _no_cover(up, why)
+            try:
+                cid = _hand_over(up, account, page, path, size, progress, cancel, story, look)
+            except CoverRefused as e:
+                up = _no_cover(up, e.message)
+                continue
+        progress(size)
+        try:
+            _wait_processed(cid, token, app, page, cancel, story)
+            break
+        except VideoRefused as e:
+            if not cover:
+                raise
+            up, cid = _no_cover(up, e.message), None  # it may be the cover: once more without it
     if up.get("publish_at") and up["publish_at"] > time.time():
         raise Waiting()
     d = facebook._call("POST", f"{account['account_id']}/media_publish", token, app, data={"creation_id": cid}, account=page)
     media = str(d.get("id") or "")
     if not media:
         raise facebook.FacebookError(f"Instagram didn't publish the {'story' if story else 'reel'} (no post id came back).")
+    if cover:
+        store.update_upload(up["id"], thumbnail_status="set", thumbnail_error=None)
     return media
+
+
+class CoverRefused(facebook.FacebookError):
+    """Instagram didn't make a container with this cover."""
+
+
+class VideoRefused(facebook.FacebookError):
+    """The container ended in an error."""
+
+
+def _no_cover(up: dict, why: str) -> dict:
+    """The reel goes up without its cover rather than not at all; the upload says so."""
+    log.warning("upload %s: posting to Instagram without its cover: %s", up["id"], why)
+    fields = {"thumbnail_status": "failed", "session_url": None,
+              "thumbnail_error": f"Instagram didn't take the cover, so it shows a frame of the video. Change it in the Instagram app. ({why})"}
+    store.update_upload(up["id"], **fields)
+    return {**up, **fields}
+
+
+def _cover_url(path: Path, page: dict, token: str, app: dict) -> str:
+    """A web address Instagram can read the cover from: the picture as a photo of the Page that is never published."""
+    data = path.read_bytes()
+    if data[:3] != b"\xff\xd8\xff":  # Instagram takes JPEG covers only
+        with tempfile.TemporaryDirectory(prefix="instagram-") as folder:
+            jpg = Path(folder) / "cover.jpg"
+            if not media.grab(path, 0, jpg, 1920):
+                raise facebook.FacebookError("The cover picture couldn't be read.", 400)
+            data = jpg.read_bytes()
+    d = facebook._call("POST", f"{page['account_id']}/photos", token, app, account=page,
+                       data={"published": "false", "temporary": "true"}, files={"source": ("cover.jpg", data, "image/jpeg")})
+    images = facebook._call("GET", str(d.get("id") or ""), token, app, {"fields": "images"}, page).get("images") or [] if d.get("id") else []
+    best = max(images, key=lambda i: i.get("width") or 0, default={}).get("source")
+    if not best:
+        raise facebook.FacebookError("Facebook gave no address for the cover picture.", 400)
+    return best
 
 
 def _first_picture(path: Path) -> int | None:
@@ -217,17 +283,23 @@ def _first_picture(path: Path) -> int | None:
     return int(min(end + 1, seconds - 0.2) * 1000) if seconds > end + 0.2 else None  # a second on, past a fade
 
 
-def _hand_over(up: dict, account: dict, page: dict, path: Path, size: int, progress, cancel: threading.Event, story: bool) -> str:
+def _hand_over(up: dict, account: dict, page: dict, path: Path, size: int, progress, cancel: threading.Event, story: bool,
+               look: dict) -> str:
     """Make a container and send it the file; returns the container. Nothing is posted here, so trying again can't post
     twice: when Instagram runs out of time, the container is watched for a while, then a lighter copy goes to a new one."""
     token, app = facebook.page_token(page), facebook._app()
     for n in range(1, SENDS + 1):
         form = ({"media_type": "STORIES", "upload_type": "resumable"} if story else
                 {"media_type": "REELS", "upload_type": "resumable", "caption": up.get("description") or "",
-                 "share_to_feed": "true", **({"is_ai_generated": "true"} if up.get("ai_label") else {})})
-        if at := _first_picture(path):
-            form["thumb_offset"] = str(at)
-        d = facebook._call("POST", f"{account['account_id']}/media", token, app, data=form, account=page)
+                 "share_to_feed": "true", **look, **({"is_ai_generated": "true"} if up.get("ai_label") else {})})
+        try:
+            d = facebook._call("POST", f"{account['account_id']}/media", token, app, data=form, account=page)
+        except facebook.NeedsSignIn:
+            raise
+        except facebook.FacebookError as e:
+            if "cover_url" in look and not facebook.passing(e):
+                raise CoverRefused(e.message, e.status, e.code) from e
+            raise
         cid = str(d.get("id") or "")
         if not cid:
             raise facebook.FacebookError("Instagram didn't start the upload (no container came back). Try again.")
@@ -342,7 +414,7 @@ def _wait_processed(cid: str, token: str, app: dict, page: dict, cancel: threadi
         if code in ("FINISHED", "PUBLISHED"):
             return
         if code in ("ERROR", "EXPIRED", None):
-            raise facebook.FacebookError(f"Instagram couldn't take this video ({words or code or 'no reason given'}). "
+            raise VideoRefused(f"Instagram couldn't take this video ({words or code or 'no reason given'}). "
                                          + ("A story takes an MP4 or MOV of 3 to 60 seconds, up to 100 MB." if story else
                                             "Instagram wants an MP4 or MOV reel of 3 seconds to 15 minutes."))
         if time.monotonic() > until:

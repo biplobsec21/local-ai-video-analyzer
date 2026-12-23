@@ -8,8 +8,10 @@ import { esc } from '../../shared/html.js';
 import { openThumbEditor } from '../../shared/thumb-editor.js';
 import { bindLibrary, lateCount, libraryView, playlistsView, openLibrary, renderLibrary, serverIsOld, setAccount, setPublishAt,
   setUploads, showFilter, startSync, stateName, syncLine, syncState } from './library.js';
+import { addVideos, batchBusy, batchCount, batchCounts, batchDrawn, batchLimit, batchOn, batchRefresh, batchRows, batchWhen, bindBatch,
+  clearBatch, inBatch, renderBatchWhen, sendBatch, startAt } from './batch.js';
 import { bindRetime } from './retime.js';
-import { bindFacebook, leaveFacebook, postReel, renderFacebook, setFacebook } from './facebook.js';
+import { bindFacebook, fbMoved, leaveFacebook, postReel, renderFacebook, setFacebook } from './facebook.js';
 import { bindPlan, bindRadar, loadPlan, loadRadar, loadScheduled, planAccount, planCard, radarCard, upcomingSlots } from './plan.js';
 import { $, API, I, ago, api, ask, bindSide, bytes, closeSide, count, ext, glyph, icon, openExternal, openSide, paint, plural,
   renderSide, secs, send, sideKind, svg, toast, when } from './util.js';
@@ -415,7 +417,7 @@ const localInput = (iso) => {
   const z = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`;
 };
-const hasDraft = () => Boolean(state.form.file || state.form.title.trim() || state.form.description.trim() || state.form.tags.length);
+const hasDraft = () => Boolean(batchOn() || state.form.file || state.form.title.trim() || state.form.description.trim() || state.form.tags.length);
 const target = () => state.accounts.find((a) => a.id === state.form.account_id) || state.account;
 
 /* Open the upload panel; at: an ISO time, to schedule the upload for it. */
@@ -424,11 +426,14 @@ function openUpload(at = '') {
   if (!d || !state.account) return;
   const ok = state.accounts.filter((a) => a.status === 'connected');
   if (!ok.some((a) => a.id === state.form.account_id)) state.form.account_id = (state.account.status === 'connected' ? state.account : ok[0] || state.account).id;
-  if (at) { state.form.privacy = 'scheduled'; state.form.publish_at = at; }
-  if (!state.form.file) state.form.ai_label = localStorage.getItem('pfAi') === '1'; // as answered last
+  if (!state.form.file && !batchOn()) state.form.ai_label = localStorage.getItem('pfAi') === '1'; // as answered last
+  if (at) {
+    state.form.privacy = 'scheduled';
+    if (batchOn()) startAt(at); else state.form.publish_at = at;
+  }
   renderForm();
   if (!d.open) d.showModal();
-  (state.form.file ? $('#f-title') : $('[data-reel], #f-pick'))?.focus();
+  (batchOn() ? $('#bt-add') : state.form.file ? $('#f-title') : $('[data-reel], #f-pick'))?.focus();
 }
 
 function closeUpload() {
@@ -436,6 +441,32 @@ function closeUpload() {
   if (!d?.open) return;
   readForm();
   d.close();
+}
+
+/* Audience, visibility and category: the same questions for one video and for a list of them. */
+function settingsFields(f) {
+  return `<fieldset class="field"><legend>Made for kids? <b class="req" aria-hidden="true">*</b> <span class="opt">YouTube requires an answer</span></legend>
+          <div class="opts two">
+            <label class="opt-card"><input type="radio" name="kids" value="0" ${f.made_for_kids === false ? 'checked' : ''}>
+              <span><b>No, it’s not made for kids</b><small>Comments and the usual features stay on</small></span></label>
+            <label class="opt-card"><input type="radio" name="kids" value="1" ${f.made_for_kids === true ? 'checked' : ''}>
+              <span><b>Yes, it’s made for kids</b><small>Comments and some features are turned off</small></span></label>
+          </div>
+        </fieldset>
+        <label class="fp-check"><input type="checkbox" id="f-ai-label" ${f.ai_label ? 'checked' : ''}><span class="fp-box" aria-hidden="true">${icon('check')}</span>
+          <span><b>Made or changed with AI</b><small>YouTube shows viewers a label. It asks for this when realistic people, places, events or voices were made or changed with AI.</small></span></label>
+        <fieldset class="field"><legend>Visibility</legend>
+          <div class="opts four">
+            ${PRIVACY.map(([v, n, d]) => `<label class="opt-card"><input type="radio" name="privacy" value="${v}" ${f.privacy === v ? 'checked' : ''}>
+              <span><b>${n}</b><small>${d}</small></span></label>`).join('')}
+          </div>
+        </fieldset>
+        <div id="f-when">${whenPane()}</div>
+        <p class="note">${icon('lock')}<span>Until Google audits your API project, YouTube keeps videos uploaded through it
+          <b>private</b>, whatever you choose here. You can change it in YouTube Studio later.
+          ${ext('https://support.google.com/youtube/contact/yt_api_form', 'Request the audit', 'link')}</span></p>
+        <label class="field cat"><span>Category</span>
+          <select id="f-cat">${CATEGORIES.map(([id, n]) => `<option value="${id}" ${f.category_id === id ? 'selected' : ''}>${n}</option>`).join('')}</select></label>`;
 }
 
 function renderForm() {
@@ -455,7 +486,17 @@ function renderForm() {
       <button id="up-close" class="icon-btn" type="button" title="Close (Esc). Your draft is kept." aria-label="Close">${icon('x')}</button>
     </header>
 
-    <div class="dr-body">
+    ${batchOn() ? `<fieldset id="bt-all" class="dr-body batch">
+      <section class="dr-video" aria-labelledby="h-video">
+        <h3 id="h-video" class="sec"><span class="num">1</span>Videos <span class="opt">each with its own title, description and tags</span></h3>
+        ${batchRows()}
+      </section>
+      <section class="dr-details" aria-labelledby="h-details">
+        <h3 id="h-details" class="sec"><span class="num">2</span>For all of them</h3>
+        ${settingsFields(f)}
+        <div id="bt-limit">${batchLimit()}</div>
+      </section>
+    </fieldset>` : `<div class="dr-body">
       <section class="dr-video" aria-labelledby="h-video">
         <h3 id="h-video" class="sec"><span class="num">1</span>Video</h3>
         <div id="f-video">${videoPane()}</div>
@@ -478,30 +519,9 @@ function renderForm() {
         </div>
 
         <h3 class="sec"><span class="num">3</span>Audience and visibility</h3>
-        <fieldset class="field"><legend>Made for kids? <b class="req" aria-hidden="true">*</b> <span class="opt">YouTube requires an answer</span></legend>
-          <div class="opts two">
-            <label class="opt-card"><input type="radio" name="kids" value="0" ${f.made_for_kids === false ? 'checked' : ''}>
-              <span><b>No, it’s not made for kids</b><small>Comments and the usual features stay on</small></span></label>
-            <label class="opt-card"><input type="radio" name="kids" value="1" ${f.made_for_kids === true ? 'checked' : ''}>
-              <span><b>Yes, it’s made for kids</b><small>Comments and some features are turned off</small></span></label>
-          </div>
-        </fieldset>
-        <label class="fp-check"><input type="checkbox" id="f-ai-label" ${f.ai_label ? 'checked' : ''}><span class="fp-box" aria-hidden="true">${icon('check')}</span>
-          <span><b>Made or changed with AI</b><small>YouTube shows viewers a label. It asks for this when realistic people, places, events or voices were made or changed with AI.</small></span></label>
-        <fieldset class="field"><legend>Visibility</legend>
-          <div class="opts four">
-            ${PRIVACY.map(([v, n, d]) => `<label class="opt-card"><input type="radio" name="privacy" value="${v}" ${f.privacy === v ? 'checked' : ''}>
-              <span><b>${n}</b><small>${d}</small></span></label>`).join('')}
-          </div>
-        </fieldset>
-        <div id="f-when">${whenPane()}</div>
-        <p class="note">${icon('lock')}<span>Until Google audits your API project, YouTube keeps videos uploaded through it
-          <b>private</b>, whatever you choose here. You can change it in YouTube Studio later.
-          ${ext('https://support.google.com/youtube/contact/yt_api_form', 'Request the audit', 'link')}</span></p>
-        <label class="field cat"><span>Category</span>
-          <select id="f-cat">${CATEGORIES.map(([id, n]) => `<option value="${id}" ${f.category_id === id ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+        ${settingsFields(f)}
       </section>
-    </div>
+    </div>`}
 
     <footer class="dr-foot">
       <div id="f-ready" class="ready" aria-live="polite"></div>
@@ -512,6 +532,7 @@ function renderForm() {
         <button id="f-go" class="btn primary" type="submit" title="Upload (⌘ Return)">${icon('up')} <span id="f-go-label"></span></button>
       </div>
     </footer>`;
+  if (batchOn()) batchDrawn();
   counts();
   renderWhen();
 }
@@ -520,6 +541,7 @@ function renderForm() {
 let slotsCache = { account: null, items: [] };
 function whenPane() {
   const f = state.form;
+  if (batchOn()) return batchWhen();
   if (f.privacy !== 'scheduled') return '';
   const items = slotsCache.account === target()?.id ? slotsCache.items : null;
   const free = (items || []).filter((s) => !s.booked).slice(0, 12);
@@ -539,6 +561,7 @@ function whenPane() {
 }
 
 async function renderWhen() {
+  if (batchOn()) { renderBatchWhen(); return; }
   const el = $('#f-when');
   if (!el) return;
   el.innerHTML = whenPane();
@@ -550,6 +573,7 @@ async function renderWhen() {
   }
 }
 
+const reelPicks = new Set(); // the latest reels ticked, to add several at once
 function videoPane() {
   const f = state.form;
   if (f.file) {
@@ -564,13 +588,14 @@ function videoPane() {
   }
   const reels = state.reels.slice(0, 8);
   return `${reels.length ? `<p class="hint">Your latest reels from the Reel Generator</p>
-      <div class="reels">${reels.map((r) => `<button type="button" class="reel" data-reel="${r.id}" ${r.file_exists === false ? 'disabled title="The file is no longer there"' : ''}>
+      <div class="reels">${reels.map((r) => `<div class="reel-box ${reelPicks.has(String(r.id)) ? 'on' : ''}"><button type="button" class="reel" data-reel="${r.id}" ${r.file_exists === false ? 'disabled title="The file is no longer there"' : ''}>
         <span class="rthumb"><video src="${API}/preview?path=${encodeURIComponent(r.file_path)}#t=1" preload="metadata" muted playsinline tabindex="-1"></video>
           ${r.duration ? `<i>${secs(r.duration)}</i>` : ''}</span>
         <span class="rtext"><b>${esc(r.project_name || r.file_name)}</b><small class="muted">${[bytes(r.size_bytes), ago(r.created_at)].filter(Boolean).join(' · ')}</small></span>
-      </button>`).join('')}</div>`
+      </button>${r.file_exists === false ? '' : `<label class="tick" title="Pick several"><input type="checkbox" data-reel-tick="${r.id}" ${reelPicks.has(String(r.id)) ? 'checked' : ''} aria-label="Pick ${esc(r.project_name || r.file_name)}"></label>`}</div>`).join('')}</div>
+      <button id="reel-add" class="btn primary" type="button" ${reelPicks.size ? '' : 'hidden'}>Add ${plural(reelPicks.size, 'video')}</button>`
     : '<p class="hint">Reels you export in the Reel Generator show up here, ready to upload.</p>'}
-    <button id="f-pick" class="pick" type="button">${icon('folder')}<span><b>Choose a video on this Mac</b><small class="muted">MP4, MOV, WebM and more</small></span></button>`;
+    <button id="f-pick" class="pick" type="button">${icon('folder')}<span><b>Choose videos on this Mac</b><small class="muted">One, or several at once · MP4, MOV, WebM and more</small></span></button>`;
 }
 
 function seoNote(file) {
@@ -611,13 +636,15 @@ function thumbRow(file) {
   </div>`;
 }
 
-/* Where this reel is already: so it isn't uploaded twice by mistake. */
-function whereRow(file) {
+/* Where this reel is already: so it isn't uploaded twice by mistake. byName: a video that isn't a reel is looked up by
+   its file name. */
+function whereRow(file, byName = false) {
   const pid = file.match?.project_id;
   const reel = pid && state.map?.reels.find((r) => r.project_id === pid);
-  const ups = (reel?.uploads || []).filter((u) => u.status !== 'failed');
+  const named = byName && !pid ? (state.map?.other || []).filter((u) => u.file_name === file.name && u.state !== 'removed') : [];
+  const ups = [...(reel?.uploads || []), ...named].filter((u) => u.status !== 'failed');
   if (!ups.length) return '';
-  return `<div class="where-row">${icon('map')}<div><b>Already uploaded</b>
+  return `<div class="where-row">${icon('map')}<div><b>${named.length ? 'A video with this file name is already uploaded' : 'Already uploaded'}</b>
     ${ups.map((u) => `<span>${glyph(u.platform)} ${esc(u.account || '')}${u.handle ? ` <small class="muted">${esc(u.handle)}</small>` : ''} · ${u.status === 'done' ? `${esc(stateName(u.state || u.privacy).toLowerCase())}, ${ago(u.at)}${u.url ? ` · ${ext(u.url, 'Watch', 'link')}` : ''}` : 'uploading now'}</span>`).join('')}
   </div></div>`;
 }
@@ -739,7 +766,8 @@ async function loadMap() {
     state.map = await api('/map');
   } catch { return; }
   renderMap();
-  if (state.form.file && $('#upload')?.open) renderVideoPane();
+  if (batchOn()) batchRefresh();
+  else if (state.form.file && $('#upload')?.open) renderVideoPane();
 }
 
 function renderMap() {
@@ -790,6 +818,7 @@ function renderVideoPane() {
 function pendingTag() { return ($('#f-tags')?.value || '').trim().replace(/^#/, ''); }
 
 function counts() {
+  if (batchOn()) { batchCounts(); return; }
   const t = $('#f-title'); const d = $('#f-desc');
   if (!t) return;
   const f = state.form;
@@ -840,10 +869,12 @@ function redrawTags() {
 
 function readForm() {
   const f = state.form;
-  if (!$('#f-title')) return;
-  f.title = $('#f-title').value;
-  f.description = $('#f-desc').value;
-  if (pendingTag()) { addTags($('#f-tags').value); $('#f-tags').value = ''; }
+  if (!$('#f-account')) return;
+  if ($('#f-title')) { // one video; the rows of a list keep their own
+    f.title = $('#f-title').value;
+    f.description = $('#f-desc').value;
+    if (pendingTag()) { addTags($('#f-tags').value); $('#f-tags').value = ''; }
+  }
   f.privacy = $('input[name=privacy]:checked')?.value || 'private';
   const kids = $('input[name=kids]:checked')?.value;
   f.made_for_kids = kids == null ? null : kids === '1';
@@ -896,16 +927,30 @@ async function chooseFile(file) {
   }
 }
 
-function chooseReel(id) {
-  const r = state.reels.find((x) => String(x.id) === String(id));
-  if (!r) return;
-  chooseFile({ path: r.file_path, name: r.file_name, size: r.size_bytes, duration: r.duration, reel_export_id: r.id,
-    title: r.project_name, text: r.text });
+/* One video: the usual form. Several, or one more for the list: the list (batch.js). */
+function chooseFiles(files) {
+  reelPicks.clear();
+  if (!files.length || batchBusy()) return;
+  if (files.length === 1 && !batchOn()) { chooseFile(files[0]); return; }
+  readForm();
+  const f = state.form;
+  const was = f.file;
+  const added = addVideos(files, was && { path: was.path, title: f.title, description: f.description, tags: [...f.tags], sendThumb: f.sendThumb });
+  if (was) Object.assign(f, { file: null, auto: null, title: '', description: '', tags: [] });
+  if (added < files.length) toast(`${plural(files.length - added, 'video was', 'videos were')} in the list already`);
+  if ($('#upload')?.open) renderForm();
+}
+
+function chooseReels(ids) {
+  chooseFiles(ids.map((id) => state.reels.find((x) => String(x.id) === String(id))).filter(Boolean)
+    .map((r) => ({ path: r.file_path, name: r.file_name, size: r.size_bytes, duration: r.duration, reel_export_id: r.id,
+      title: r.project_name, text: r.text })));
 }
 
 async function submitUpload(e) {
   e?.preventDefault();
   readForm();
+  if (batchOn()) { sendBatch(); return; }
   const f = state.form;
   if (!f.file) { formMsg('Choose a video first.'); return; }
   if (!f.title.trim()) { $('#f-title').focus(); formMsg('Give the video a title.'); return; }
@@ -1051,12 +1096,12 @@ async function loadReels() {
   } else if (want) {
     history.replaceState(null, '', location.pathname + location.hash);
     const r = state.reels.find((x) => x.file_path === want);
-    if (r) chooseReel(r.id);
-    else chooseFile({ path: want, name: base(want) });
+    if (r) chooseReels([r.id]);
+    else chooseFiles([{ path: want, name: base(want) }]);
     // at: when a series plans it (Exported Items), to schedule it then; not one that is (nearly) past
     const at = asked.get('at') && Date.parse(asked.get('at')) > Date.now() + 15 * 60000 ? asked.get('at') : '';
     if (state.account?.status === 'connected') openUpload(at);
-  } else if ($('#upload')?.open && !state.form.file) renderVideoPane();
+  } else if ($('#upload')?.open && !state.form.file && !batchOn()) renderVideoPane();
 }
 
 /* Poll: quickly while waiting for a sign-in or uploading, slowly otherwise. */
@@ -1078,7 +1123,9 @@ async function tick() {
 }
 
 /* ---------- file picker ---------- */
-const picker = { path: '', parent: '' };
+/* For YouTube a click on a video picks it, and the ticks pick several, in more than one folder too; for Facebook
+   (pickTo) it is always one. */
+const picker = { path: '', parent: '', files: [], picked: new Map(), last: -1 };
 async function browse(path) {
   try {
     const d = await api(`/files?path=${encodeURIComponent(path)}`);
@@ -1086,20 +1133,60 @@ async function browse(path) {
     picker.parent = d.parent;
     $('#pk-path').value = d.path;
     $('#pk-up').disabled = !d.path;
+    picker.files = d.files;
+    picker.last = -1;
     const rows = [
       ...d.dirs.map((x) => `<button type="button" class="pk-item" data-dir="${esc(x.path)}"><span class="pk-ic" aria-hidden="true">${x.kind === 'drive' ? '⛁' : x.kind === 'home' ? '⌂' : '▸'}</span>${esc(x.name)}</button>`),
-      ...d.files.map((x) => `<button type="button" class="pk-item file" data-file="${esc(x.path)}" data-size="${x.size}">${icon('file')}<span class="grow">${esc(x.name)}</span><small class="muted">${bytes(x.size)}</small></button>`),
+      ...d.files.map((x, i) => {
+        const btn = `<button type="button" class="pk-item file" data-file="${esc(x.path)}" data-size="${x.size}">${icon('file')}<span class="grow">${esc(x.name)}</span><small class="muted">${bytes(x.size)}</small></button>`;
+        if (pickTo) return btn;
+        return inBatch(x.path) ? `<div class="pk-row in"><label class="tick"><input type="checkbox" checked disabled aria-label="In the list already"></label>${btn.replace('<button', '<button disabled')}</div>`
+          : `<div class="pk-row"><label class="tick"><input type="checkbox" data-pick="${i}" aria-label="Pick ${esc(x.name)}"></label>${btn}</div>`;
+      }),
     ];
     $('#pk-list').innerHTML = rows.join('') || '<p class="muted pk-empty">No folders or videos in here.</p>';
+    drawPicks();
   } catch (err) {
     toast(err.message, true);
   }
+}
+
+const pickable = () => picker.files.filter((x) => !inBatch(x.path));
+function drawPicks() {
+  const n = picker.picked.size;
+  const here = pickable();
+  const all = here.length > 0 && here.every((x) => picker.picked.has(x.path));
+  $('#pk-list').classList.toggle('picking', n > 0);
+  document.querySelectorAll('#pk-list [data-pick]').forEach((c) => {
+    c.checked = picker.picked.has(picker.files[c.dataset.pick].path);
+    c.closest('.pk-row').classList.toggle('on', c.checked);
+  });
+  $('#pk-all').hidden = Boolean(pickTo) || here.length < 2;
+  $('#pk-all').textContent = all ? 'Untick all here' : `Tick all ${here.length} here`;
+  $('#pk-all').dataset.all = all ? '1' : '';
+  $('#pk-n').textContent = pickTo ? '' : n ? `${plural(n, 'video')} ticked` : 'Click a video to pick it, or tick several';
+  $('#pk-add').hidden = Boolean(pickTo);
+  $('#pk-add').disabled = !n;
+  $('#pk-add').textContent = n ? `Add ${plural(n, 'video')}` : 'Add videos';
+}
+
+/* Tick or untick a video; with Shift, every one from the last tick to here. */
+function tickPick(i, on, range = false) {
+  const [from, to] = range && picker.last >= 0 ? [Math.min(picker.last, i), Math.max(picker.last, i)] : [i, i];
+  for (const x of picker.files.slice(from, to + 1)) {
+    if (inBatch(x.path)) continue;
+    if (on) picker.picked.set(x.path, { path: x.path, name: x.name, size: x.size }); else picker.picked.delete(x.path);
+  }
+  picker.last = i;
+  drawPicks();
 }
 
 // pickTo: who gets the file (Facebook's "Post a reel"); none: YouTube's upload form
 let pickTo = null;
 function openPicker(to = null) {
   pickTo = to;
+  picker.picked.clear();
+  $('#picker-title').textContent = to ? 'Choose a video' : 'Choose videos';
   if (!to) readForm();
   $('#picker').showModal();
   browse(picker.path || (state.reels[0] ? state.reels[0].file_path.replace(/\/[^/]+$/, '') : ''));
@@ -1170,9 +1257,13 @@ function bind() {
     if (t.dataset.sitePick) { pickSite(t.dataset.sitePick); return; }
     if (t.dataset.view) { goTo(t.dataset.view); return; }
     if (t.dataset.side) { openSide(t.dataset.side); return; }
-    if (t.dataset.mapReel) { openUpload(); chooseReel(t.dataset.mapReel); return; }
+    if (t.dataset.mapReel) { openUpload(); chooseReels([t.dataset.mapReel]); return; }
     if (t.dataset.account) { selectAccount(Number(t.dataset.account)); return; }
-    if (t.dataset.reel) { chooseReel(t.dataset.reel); return; }
+    if (t.dataset.reel) {
+      if (reelPicks.size) t.parentElement.querySelector('[data-reel-tick]').click(); // picking several: it ticks
+      else chooseReels([t.dataset.reel]);
+      return;
+    }
     if (t.dataset.regen) { regenerate(t.dataset.regen); return; }
     if (t.dataset.pickTitle !== undefined) {
       $('#f-title').value = t.dataset.pickTitle;
@@ -1189,9 +1280,10 @@ function bind() {
     if (t.dataset.when) { state.form.publish_at = t.dataset.when; renderWhen(); counts(); return; }
     if (t.dataset.dir !== undefined) { browse(t.dataset.dir); return; }
     if (t.dataset.file) {
+      if (!pickTo && picker.picked.size) { t.parentElement.querySelector('[data-pick]').click(); return; } // picking several: it ticks
       $('#picker').close();
       const file = { path: t.dataset.file, name: base(t.dataset.file), size: Number(t.dataset.size) };
-      if (pickTo) { const to = pickTo; pickTo = null; to(file); } else chooseFile(file);
+      if (pickTo) { const to = pickTo; pickTo = null; to(file); } else chooseFiles([file]);
       return;
     }
     if (t.dataset.tag !== undefined) {
@@ -1215,13 +1307,20 @@ function bind() {
       case 'f-pick': case 'f-change': openPicker(); break;
       case 'f-thumb': case 'f-thumb-img': editThumb(); break;
       case 'f-clear':
-        ask('Discard this draft?', 'The chosen video, title, description and tags are cleared. Nothing is uploaded.', 'Discard')
-          .then((ok) => { if (ok) { const to = state.form.account_id; state.form = blankForm(); state.form.account_id = to; renderForm(); } });
+        if (batchBusy()) break;
+        ask(batchOn() ? `Discard these ${plural(batchCount(), 'video')}?` : 'Discard this draft?',
+          `The chosen ${batchOn() ? 'videos, titles, descriptions' : 'video, title, description'} and tags are cleared. ${batchOn() ? 'The files stay, and videos already in the queue go on.' : 'Nothing is uploaded.'}`, 'Discard')
+          .then((ok) => { if (ok) { const to = state.form.account_id; state.form = blankForm(); clearBatch(); state.form.account_id = to; renderForm(); } });
         break;
       case 'up-close': case 'f-later': closeUpload(); break;
       case 'pk-up': browse(picker.parent || ''); break;
       case 'pk-places': browse(''); break;
       case 'pk-cancel': $('#picker').close(); break;
+      case 'pk-all': for (const x of pickable()) { if (t.dataset.all) picker.picked.delete(x.path); else picker.picked.set(x.path, { path: x.path, name: x.name, size: x.size }); }
+        drawPicks();
+        break;
+      case 'pk-add': { const files = [...picker.picked.values()]; $('#picker').close(); chooseFiles(files); break; }
+      case 'reel-add': chooseReels([...reelPicks]); break;
       default: break;
     }
   });
@@ -1230,7 +1329,17 @@ function bind() {
     if (e.target.id === 'f-tags' && e.target.value.includes(',')) { addTags(e.target.value); e.target.value = ''; redrawTags(); return; }
     if (e.target.closest('#yt-form')) counts();
   });
+  // Shift with a tick picks the range; the change event doesn't say whether Shift was down
+  let shift = false;
+  $('#pk-list').addEventListener('click', (e) => { if (e.isTrusted) shift = e.shiftKey; }, true);
   document.addEventListener('change', (e) => {
+    if (e.target.dataset.pick !== undefined) tickPick(Number(e.target.dataset.pick), e.target.checked, shift);
+    if (e.target.dataset.reelTick !== undefined) {
+      if (e.target.checked) reelPicks.add(e.target.dataset.reelTick); else reelPicks.delete(e.target.dataset.reelTick);
+      e.target.closest('.reel-box').classList.toggle('on', e.target.checked);
+      $('#reel-add').hidden = !reelPicks.size;
+      $('#reel-add').textContent = `Add ${plural(reelPicks.size, 'video')}`;
+    }
     if (e.target.id === 'f-account') { readForm(); renderForm(); }
     if (e.target.id === 'f-sendthumb') state.form.sendThumb = e.target.checked;
     if (e.target.id === 'map-all') { state.mapAll = e.target.checked; localStorage.setItem('pfMapAll', state.mapAll ? '1' : '0'); renderMap(); }
@@ -1287,6 +1396,32 @@ function bind() {
 
 bind();
 bindSide();
+bindBatch({
+  form: () => state.form,
+  target,
+  lookUp,
+  localInput,
+  message: formMsg,
+  redraw: renderForm,
+  add: () => openPicker(),
+  where: (file) => whereRow(file, true),
+  // the list was sent: left is how many stay in it because they couldn't be added
+  onSent: ({ to, sent, left, scheduled }) => {
+    if (!left) {
+      state.form = blankForm();
+      clearBatch();
+      $('#upload').close();
+      toast(`${plural(sent, 'video is', 'videos are')} in the queue for ${to.title || to.handle}${sent > 1 ? ', one after another' : ''}. ${scheduled ? 'YouTube makes each public at its time. ' : ''}You can keep working.`);
+    }
+    if (!sent) return;
+    slotsCache = { account: null, items: [] };
+    loadScheduled();
+    if (to.id !== state.account.id) selectAccount(to.id);
+    else loadUploads();
+    loadMap();
+    tick(); // poll quickly while they upload
+  },
+});
 bindPlan({ toast, icon, glyph, schedule: (at) => (state.site === 'facebook' ? postReel({ at }) : openUpload(at)),
   youtube: () => state.account, onSignedOut: load });
 bindRadar();
@@ -1312,7 +1447,10 @@ bindRetime({
   account: () => state.account,
   connect, // sign in again, allowing the app to edit videos
   // a scheduled video was moved: the list, the upload card and the planner's taken times
-  onChanged: (videoId, d) => { setPublishAt(videoId, d.publish_at, d.at); loadScheduled(); loadUploads(); slotsCache = { account: null, items: [] }; },
+  onChanged: (videoId, d, account) => {
+    if (account?.platform === 'facebook') { fbMoved(videoId, d.publish_at); return; }
+    setPublishAt(videoId, d.publish_at, d.at); loadScheduled(); loadUploads(); slotsCache = { account: null, items: [] };
+  },
 });
 bindFacebook({
   pickFile: (cb) => openPicker(cb),

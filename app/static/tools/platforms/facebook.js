@@ -7,7 +7,8 @@
 import { esc } from '../../shared/html.js';
 import { $, ago, api, count, ext, glyph, icon, openSide, paint, plural, renderSide, secs, send, sideKind, toast, when } from './util.js';
 import { bindPost, igScheduled, loadUploads, openPost, renderBusy, stopUploads, uploadsCard } from './fbpost.js';
-import { loadPlan, planCard } from './plan.js';
+import { loadPlan, loadScheduled, planCard } from './plan.js';
+import { openRetime, retimeButton, retimeFor, retimeSection } from './retime.js';
 
 const VIEWS = [['videos', 'Videos & reels'], ['times', 'Best times'], ['growth', 'Performance']];
 const PAGE = 40; // rows shown at first
@@ -344,8 +345,8 @@ function renderComing() {
   const first = Date.parse(list[0].publish_at);
   const last = dayOf(Date.parse(list.at(-1).publish_at));
   const reels = list.every((r) => r.kind === 'reel');
-  const change = (cls) => `<a class="${cls}" href="${esc(suite(fb.page, 'posts/scheduled_posts'))}" data-ext
-    title="Change the time in Meta Business Suite" aria-label="Change time in Meta Business Suite">${icon('clock')}<span>Change time</span> ${icon('ext')}</a>`;
+  const change = (r, cls) => `<button type="button" class="${cls}" data-fb-retime="${esc(r.id)}" data-k="fcr-${esc(r.id)}"
+    title="Change when it posts" aria-label="Change the time of ${esc(titleOf(r))}">${icon('clock')}<span>Change time</span></button>`;
   paint(el, `
     <div class="card-title fc-head"><span class="fc-ic">${icon('clock')}</span>
       <div><h3 id="fb-coming-h">Coming up</h3>
@@ -359,10 +360,19 @@ function renderComing() {
           <span class="vpic fb-pic fc-pic">${r.thumbnail ? `<img src="${esc(r.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-fb-img>` : icon('img')}
             <span class="fb-kind ${r.kind === 'reel' ? 'is-reel' : ''}">${kindName(r)}</span></span>
           <span class="vtext"><b>${esc(titleOf(r))}</b><small>${[kindName(r), secs(r.duration), r.file?.name && r.file.how !== 'none' ? `File: ${r.file.reel || r.file.name}` : ''].filter(Boolean).map(esc).join(' · ')}</small></span>
-        </button>${change('btn small fc-change')}</li>`; }).join('')}</ul></div>`; }).join('')}
+        </button>${change(r, 'btn small fc-change')}</li>`; }).join('')}</ul></div>`; }).join('')}
     ${left || (fb.comingAll && days.size > 2) ? `<div class="fc-foot"><button type="button" class="btn small" data-fb-coming data-k="fc-more">${
       left ? `Show all ${list.length} · ${plural(days.size, 'day')}` : 'Show the next two days only'}</button></div>` : ''}
-    <p class="fc-note muted small">Facebook doesn’t let apps move a scheduled post, so <b>Change time</b> opens your scheduled posts in Meta Business Suite. The next sync here shows the new time.</p>`);
+    `);
+}
+
+/* A scheduled reel moved to a new time from here (retime.js): as Facebook now has it, without waiting for a sync. */
+export function fbMoved(videoId, iso) {
+  const v = (fb.items || []).find((x) => x.id === videoId);
+  if (v) v.publish_at = iso;
+  renderList();
+  renderSide();
+  loadScheduled();
 }
 
 /* Instagram has no scheduling for apps: a reel posted from here at a time waits on this Mac, which sends it half an
@@ -479,12 +489,11 @@ sideKind('fb-video', (id) => {
   if (!r) return null;
   const fact = (k, v) => (v ? `<div><dt>${k}</dt><dd>${v}</dd></div>` : '');
   const g = gainOf(r);
+  retimeFor(id, fb.page);
   const help = r.state === 'rejected' ? `<p class="callout bad">${icon('warn')}<span>${esc(r.problem || STATE.rejected[3])}</span></p>` : '';
   return { title: titleOf(r), body: `
     <div class="side-pic">${r.thumbnail ? `<img src="${esc(r.thumbnail)}" alt="" referrerpolicy="no-referrer" data-fb-img>` : icon('img')}</div>
-    <div class="side-acts">${ext(r.url, r.kind === 'reel' ? 'Watch the reel' : 'Watch', 'btn')}${r.state === 'scheduled' && fb.page
-      ? ext(suite(fb.page, 'posts/scheduled_posts'), `${icon('clock')} Change time`, 'btn')
-      : ext(r.studio_url, 'Business Suite', 'btn')}</div>
+    <div class="side-acts">${ext(r.url, r.kind === 'reel' ? 'Watch the reel' : 'Watch', 'btn')}${ext(r.studio_url, r.state === 'scheduled' ? 'Edit in Business Suite' : 'Business Suite', 'btn')}${retimeButton(r)}</div>
     ${help}
     <dl class="nums">
       <div><dt>Views</dt><dd>${count(r.views)}</dd></div><div><dt>Likes</dt><dd>${count(r.likes)}</dd></div>
@@ -493,11 +502,11 @@ sideKind('fb-video', (id) => {
     <section><h3>On Facebook</h3><dl class="facts">
       ${fact('Type', kindName(r))}
       ${fact('State', `${pill(r.state)}<small>${STATE[r.state]?.[3] || ''}</small>`)}
-      ${fact('Posts', r.state === 'scheduled' && r.publish_at ? `${esc(when(r.publish_at))}<small>Facebook doesn’t let apps move a
-        scheduled reel, so <b>Change time</b> opens it in Meta Business Suite. The next sync here shows the new time.</small>` : '')}
+      ${fact('Posts', r.state === 'scheduled' && r.publish_at ? esc(when(r.publish_at)) : '')}
       ${fact(r.state === 'public' ? 'Posted' : 'Added', r.published_at ? esc(when(r.published_at)) : '')}
       ${fact('Checked', ago(r.synced_at))}
     </dl></section>
+    ${retimeSection(r, fb.page)}
     ${fileSection(r)}
     ${r.description ? `<section><h3>Text</h3><p class="fb-text">${esc(r.description)}</p></section>` : ''}` };
 });
@@ -911,6 +920,7 @@ export function bindFacebook(d) {
     else if (t.dataset.fbView) showView(t.dataset.fbView);
     else if (t.dataset.fbMain !== undefined) makeMain(t.dataset.fbMain ? Number(t.dataset.fbMain) : null);
     else if (t.dataset.fbVideo) { fb.files = null; openSide('fb-video', t.dataset.fbVideo); }
+    else if (t.dataset.fbRetime) { fb.files = null; openSide('fb-video', t.dataset.fbRetime); openRetime(t.dataset.fbRetime, fb.page); }
     else if (t.dataset.fbComing !== undefined) { fb.comingAll = !fb.comingAll; renderList(); }
     else if (t.dataset.fbPost !== undefined) openPost();
     else if (t.dataset.fbFiles) findFiles(t.dataset.fbFiles);

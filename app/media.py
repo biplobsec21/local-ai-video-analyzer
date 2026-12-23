@@ -77,7 +77,7 @@ def grab(path: Path, at: float, out: Path, max_side: int) -> bool:
     """One frame as a JPEG, its longer side at most `max_side`."""
     try:
         _run([
-            "ffmpeg", "-v", "error", "-y", "-ss", f"{at:.3f}", "-i", str(path),
+            "ffmpeg", "-v", "error", "-y", *(["-ss", f"{at:.3f}"] if at > 0 else []), "-i", str(path),  # a still has no 0
             "-frames:v", "1", "-vf", _fit(max_side), "-q:v", "3", str(out),
         ])
     except MediaError:

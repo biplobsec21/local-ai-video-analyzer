@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .. import media, series
+from ..platforms import details
 from ..platforms.routes import syncer
 from . import items, store
 from .scanner import MAX_FILES, Scanner, too_wide
@@ -72,10 +73,21 @@ def video(checksum: str):
 
 @router.get("/{checksum}/picture.jpg")
 def picture(checksum: str):
-    """A frame of the video, made the first time it is asked for."""
+    """The video's own thumbnail when one sits next to it (name-thumbnail.jpg), else a frame of the video, made the
+    first time it is asked for."""
     known = store.files_of(checksum)
     if not known:
         raise HTTPException(404, "That video isn't listed.")
+    own = next((t for f in known if Path(f["path"]).is_file() and (t := details.files_for(Path(f["path"]))[1])), None)
+    if own:
+        st = own.stat()
+        small = store.THUMBS_DIR / f"own-{hashlib.sha1(f'{own} {st.st_mtime_ns} {st.st_size}'.encode()).hexdigest()}.jpg"
+        if not small.is_file():
+            store.THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+            with _grabbing:
+                if not small.is_file() and not media.grab(own, 0, small, 480):
+                    small = own
+        return FileResponse(small, media_type="image/jpeg", headers={"Cache-Control": "max-age=300"})
     out = store.THUMBS_DIR / f"{known[0]['checksum']}.jpg"
     if not out.is_file():
         path = _file(checksum)
@@ -90,8 +102,10 @@ def picture(checksum: str):
 def series_picture(path: str):
     """A smaller copy of a thumbnail named in a series list (series.py): only those are shown."""
     p = Path(path)
-    plan = series.plan(p.parent)
-    if not plan or not any(r["thumbnail"] == path for r in plan["rows"]) or not p.is_file():
+    # the list may sit a folder or two above: a series with one folder for each short
+    listed = any(plan and any(r["thumbnail"] == path for r in plan["rows"])
+                 for plan in (series.plan(d) for d in list(p.parents)[:3]))
+    if not listed or not p.is_file():
         raise HTTPException(404, "That picture isn't in a series list.")
     st = p.stat()
     out = store.THUMBS_DIR / f"series-{hashlib.sha1(f'{path} {st.st_mtime_ns} {st.st_size}'.encode()).hexdigest()}.jpg"

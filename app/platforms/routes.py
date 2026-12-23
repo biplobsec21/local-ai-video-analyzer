@@ -812,6 +812,8 @@ def _queue_thumbnail(upload_id: int, project_id: int | None, now: bool = False) 
         source = _cover(project_id, account["platform"]) or source
     if not source:
         source = details.thumbnail(_written(Path(up["file_path"]), up["fingerprint"]))
+        if account and account["platform"] in (facebook.PLATFORM, instagram.PLATFORM):
+            source = details.cover(Path(up["file_path"]), account["platform"]) or source
     if not source:
         return False
     store.THUMBS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1101,6 +1103,12 @@ def reel_seo(path: str):
     own = _cover(pid) if _thumb(pid) else None
     out["cover"] = {**out["thumbnail"], "url": f"/api/reel-generator/projects/{pid}/cover/facebook.jpg"
                                                f"?v={int(own.stat().st_mtime)}"} if own else out["thumbnail"]
+    beside = None if _thumb(pid) else details.cover(p, facebook.PLATFORM)
+    if beside:  # written by hand: name-facebook-cover.jpg next to the video
+        w, h = details._size(beside)
+        out["cover"] = {"url": f"/api/platforms/file-thumbnail?path={quote(str(p), safe='')}&cover=facebook"
+                               f"&v={int(beside.stat().st_mtime)}", "width": w or 1080, "height": h or 1920,
+                        "file": beside.name}
     if d and not seo and (d["title"] or d["description"]):
         out["seo"] = {"title": d["title"] or "", "titles": d["titles"], "description": d["description"],
                       "descriptions": [], "tags": d["tags"]}
@@ -1127,8 +1135,13 @@ def _file_thumb(d: dict | None) -> dict | None:
 
 
 @router.get("/file-thumbnail")
-def file_thumbnail(path: str):
-    """The thumbnail found next to a video (path: the video's)."""
+def file_thumbnail(path: str, cover: str = ""):
+    """The thumbnail found next to a video (path: the video's); cover: its Facebook or Instagram cover instead."""
+    if cover in (facebook.PLATFORM, instagram.PLATFORM):
+        p = details.cover(Path(path), cover) if Path(path).suffix.lower() in config.VIDEO_EXTENSIONS else None
+        if not p:
+            raise HTTPException(404, "No cover next to that video.")
+        return FileResponse(p)
     p = details.thumbnail(store.get_details(path))
     if not p:
         raise HTTPException(404, "No thumbnail next to that video.")

@@ -164,7 +164,7 @@ function aiRow() {
 function coverRow(f) {
   if (f.looking || f.cover === undefined) return '';
   const c = f.cover;
-  if (!c) return '<p class="thumb-row muted small">No cover of its own: the reel shows a frame of the video. To send your own, put it next to the video, named like it with -thumbnail.jpg at the end.</p>';
+  if (!c) return '<p class="thumb-row muted small">No cover of its own: the reel shows a frame of the video. To send your own, put it next to the video, named like it with -facebook-cover.jpg (and -instagram-cover.jpg) or -thumbnail.jpg at the end.</p>';
   return `<div class="thumb-row"><span class="thumb-pic ${c.width > c.height ? 'wide' : 'tall'}"><img src="${esc(c.url)}" alt="Cover"></span>
     <div class="grow"><b>Cover</b>${c.file ? `<small class="muted">${esc(c.file)}</small>` : ''}
       <label class="thumb-send"><input type="checkbox" id="fp-cover" ${post.cover ? 'checked' : ''}> Send it with this reel</label>

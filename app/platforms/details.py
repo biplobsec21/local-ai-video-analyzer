@@ -6,6 +6,7 @@ A finished video that wasn't made in the Reel Generator has no SEO in reels.db, 
     01-no-hardship-lasts-upload.txt        TITLE / DESCRIPTION / TAGS / FACEBOOK CAPTION / ... each on a line of its own,
                                            its text below
     01-no-hardship-lasts-thumbnail.jpg
+    01-no-hardship-lasts-facebook-cover.jpg     and -instagram-cover.jpg: what those two get instead of the thumbnail
 
 or, in a folder with one video (and other versions of it), upload.txt and thumbnail-vertical.jpg / thumbnail-wide.jpg.
 A folder of shorts with a list of them (index.csv, series.py) gives each its line of that list instead.
@@ -221,3 +222,13 @@ def find(video: Path, checksum: str | None) -> dict | None:
 def thumbnail(d: dict | None) -> Path | None:
     p = Path(d["thumb_path"]) if d and d.get("thumb_path") else None
     return p if p and p.is_file() else None
+
+
+def cover(video: Path, platform: str) -> Path | None:
+    """name-facebook-cover.jpg / name-instagram-cover.jpg next to a video: its cover there, with the words where that
+    feed doesn't crop them. None: the thumbnail is the cover."""
+    try:
+        names = {_name(p.name): p for p in video.parent.iterdir() if not p.name.startswith(".") and p.is_file()}
+    except OSError:
+        return None
+    return _own(_name(video.stem), f"{platform}-cover", names, PICTURES)

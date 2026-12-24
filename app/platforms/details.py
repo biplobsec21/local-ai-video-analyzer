@@ -231,4 +231,5 @@ def cover(video: Path, platform: str) -> Path | None:
         names = {_name(p.name): p for p in video.parent.iterdir() if not p.name.startswith(".") and p.is_file()}
     except OSError:
         return None
-    return _own(_name(video.stem), f"{platform}-cover", names, PICTURES)
+    stem = _name(video.stem)  # not _own: a plain name.jpg is a thumbnail, and name-thumbnail.jpg goes before it
+    return next((names[n] for sep in "-_ " for e in PICTURES if (n := f"{stem}{sep}{platform}-cover{e}") in names), None)

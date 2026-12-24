@@ -31,6 +31,18 @@ class CoverFiles(unittest.TestCase):
         self.assertIsNone(details.cover(self.dir / "012-other.mp4", "facebook"))
         self.assertIsNone(details.cover(Path("/nowhere/at/all.mp4"), "facebook"))
 
+    def test_a_picture_with_only_the_name_is_no_cover(self):
+        (self.dir / "012-other.jpg").write_bytes(b"x")
+        for platform in ("facebook", "instagram"):
+            self.assertIsNone(details.cover(self.dir / "012-other.mp4", platform))
+        self.assertEqual(details.files_for(self.dir / "012-other.mp4")[1].name, "012-other-thumbnail.jpg")
+
+    def test_the_other_ways_to_write_the_name(self):
+        for n in ("012-other_facebook-cover.png", "012-other instagram-cover.jpeg"):
+            (self.dir / n).write_bytes(b"x")
+        self.assertEqual(details.cover(self.dir / "012-other.mp4", "facebook").name, "012-other_facebook-cover.png")
+        self.assertEqual(details.cover(self.dir / "012-other.mp4", "instagram").name, "012-other instagram-cover.jpeg")
+
     def test_the_thumbnail_is_still_the_thumbnail(self):
         _, picture = details.files_for(self.video)
         self.assertEqual(picture.name, "011-killing-thumbnail.jpg")

@@ -39,7 +39,7 @@ class BulkUpload(unittest.TestCase):
         store.set_link(self.ig, self.page)
         store.set_sign_in(self.ig, None, can_edit=True)
         self.seconds = 30.0
-        p = mock.patch.object(routes.media, "probe", side_effect=lambda _p: {"duration": self.seconds, "width": 1080, "height": 1920})
+        p = mock.patch.object(routes.media, "probe", side_effect=lambda _p: {"duration_sec": self.seconds, "width": 1080, "height": 1920})
         p.start()
         self.addCleanup(p.stop)
         self.api = TestClient(main.app)  # not entered: the background workers don't start

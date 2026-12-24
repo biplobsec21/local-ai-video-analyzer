@@ -37,6 +37,12 @@
     <form id="fp-form" class="dr" novalidate></form>
   </dialog>
 
+  <!-- Facebook: write a post (fbwrite.js) -->
+  <dialog id="fb-write" class="drawer" aria-labelledby="fw-title-h">
+    <form id="fw-form" class="dr" novalidate></form>
+    <input id="fw-file" type="file" accept="image/jpeg,image/png,image/webp,image/heic,.heic" multiple hidden>
+  </dialog>
+
   <!-- Side panel: one video, the last sync, or the channel's settings (util.js) -->
   <dialog id="side" class="drawer side" aria-labelledby="side-title">
     <header class="dr-head">

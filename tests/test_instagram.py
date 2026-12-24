@@ -154,7 +154,7 @@ class Instagram(unittest.TestCase):
         return f.name
 
     def queue(self, pk, **body):
-        with mock.patch.object(routes.media, "probe", return_value={"duration": 30.0}):
+        with mock.patch.object(routes.media, "probe", return_value={"duration_sec": 30.0}):
             return self.api.post(f"/api/platforms/facebook/accounts/{pk}/uploads", json=body)
 
     def at(self, seconds):
@@ -556,7 +556,7 @@ class Instagram(unittest.TestCase):
     def test_what_a_story_wont_take(self):
         self.connect()
         pk, path = self.page()["id"], self.video()
-        with mock.patch.object(routes.media, "probe", return_value={"duration": 75.0}):
+        with mock.patch.object(routes.media, "probe", return_value={"duration_sec": 75.0}):
             long = self.api.post(f"/api/platforms/facebook/accounts/{pk}/uploads",
                                  json={"file_path": path, "description": "Hi", "facebook_story": True})
         self.assertEqual(long.status_code, 400)

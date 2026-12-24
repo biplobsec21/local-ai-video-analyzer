@@ -87,7 +87,7 @@ const byDay = () => {
   return m;
 };
 const titleOf = (it) => it.title?.trim() || (it.platform === 'facebook' ? 'Reel with no caption' : 'Untitled');
-const kindOf = (it) => (it.kind === 'story' ? 'Story' : it.platform === 'instagram' ? (it.kind === 'post' ? 'Post' : it.kind === 'video' ? 'Video' : 'Reel') : it.platform === 'facebook' ? (it.kind === 'video' ? 'Video' : 'Reel')
+const kindOf = (it) => (it.kind === 'story' ? 'Story' : it.platform === 'instagram' ? (it.kind === 'post' ? 'Post' : it.kind === 'video' ? 'Video' : 'Reel') : it.platform === 'facebook' ? (it.kind === 'post' ? 'Post' : it.kind === 'video' ? 'Video' : 'Reel')
   : it.duration && it.duration <= 180 ? 'Short' : it.duration ? 'Video' : '');
 const avatar = (a, cls = 'ts-av') => (a?.thumbnail
   ? `<img class="${cls}" src="${esc(a.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'${cls} none'}))">`
@@ -400,7 +400,7 @@ sideKind('item', (key) => {
   const ig = it.platform === 'instagram';
   const where = SITES[it.platform] || it.platform;
   if (it.url && (ig || !['scheduled', 'due', 'late', 'queued', 'uploading', 'failed'].includes(it.status))) acts.push(ext(it.url, yt ? 'Watch' : ig ? 'Open Instagram' : 'Open on Facebook'));
-  const fbSoon = it.platform === 'facebook' && it.status === 'scheduled' && !it.by_this_mac && it.video_id;
+  const fbSoon = it.platform === 'facebook' && it.status === 'scheduled' && !it.by_this_mac && it.video_id && it.kind !== 'post';
   if (it.studio_url) acts.push(ext(it.studio_url, yt ? 'Edit in Studio' : fbSoon ? 'Edit in Business Suite' : 'Business Suite'));
   if (yt || fbSoon) acts.push(retimeButton(r));
   let note = '';

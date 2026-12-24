@@ -587,7 +587,7 @@ class Posting(unittest.TestCase):
         return f.name
 
     def queue(self, pk, **body):
-        with mock.patch.object(routes.media, "probe", return_value={"duration": body.pop("length", 30.0), "width": 1080, "height": 1920}):
+        with mock.patch.object(routes.media, "probe", return_value={"duration_sec": body.pop("length", 30.0), "width": 1080, "height": 1920}):
             return self.api.post(f"/api/platforms/facebook/accounts/{pk}/uploads", json=body)
 
     def run_queue(self):

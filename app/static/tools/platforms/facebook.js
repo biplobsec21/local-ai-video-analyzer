@@ -7,6 +7,7 @@
 import { esc } from '../../shared/html.js';
 import { $, ago, api, count, ext, glyph, icon, openSide, paint, plural, renderSide, secs, send, sideKind, toast, when } from './util.js';
 import { bindPost, igScheduled, loadUploads, openPost, renderBusy, stopUploads, uploadsCard } from './fbpost.js';
+import { bindWrite, loadPosts, renderPosts } from './fbwrite.js';
 import { loadPlan, loadScheduled, planCard } from './plan.js';
 import { openRetime, retimeButton, retimeFor, retimeSection } from './retime.js';
 
@@ -145,6 +146,7 @@ function pageView() {
       <div id="fb-src"></div>
       ${uploadsCard()}
       <section id="fb-coming" class="card fb-coming" aria-labelledby="fb-coming-h" hidden></section>
+      <section id="fb-posts" class="card fw-posts" aria-labelledby="fb-posts-h" hidden></section>
       <div class="card lib">
         <div id="fb-lib-h" class="fb-lib-h" hidden></div>
         <div id="fb-bar" class="lib-bar" hidden>
@@ -214,8 +216,10 @@ function renderHero() {
   fb.items ? `${fact(reels, 'reel', 'reels')}${fact(list.length - reels, 'video', 'videos')}${later ? fact(later, 'scheduled', 'scheduled') : ''}` : fact(a.video_count, 'video', 'videos')}${fact(a.views, 'view', 'views')}</p>
     </div>
     <div class="acts">
-      <button class="btn primary" data-fb-post data-k="fb-hero-post" type="button" ${off ? 'disabled' : ''} title="Post a reel to this Page: now, at a time, or as a draft">
-        ${icon('up')} <span>Post a reel</span></button>
+      <button class="btn primary" data-fb-post data-k="fb-hero-post" type="button" ${off ? 'disabled' : ''} title="Post a reel or a wide video to this Page: now, at a time, or as a draft">
+        ${icon('up')} <span>Post a reel or video</span></button>
+      <button class="btn" data-fb-write data-k="fb-hero-write" type="button" ${off ? 'disabled' : ''} title="Text, photos or a link on this Page: now or at a time">
+        ${icon('pen')} <span>Write a post</span></button>
       <button class="btn" data-fb-sync data-k="fb-hero-sync" type="button" ${off || busy ? 'disabled' : ''} title="Read this Page from Facebook again. Nothing on Facebook changes.">
         ${busy ? '<span class="spin" aria-hidden="true"></span> Syncing…' : `${icon('refresh')} <span>Sync<span class="wide-only"> with Facebook</span></span>`}</button>
       <button class="btn icon-only" data-side="fb-page" data-k="fb-hero-set" type="button" title="Page settings" aria-label="Page settings">${icon('gear')}</button>
@@ -253,6 +257,7 @@ function renderList() {
   if (onIg && fb.ig?.id !== ig.id) loadIg(ig);
   paint($('#fb-src'), srcPick({ page: fb.items ? fb.items.filter(inList('all')).length : null, ig: fb.ig?.items?.length ?? ig?.video_count }));
   renderComing();
+  renderPosts();
   const all = (onIg ? fb.ig?.items : fb.items) || [];
   $('#fb-bar').hidden = !all.length;
   const apart = onIg || all.some((r) => APART.includes(r.state));
@@ -786,7 +791,7 @@ sideKind('fb-page', () => {
     <section><h3>On Facebook</h3><div class="side-acts">${ext(a.url, 'Open the Page', 'btn')}${ext(suite(a), 'Business Suite', 'btn')}${ext(suite(a, 'insights/'), 'Insights', 'btn')}</div></section>
     <section><h3>Posting</h3><p class="muted">Reels go up public on the Page, now, at a time (15 minutes to 29 days ahead) or as a draft.
       Facebook takes reels of 3 to 90 seconds from apps, and up to 30 a day per Page.</p>
-      <button class="btn small primary" type="button" data-fb-post ${a.status === 'connected' ? '' : 'disabled'}>${icon('up')} Post a reel</button></section>` };
+      <button class="btn small primary" type="button" data-fb-post ${a.status === 'connected' ? '' : 'disabled'}>${icon('up')} Post a reel or video</button></section>` };
 });
 
 async function startSync(quiet = false) {
@@ -875,6 +880,7 @@ async function openPage(page) {
   if (fb.page?.id !== page.id) return;
   fb.sync = s;
   loadUploads();
+  loadPosts();
   if (fb.view === 'times') loadPlan(page);
   await loadItems();
   if (fb.page?.id !== page.id) return;
@@ -912,7 +918,9 @@ export function bindFacebook(d) {
   // a reel sent: read the Page again a little later, so it shows in the list
   bindPost({ pickFile: (cb) => deps.pickFile(cb), pages: () => fb.pages, page: () => fb.page, igComing: igOn,
     onUploads: () => { if (igOn()) renderComing(); },
+    onPost: loadPosts,
     onDone: () => setTimeout(() => { if (fb.page && !fb.sync?.running) startSync(true); }, 4000) });
+  bindWrite({ pages: () => fb.pages, page: () => fb.page, hidden: igOn, onSent: () => loadUploads(true) });
   document.addEventListener('click', (e) => {
     const t = e.target.closest('button');
     if (!t) return;

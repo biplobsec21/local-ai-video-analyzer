@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import facebook, instagram, store, youtube
+from . import facebook, instagram, posts, store, youtube
 
 log = logging.getLogger("platforms.worker")
 THUMB_EVERY = 20          # seconds between looks at a video still processing
@@ -115,9 +115,11 @@ class UploadWorker:
         return progress
 
     def _run_facebook(self, up: dict, account: dict) -> None:
-        """A reel to a Facebook Page: sent, then published now, at its time or as a draft (facebook.upload_reel)."""
+        """A reel to a Facebook Page: sent, then published now, at its time or as a draft (facebook.upload_reel). Or a
+        post: words, photos or a link (posts.send). Or a wide video (facebook.upload_video)."""
+        send = {"post": posts.send, "video": facebook.upload_video}.get(up.get("post_as"), facebook.upload_reel)
         try:
-            video_id = facebook.upload_reel(up, account, self._progress(up), self._cancel)
+            video_id = send(up, account, self._progress(up), self._cancel)
         except facebook.Canceled:
             if self._stop.is_set():  # quitting: carry on next time, from what Facebook has
                 store.update_upload(up["id"], status="queued")

@@ -4,6 +4,7 @@ import logging
 import os
 import shutil
 import subprocess
+import time
 from html import escape
 from pathlib import Path
 from typing import NoReturn
@@ -78,7 +79,12 @@ def _links(up: dict) -> tuple[str | None, str | None]:
         page = a["account_id"]
         if up.get("post_as") == "story":  # a story is on the Page for a day
             return a.get("uploads_list") or f"https://www.facebook.com/{page}", None
-        return f"https://www.facebook.com/reel/{vid}", f"https://business.facebook.com/latest/posts/published_posts?asset_id={page}"
+        if up.get("post_as") == "post":
+            later = (up.get("publish_at") or 0) > time.time()
+            return (f"https://www.facebook.com/{vid}", "https://business.facebook.com/latest/posts/"
+                    f"{'scheduled' if later else 'published'}_posts?asset_id={page}")
+        watch = f"{page}/videos/{vid}" if up.get("post_as") == "video" else f"reel/{vid}"
+        return f"https://www.facebook.com/{watch}", f"https://business.facebook.com/latest/posts/published_posts?asset_id={page}"
     return f"https://www.youtube.com/watch?v={vid}", f"https://studio.youtube.com/video/{vid}/edit"
 
 
@@ -533,7 +539,8 @@ class FacebookUploadBody(BaseModel):
 
 @router.post("/facebook/accounts/{account_pk}/uploads")
 def facebook_upload(account_pk: int, body: FacebookUploadBody):
-    """Queue a reel for a Page: it is sent, then published now, at publish_at, or kept as a draft (worker.py). With
+    """Queue a reel for a Page: it is sent, then published now, at publish_at, or kept as a draft (worker.py). A wide
+    video (16:9) goes up as a Facebook video instead, of any length, and to Facebook only. With
     instagram, the reel is queued for the Page's Instagram account too, with the same caption and time or its own
     (returned as "instagram_upload"); facebook_story and instagram_story share it to the stories as well, each at its
     side's time (returned in "stories"). Instagram and stories can't be scheduled through Meta's API: this Mac posts
@@ -575,10 +582,16 @@ def facebook_upload(account_pk: int, body: FacebookUploadBody):
     if not 0 < size <= MAX_FILE:
         raise HTTPException(400, "The file is empty or too big.")
     try:
-        length = float(media.probe(path).get("duration") or 0)
+        info = media.probe(path)
     except Exception:
-        length = 0
-    if length and not facebook.REEL_MIN <= length <= facebook.REEL_MAX + 0.5:
+        info = {}
+    length, wide = float(info.get("duration_sec") or 0), (info.get("width") or 0) > (info.get("height") or 0)
+    if wide and (body.instagram or body.facebook_story or body.instagram_story):
+        raise HTTPException(400, "A wide video goes to the Facebook Page only from here: Instagram and stories are for vertical ones.")
+    if wide and body.ai_label:
+        raise HTTPException(400, "Facebook lets apps put the AI label on reels only. Post the video without it, then add the "
+                                 "label in Meta Business Suite.")
+    if not wide and length and not facebook.REEL_MIN <= length <= facebook.REEL_MAX + 0.5:
         raise HTTPException(400, f"Facebook takes reels of {facebook.REEL_MIN} to {facebook.REEL_MAX} seconds through "
                                  f"the API; this video is {round(length)} seconds. Post a longer one in Meta Business Suite.")
     if (body.facebook_story or body.instagram_story) and length and not facebook.STORY_MIN <= length <= facebook.STORY_MAX + 0.5:
@@ -597,7 +610,7 @@ def facebook_upload(account_pk: int, body: FacebookUploadBody):
         ig_at = _publish_time(body.instagram_publish_at, facebook.SCHEDULE_MAX, "29 days")
         if not ig_at:
             raise HTTPException(400, "Pick the time it goes up on Instagram.")
-    if facebook.posted_today(account_pk) >= facebook.POSTS_A_DAY:
+    if not wide and facebook.posted_today(account_pk) >= facebook.POSTS_A_DAY:
         raise HTTPException(429, f"Facebook lets an app post {facebook.POSTS_A_DAY} reels a day to a Page, and this Page "
                                  "has had that many in the last 24 hours. Schedule this one for tomorrow instead.")
     try:
@@ -610,7 +623,7 @@ def facebook_upload(account_pk: int, body: FacebookUploadBody):
         "file_path": str(path), "file_name": path.name, "file_size": size, "fingerprint": fp, "title": title,
         "description": text, "privacy": "draft" if body.when == "draft" else "private" if publish_at else "public",
         "reel_export_id": body.reel_export_id, "project_id": _reel_of(path, fp, body.project_id),
-        "publish_at": publish_at, "ai_label": body.ai_label})
+        "publish_at": publish_at, "ai_label": body.ai_label, "post_as": "video" if wide else None})
     if body.cover:
         _queue_thumbnail(up_id, store.get_upload(up_id)["project_id"])
     same = {"file_path": str(path), "file_name": path.name, "file_size": size, "fingerprint": fp, "title": title,
@@ -915,8 +928,8 @@ def resend_thumbnail(upload_id: int):
     if not up or up["status"] != "done" or not up.get("video_id"):
         raise HTTPException(409, "Only a finished upload can get a thumbnail.")
     account = store.get_account(up["account_id"])
-    if up.get("post_as") == "story" or (account and account["platform"] == instagram.PLATFORM):
-        raise HTTPException(400, "Stories and Instagram reels can't get a cover from here.")
+    if up.get("post_as") in ("story", "post") or (account and account["platform"] == instagram.PLATFORM):
+        raise HTTPException(400, "Stories, posts and Instagram reels can't get a cover from here.")
     if not _queue_thumbnail(upload_id, up.get("project_id"), now=True):
         raise HTTPException(400, "No thumbnail found. Make one for the reel (Reel Generator → SEO → Thumbnail), or put "
                                  "name-thumbnail.jpg next to the video.")
@@ -1082,7 +1095,8 @@ def reel_seo(path: str):
     -> {match: {project_id, name, how, file_id} | None, seo | None, thumbnail | None,
         written: {name, check, notes} | None (the text file the seo is from),
         facebook: {caption, name} | None (the caption written for Facebook in a text file, for a reel too),
-        cover: like thumbnail | None (the picture a Facebook upload sends as the cover)}."""
+        cover: like thumbnail | None (the picture a Facebook upload sends as the cover),
+        video: {width, height, duration} | None (as shown: a wide one isn't a reel)}."""
     p = Path(path).expanduser()
     try:
         fp = media.fingerprint(p) if p.is_file() else None
@@ -1100,6 +1114,11 @@ def reel_seo(path: str):
     out = {"match": match, "seo": seo, "thumbnail": _thumb(pid) or _file_thumb(d), "written": None,
            "facebook": {"caption": d["facebook_caption"], "name": Path(d["text_path"]).name}
            if d and d["facebook_caption"] and d["text_path"] else None}
+    try:
+        info = media.probe(p) if fp and p.suffix.lower() in config.VIDEO_EXTENSIONS else None
+    except Exception:  # not a video ffprobe can read
+        info = None
+    out["video"] = info and {"width": info["width"], "height": info["height"], "duration": info["duration_sec"]}
     own = _cover(pid) if _thumb(pid) else None
     out["cover"] = {**out["thumbnail"], "url": f"/api/reel-generator/projects/{pid}/cover/facebook.jpg"
                                                f"?v={int(own.stat().st_mtime)}"} if own else out["thumbnail"]

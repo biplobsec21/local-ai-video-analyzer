@@ -1,7 +1,7 @@
 """Platforms: connect social accounts and upload to them (its page is in static/tools/platforms/).
 
-YouTube works now (youtube.py, and sync.py to read a channel back). Facebook Pages connect (facebook.py, in Settings);
-uploading to them comes next. TikTok and Instagram are listed as coming soon.
+YouTube (youtube.py), Facebook Pages (facebook.py: reels and stories; posts.py: words, photos and links) and the
+Instagram account linked to a Page (instagram.py); sync.py reads them back. TikTok is listed as coming soon.
 """
 
 import logging
@@ -10,11 +10,13 @@ from . import bulk, store
 from .routes import router, worker
 from .facebook import CALLBACK_PATH as FB_CALLBACK_PATH
 from .youtube import CALLBACK_PATH
+from . import posts
 
 __all__ = ["router", "start", "stop"]
 
 
 router.include_router(bulk.router)  # /api/platforms/bulk/...
+router.include_router(posts.router)  # /api/platforms/facebook/.../posts
 
 
 class _HideSignInCode(logging.Filter):

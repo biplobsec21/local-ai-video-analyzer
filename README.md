@@ -231,7 +231,8 @@ Use the [benchmark tool](bench/README.md) to compare them on your own videos.
    how many are done and the time left. **Pause**, **Resume** or **Clear queue** at any time.
 3. **Browse & search**: filter by status or category in the sidebar, search tags, descriptions *and transcripts*
    (press <kbd>/</kbd>), sort, switch between grid and list, and page through (30, 60, 120 or 240 per page).
-   **Folders** shows progress per folder.
+   **Folders** shows progress per folder, and the pills under the search are the folders with nothing left to analyze:
+   click one to see its videos, click it again for all of them.
    Below what has your exact words comes footage with a **similar meaning**: *calm sea at evening* finds *ocean at sunset*,
    also when you search in Bangla or Arabic. The count, **Select all** and exporting a search stay with the exact words; tick similar
    ones to include them. It needs the small EmbeddingGemma model; without it, searching by words works as before.
@@ -316,7 +317,14 @@ the permissions `pages_show_list`, `pages_read_engagement` and `pages_manage_pos
    again*). **Refresh** reads a Page again; **Remove** forgets it, and removing the last Page also tells Facebook to
    take away the app's access.
 
-Connected Pages show on the Platforms page under **Facebook**, where you post reels to them too.
+Connected Pages show on the Platforms page under **Facebook**, where you post reels to them too. **Write a post** puts
+words on the Page, with up to 10 photos or a link, now or at a time (Facebook keeps the time, so the Mac can be off then).
+The posts sent from here are listed under **Posts**, where a scheduled one can be canceled. They go to the Page only, not to
+its Instagram, and the app never sends one twice by itself: if Facebook's answer gets lost, it says so and waits for you
+(`app/platforms/posts.py`, `static/tools/platforms/fbwrite.js`, `tests/test_facebook_posts.py`).
+**Post a reel or video** takes wide videos (16:9) too: they go up as a Facebook video, so the reels' 90 seconds and 30 a
+day don't apply. They go to the Page only (no Instagram or story), and Facebook lets apps put the AI label on reels only
+(`facebook.upload_video`, `tests/test_facebook_videos.py`).
 
 **Instagram** connects through Facebook: the Instagram professional account linked to a Page is found when the Page
 is added or refreshed, and the **Instagram** tile lists it with the Page it comes through. To let the app post to it,
@@ -530,8 +538,7 @@ The code is in `app/scholars/` (`store`, `worker`, `insight`, `hooks`, `reel`, `
 ### Download Any Content
 
 Downloads **Facebook reels**, **Instagram reels**, **TikTok videos**, **YouTube videos and Shorts** and **Pinterest
-pins** (videos and images), from the Chrome extension's JSON file or from links you paste (YouTube: links only for
-now).
+pins** (videos and images), from the Chrome extension's JSON file or from links you paste.
 The page tells which site a file or link is from by itself.
 
 1. **Add content**: paste one link or many, one per line, into the box (it names the site and counts the links as

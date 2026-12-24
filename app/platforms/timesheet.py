@@ -83,10 +83,10 @@ def _upload(a: dict, u: dict, now: float, synced: float | None = None) -> dict |
     """An upload from here that the last sync hasn't found (or that never reached the platform)."""
     if u["status"] == "canceled":
         return None
-    story = u.get("post_as") == "story"
+    story, post = u.get("post_as") == "story", u.get("post_as") == "post"
     ours = story or a["platform"] == "instagram"  # posted by this Mac at its time (Meta can't schedule these)
-    if u["status"] == "done" and ours:
-        status = "published"
+    if u["status"] == "done" and (ours or (post and (u.get("publish_at") or 0) <= now)):
+        status = "published"  # (a sync reads videos only, so it never finds a post)
     elif u["status"] == "queued" and ours and (u.get("publish_at") or 0) > now:
         status = "scheduled"
     elif u["status"] == "done":
@@ -103,10 +103,12 @@ def _upload(a: dict, u: dict, now: float, synced: float | None = None) -> dict |
     vid = u.get("video_id") or None
     return {"key": f"{a['id']}:u{u['id']}", "account_id": a["id"], "platform": a["platform"], "video_id": vid,
             "upload_id": u["id"], "title": u["title"], "thumbnail": None, "duration": None,
-            "kind": "story" if story else None, "at": at,
+            "kind": u["post_as"] if u.get("post_as") in ("story", "post", "video") else None, "at": at,
             "status": status, "state": None, "privacy": u["privacy"], "publish_at": publish_iso, "uploaded_at": None,
             "views": None, "likes": None, "comments": None, "problem": u.get("error"), "file_name": u["file_name"],
-            "sent_at": u["created_at"], "by_this_mac": ours, **_links(a, vid, None, status, story)}
+            "sent_at": u["created_at"], "by_this_mac": ours, **_links(a, vid, None, status, story),
+            **({"studio_url": FB_SUITE.format("scheduled_posts" if status == "scheduled" else "published_posts", a["account_id"])}
+               if post and vid else {})}
 
 
 def sheet(now: float | None = None) -> dict:

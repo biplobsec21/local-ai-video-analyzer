@@ -54,7 +54,7 @@ class AiLabel(Base):
     def test_every_upload_of_a_bulk_one(self):
         self.connect()
         pk = store.save_account("youtube", {"account_id": "UCai", "title": "C", "handle": "@ai"})
-        with mock.patch.object(routes.media, "probe", return_value={"duration": 30.0}):
+        with mock.patch.object(routes.media, "probe", return_value={"duration_sec": 30.0}):
             r = self.api.post("/api/platforms/bulk/uploads", json={
                 "videos": [{"file_path": self.video(), "title": "T", "description": "d", "tags": [],
                             "to": [{"account_id": pk}, {"account_id": self.page()["id"], "instagram": True}]}],

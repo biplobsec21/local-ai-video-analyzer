@@ -37,6 +37,9 @@ export const I = {
   list: '<path d="M4 6h16M4 11h10M4 16h7"/><path d="M16 13.5l4.5 2.8-4.5 2.7z"/>',
   down: '<path d="M6 9l6 6 6-6"/>',
   next: '<path d="M9 6l6 6-6 6"/>',
+  left: '<path d="M15 6l-6 6 6 6"/>',
+  text: '<path d="M5 7h14M5 12h14M5 17h9"/>',
+  pen: '<path d="M5 19l1-4L16 5l3 3L9 18z"/><path d="M14 7l3 3"/>',
 };
 export const icon = (n) => svg(I[n] || '');
 export const glyph = (p) => svg(GLYPH[p] || '');

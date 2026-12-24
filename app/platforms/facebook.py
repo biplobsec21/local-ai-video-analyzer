@@ -13,6 +13,7 @@ A sync (sync.py) reads each Page's details and its videos and reels (videos_page
 Posting a reel (upload_reel, run by worker.py) is Meta's three steps: start (Facebook gives the reel an id), send the
 file to rupload.facebook.com, then finish, which publishes it now, at a time (10 minutes to 29 days ahead) or keeps it
 as a draft. The id is kept with the upload, so one cut off carries on from the bytes Facebook already has.
+A wide video (16:9) isn't a reel: upload_video sends it in the pieces Facebook asks for to the Page's /videos.
 
 Every call sends its token in the Authorization header and the App Secret in a POST body, so neither is in an address
 that could be logged; addresses to graph.facebook.com are logged without their query (see __init__.py).
@@ -87,6 +88,7 @@ class FacebookError(Exception):
         self.message = message
         self.status = status
         self.code = code
+        self.data: dict = {}  # Meta's whole answer
 
 
 class NeedsSignIn(FacebookError):
@@ -97,8 +99,8 @@ class Canceled(Exception):
     """The upload was stopped from the page (or the app is quitting)."""
 
 
-def _http() -> httpx.Client:
-    return httpx.Client(transport=transport, timeout=httpx.Timeout(60, connect=20), follow_redirects=False)
+def _http(timeout: float = 60) -> httpx.Client:
+    return httpx.Client(transport=transport, timeout=httpx.Timeout(timeout, connect=20), follow_redirects=False)
 
 
 # ---------- the Meta app ----------
@@ -245,11 +247,11 @@ def page_token(account: dict) -> str:
 
 
 def _call(method: str, path: str, token: str, app: dict, params: dict | None = None,
-          account: dict | None = None, data: dict | None = None, files: dict | None = None) -> dict:
+          account: dict | None = None, data: dict | None = None, files: dict | None = None, timeout: float = 60) -> dict:
     """One Graph API call; a token Meta ended marks the Page "Sign in again". data: a POST's form body (text that
     shouldn't be in an address, like a reel's description); files: a file sent with it."""
     try:
-        with _http() as h:
+        with _http(timeout) as h:
             r = h.request(method, f"{GRAPH}/{path}", params={**(params or {}), "appsecret_proof": _proof(token, app)},
                           data=data, files=files, headers={"Authorization": f"Bearer {token}"})
     except httpx.TransportError as e:
@@ -263,7 +265,9 @@ def _call(method: str, path: str, token: str, app: dict, params: dict | None = N
         if account:
             store.set_account_status(account["id"], "expired", note)
         raise NeedsSignIn(note, r.status_code, code)
-    raise FacebookError(_message(data, "Facebook said no"), r.status_code, code)
+    e = FacebookError(_message(data, "Facebook said no"), r.status_code, code)
+    e.data = data
+    raise e
 
 
 def page_scopes(account: dict) -> set[str] | None:
@@ -514,6 +518,149 @@ def upload_reel(up: dict, account: dict, progress, cancel: threading.Event) -> s
     return video_id
 
 
+# ---------- posting a wide video ----------
+
+PIECE_TRIES = 3    # a piece that didn't get through is sent again this often before the upload fails
+PIECE_WAIT = 4     # seconds before the first of those, longer each time
+PIECE_TIMEOUT = 300
+
+
+def upload_video(up: dict, account: dict, progress, cancel: threading.Event) -> str:
+    """Send a queued upload to its Page as a video (post_as "video": a wide one, any length) and publish it: now, at
+    publish_at, or as a draft. Returns the video's id.
+
+    Facebook says which piece it wants next (upload_phase start, then transfer until none is left), and "finish"
+    publishes it. What is done so far is kept in session_url as JSON {video, session, start, end, size, asked}, so one
+    cut off carries on. The video has its id from the start: when the answer to "finish" is lost, that id says whether
+    it is up, and it is never sent a second time by itself."""
+    app, token, page = _app(), page_token(account), account["account_id"]
+    path = Path(up["file_path"])
+    if not path.is_file():
+        raise FacebookError("The video file isn't there any more. Put it back, or choose it again.")
+    size = path.stat().st_size
+    try:
+        state = json.loads(up.get("session_url") or "{}")
+    except ValueError:
+        state = {}
+
+    def keep() -> None:
+        store.update_upload(up["id"], session_url=json.dumps(state))
+
+    def start() -> None:
+        d = _call("POST", f"{page}/videos", token, app, account=account,
+                  data={"upload_phase": "start", "file_size": str(size)})
+        piece = _piece(d)
+        if not d.get("upload_session_id") or not d.get("video_id") or not piece:
+            raise FacebookError("Facebook didn't start the upload (no video id came back). Try again.")
+        state.clear()
+        state.update(video=str(d["video_id"]), session=str(d["upload_session_id"]), start=piece[0], end=piece[1], size=size)
+        keep()
+
+    before = bool(state.get("asked"))  # it was asked to publish, and the answer never came
+    if before and _is_up(up, account, state["video"]):
+        return state["video"]
+    again = not before and bool(state.get("session")) and state.get("size") == size
+    if not before and not again:
+        start()
+    tries = 0
+    with path.open("rb") as f:
+        while state["start"] < state["end"]:
+            if cancel.is_set():
+                raise Canceled()
+            f.seek(state["start"])
+            try:
+                d = _call("POST", f"{page}/videos", token, app, account=account, timeout=PIECE_TIMEOUT,
+                          data={"upload_phase": "transfer", "upload_session_id": state["session"], "start_offset": str(state["start"])},
+                          files={"video_file_chunk": (path.name, f.read(state["end"] - state["start"]), "application/octet-stream")})
+                piece = _piece(d)
+                if not piece:
+                    raise FacebookError("Facebook didn't say which part of the video comes next. Try again.", 200)
+                tries = 0 if piece[0] > state["start"] else tries + 1
+            except NeedsSignIn:
+                raise
+            except FacebookError as e:
+                tries += 1
+                piece = _piece((e.data.get("error") or {}).get("error_data"))  # it has another part already: go on from there
+                if not piece and passing(e) and e.code not in RATE_LIMIT:
+                    if tries > PIECE_TRIES:
+                        raise FacebookError("The upload was cut off (the internet dropped?). Try again: it carries on "
+                                            "where it stopped.", e.status, e.code) from e
+                    cancel.wait(PIECE_WAIT * tries)
+                    continue
+                if not piece and again and not passing(e):  # Facebook forgot the earlier upload: start over, once
+                    again = False
+                    start()
+                    continue
+                if not piece:
+                    raise
+            if tries > PIECE_TRIES:
+                raise FacebookError("Facebook keeps asking for the same part of the video. Try again.")
+            state.update(start=piece[0], end=piece[1])
+            keep()
+            progress(min(state["start"], size))
+    progress(size)
+    if cancel.is_set():
+        raise Canceled()
+    form = {"upload_phase": "finish", "upload_session_id": state["session"], "description": up.get("description") or ""}
+    if up.get("title"):
+        form["title"] = up["title"]
+    if up.get("publish_at"):
+        form.update(published="false", unpublished_content_type="SCHEDULED", scheduled_publish_time=str(int(up["publish_at"])))
+    elif up.get("privacy") == "draft":
+        form.update(published="false", unpublished_content_type="DRAFT")
+    state["asked"] = True
+    keep()
+    try:
+        d = _call("POST", f"{page}/videos", token, app, data=form, account=account)
+        if d.get("success") is False:
+            raise FacebookError(f"Facebook didn't post the video ({d.get('message') or 'no reason given'}).", 200)
+    except NeedsSignIn:
+        raise
+    except FacebookError as e:
+        if passing(e):
+            try:
+                if _is_up(up, account, state["video"]):
+                    return state["video"]
+            except FacebookError:
+                pass
+            raise FacebookError("The whole video is on Facebook, but Facebook didn't answer when asked to post it. Press Try "
+                                "again: it looks for the video first, so it isn't posted twice.", e.status, e.code) from e
+        store.update_upload(up["id"], session_url=None)  # Try again starts over
+        if before:
+            raise FacebookError(f"{e.message} It may be on the Page already. Look there first; if it isn't, press Try again.",
+                                e.status, e.code) from e
+        raise
+    return state["video"]
+
+
+def _piece(d) -> tuple[int, int] | None:
+    """The part of the file Facebook wants next (from, to); the same number twice: it has everything."""
+    if isinstance(d, str):
+        try:
+            d = json.loads(d)
+        except ValueError:
+            return None
+    try:
+        return int(d["start_offset"]), int(d["end_offset"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _is_up(up: dict, account: dict, video_id: str) -> bool:
+    """Whether a video whose last answer got lost was published, scheduled or kept as a draft after all."""
+    try:
+        v = _call("GET", video_id, page_token(account), _app(), {"fields": "published,scheduled_publish_time,status"}, account)
+    except NeedsSignIn:
+        raise
+    except FacebookError as e:
+        if passing(e):
+            raise
+        return False
+    if (v.get("status") or {}).get("video_status") not in ("processing", "ready"):
+        return False
+    return bool(v.get("published") or (v.get("scheduled_publish_time") if up.get("publish_at") else up.get("privacy") == "draft"))
+
+
 # ---------- changing a scheduled time ----------
 
 READ_BACK = (0, 2, 4)  # seconds before each look at whether the new time is there
@@ -710,10 +857,11 @@ def _send(video_id: str, token: str, path: Path, offset: int, size: int, progres
 
 
 def posted_today(account_pk: int, now: float | None = None, stories: bool = False) -> int:
-    """Reels this app published, or has waiting to publish, on a Page in the last 24 hours (Meta allows 30). With
-    stories, its stories are counted too (Instagram's limit counts every post)."""
+    """Reels this app published, or has waiting to publish, on a Page in the last 24 hours (Meta allows 30; wide videos
+    aren't reels). With stories, its stories are counted too (Instagram's limit counts every post)."""
     since = (now or time.time()) - 86400
-    return sum(1 for u in store.all_uploads() if u["account_id"] == account_pk and (stories or u.get("post_as") != "story")
+    return sum(1 for u in store.all_uploads() if u["account_id"] == account_pk and u.get("post_as") != "video"
+               and (stories or u.get("post_as") != "story")
                and (u["status"] in ("queued", "uploading") or (u["status"] == "done" and (u["finished_at"] or 0) > since)))
 
 

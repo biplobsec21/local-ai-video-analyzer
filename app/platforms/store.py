@@ -80,7 +80,10 @@ CREATE TABLE IF NOT EXISTS uploads (
     thumbnail_looks INTEGER NOT NULL DEFAULT 0,  -- how often that was looked at since it was set
     hidden         INTEGER NOT NULL DEFAULT 0,  -- 1: taken off the uploads list (still on the map of where reels are)
     publish_at     REAL,                    -- scheduled: YouTube makes the (private) video public at this time
-    post_as        TEXT,                    -- NULL: a video or reel | story (Facebook and Instagram)
+    post_as        TEXT,                    -- NULL: a video or reel | story (Facebook and Instagram) |
+                                            -- video (a wide one on a Page: not a reel) |
+                                            -- post (words, photos or a link on a Page: posts.py; no video)
+    post_json      TEXT,                    -- a post's {photos: [its files], link}
     ai_label       INTEGER NOT NULL DEFAULT 0,  -- 1: say it is made or changed with AI (the platform shows its label)
     created_at     REAL NOT NULL,
     updated_at     REAL NOT NULL,
@@ -231,7 +234,8 @@ def init() -> None:
         for col, kind in (("project_id", "INTEGER"), ("thumbnail_path", "TEXT"), ("thumbnail_status", "TEXT"),
                           ("thumbnail_error", "TEXT"), ("thumbnail_next", "REAL"),
                           ("hidden", "INTEGER NOT NULL DEFAULT 0"), ("publish_at", "REAL"), ("post_as", "TEXT"),
-                          ("ai_label", "INTEGER NOT NULL DEFAULT 0"), ("thumbnail_looks", "INTEGER NOT NULL DEFAULT 0")):
+                          ("ai_label", "INTEGER NOT NULL DEFAULT 0"), ("thumbnail_looks", "INTEGER NOT NULL DEFAULT 0"),
+                          ("post_json", "TEXT")):
             if col not in have:
                 c.execute(f"ALTER TABLE uploads ADD COLUMN {col} {kind}")
         # an upload cut off by quitting the app carries on from where the platform says it got to
@@ -360,6 +364,7 @@ def delete_account(account_pk: int) -> None:
 def _upload(row: sqlite3.Row) -> dict:
     d = dict(row)
     d["tags"] = json.loads(d.pop("tags_json") or "[]")
+    d["post"] = json.loads(d.pop("post_json") or "{}")
     return d
 
 
@@ -369,12 +374,13 @@ def add_upload(account_pk: int, item: dict) -> int:
         cur = c.execute(
             """INSERT INTO uploads(account_id, file_path, file_name, file_size, fingerprint, title, description, tags_json,
                                    privacy, category_id, made_for_kids, reel_export_id, project_id, publish_at,
-                                   post_as, ai_label, created_at, updated_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                   post_as, ai_label, post_json, created_at, updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (account_pk, item["file_path"], item["file_name"], item["file_size"], item.get("fingerprint"), item["title"],
              item.get("description", ""), json.dumps(item.get("tags", []), ensure_ascii=False), item["privacy"],
              item.get("category_id", "22"), int(bool(item.get("made_for_kids"))), item.get("reel_export_id"),
-             item.get("project_id"), item.get("publish_at"), item.get("post_as"), int(bool(item.get("ai_label"))), now, now),
+             item.get("project_id"), item.get("publish_at"), item.get("post_as"), int(bool(item.get("ai_label"))),
+             json.dumps(item["post"], ensure_ascii=False) if item.get("post") else None, now, now),
         )
         return cur.lastrowid
 
@@ -386,6 +392,14 @@ def uploads(account_pk: int | None = None, limit: int = 50) -> list[dict]:
         args.append(account_pk)
     with connect() as c:
         return [_upload(r) for r in c.execute(sql + " ORDER BY id DESC LIMIT ?", [*args, limit])]
+
+
+def page_posts(account_pk: int | None = None, limit: int = 50, hidden: bool = False) -> list[dict]:
+    """The posts (words, photos, a link) sent or being sent to a Page, newest first."""
+    with connect() as c:
+        return [_upload(r) for r in c.execute(
+            "SELECT * FROM uploads WHERE post_as='post' AND (? IS NULL OR account_id=?) AND (hidden=0 OR ?) "
+            "ORDER BY id DESC LIMIT ?", (account_pk, account_pk, int(hidden), limit))]
 
 
 def get_upload(upload_id: int) -> dict | None:
@@ -418,8 +432,9 @@ def claim_next_upload(now: float | None = None) -> dict | None:
 
 
 def all_uploads() -> list[dict]:
+    """Every video sent or being sent (not a Page's posts: page_posts)."""
     with connect() as c:
-        return [_upload(r) for r in c.execute("SELECT * FROM uploads ORDER BY id DESC")]
+        return [_upload(r) for r in c.execute("SELECT * FROM uploads WHERE post_as IS NOT 'post' ORDER BY id DESC")]
 
 
 def claim_due_thumbnail() -> dict | None:
@@ -432,9 +447,9 @@ def claim_due_thumbnail() -> dict | None:
 
 
 def scheduled_uploads(account_pk: int, after: float) -> list[dict]:
-    """Uploads of this account scheduled to go public after `after` (not canceled or removed)."""
+    """Videos of this account scheduled to go public after `after` (not canceled or removed)."""
     with connect() as c:
-        rows = c.execute("SELECT * FROM uploads WHERE account_id=? AND publish_at>? AND status!='canceled' "
+        rows = c.execute("SELECT * FROM uploads WHERE account_id=? AND publish_at>? AND status!='canceled' AND post_as IS NOT 'post' "
                          "ORDER BY publish_at", (account_pk, after)).fetchall()
     return [_upload(r) for r in rows]
 
@@ -517,7 +532,7 @@ def sent_videos(account_pk: int) -> dict[str, dict]:
     """Finished uploads of this account by video id, also the ones taken off the list."""
     with connect() as c:
         rows = c.execute("SELECT * FROM uploads WHERE account_id=? AND status='done' AND video_id IS NOT NULL "
-                         "AND video_id != '' ORDER BY id", (account_pk,)).fetchall()
+                         "AND video_id != '' AND post_as IS NOT 'post' ORDER BY id", (account_pk,)).fetchall()
     return {r["video_id"]: _upload(r) for r in rows}
 
 

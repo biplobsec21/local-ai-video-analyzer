@@ -253,6 +253,27 @@ select {
   .frow .c-n { display: none; }
 }
 
+/* ---------- analyzed folders, under the search ---------- */
+.ready { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 16px; }
+.ready[hidden] { display: none; }
+.ready-label { display: inline-flex; align-items: center; gap: 6px; margin-right: 4px; color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.ready-label .ic { width: 16px; height: 16px; color: var(--accent); }
+.ready-pill {
+  display: inline-flex; align-items: center; gap: 8px; max-width: 280px; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 99px;
+  background: var(--panel); color: var(--ink); font-size: 13px; font-weight: 600; white-space: nowrap; transition: border-color .12s;
+}
+.ready-pill span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ready-pill small { color: var(--muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.ready-pill:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.ready-pill[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.ready-pill[aria-pressed="true"] small { color: var(--ink-2); }
+.ready-more { height: 32px; padding: 0 6px; border: 0; background: none; color: var(--accent); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.ready-more:hover { text-decoration: underline; }
+@media (max-width: 760px) { /* one row that scrolls sideways */
+  .ready { flex-wrap: nowrap; overflow-x: auto; margin-inline: -16px; padding: 2px 16px; scrollbar-width: none; }
+  .ready > * { flex: none; }
+}
+
 /* ---------- view head ---------- */
 .view-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin: 6px 0 12px; }
 .view-head h1 { font-size: 22px; letter-spacing: -.015em; }

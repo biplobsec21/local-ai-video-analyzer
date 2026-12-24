@@ -90,6 +90,8 @@ const state = {
   picking: null, // the category made by hand ({id, key, name}) that footage is being chosen for
   lastPicked: null, // id of the last video ticked, for shift-click ranges
   folders: [],
+  readyAll: false, // show a pill for every analyzed folder, not only the largest
+  readyHTML: '', // the pills as last drawn
   summary: null,
   similar: { key: '', videos: [], loading: false }, // found by meaning, shown after the last page of a search
   listKey: '',
@@ -172,7 +174,7 @@ async function pollOnce() {
     const key = JSON.stringify([s.counts, s.last_change, s.current && s.current.id, s.current && s.current.stage]);
     if (key !== state.listKey) {
       state.listKey = key;
-      await loadVideos('refresh');
+      await Promise.all([loadVideos('refresh'), loadReady()]);
       await refreshOpen();
     }
   } catch {
@@ -199,6 +201,7 @@ function updateNav() {
   $('.nav-item[data-page="downloads"]').classList.toggle('on', state.page === 'downloads');
   $('#search').placeholder = state.page === 'downloads' ? 'Search downloads…' : 'Search videos…';
   $$('#fav-nav, #mine-nav .nav-item, #cat-nav .nav-item').forEach((b) => b.classList.toggle('on', state.page === 'library' && b.dataset.cat === state.category));
+  renderReady();
 }
 
 function renderSpeechEngine(sp) {
@@ -1058,6 +1061,53 @@ async function deleteSelected() {
 async function loadFolderStats() {
   const { folders } = await api('/api/folders');
   state.folders = folders;
+}
+
+/* ---------- analyzed folders: a pill each, under the search ---------- */
+const READY_SHOWN = 20; // with more than this, the smaller ones wait behind "Show all"
+const isReady = (f) => f.folder && f.total > 0 && !(f.pending + f.active + f.failed);
+
+// Downloaded folders end in the time they were saved, and some are only a page's number: then say what they're in
+function folderLabel(path, all) {
+  const short = (p) => baseName(p).replace(/_\d{13}$/, '');
+  const name = short(path);
+  const vague = /^\d+$/.test(name) || all.some((f) => f.folder && f.folder !== path && short(f.folder) === name);
+  const parent = path.split('/').filter(Boolean).at(-2);
+  return vague && parent ? `${parent} / ${name}` : name;
+}
+
+async function loadReady() {
+  try { await loadFolderStats(); } catch { return; } // keep the pills there are
+  renderReady();
+}
+
+function renderReady() {
+  const box = $('#ready');
+  const all = state.folders.filter(isReady).sort((a, b) => b.total - a.total);
+  box.hidden = state.page !== 'library' || !all.length;
+  if (box.hidden) return;
+  const cut = !state.readyAll && all.length > READY_SHOWN;
+  const list = cut ? all.filter((f, i) => i < READY_SHOWN || f.folder === state.folder) : all;
+  const more = all.length > READY_SHOWN
+    ? `<button type="button" class="ready-more" data-ready-all>${cut ? `Show all ${num(all.length)}` : 'Show fewer'}</button>` : '';
+  const html = `<span class="ready-label">${icon('check')}Analyzed folders</span>${list.map((f) =>
+    `<button type="button" class="ready-pill" data-ready="${esc(f.folder)}" aria-pressed="${f.folder === state.folder}" title="${esc(f.folder)}">
+      <span>${esc(folderLabel(f.folder, state.folders))}</span><small>${num(f.total)}</small></button>`).join('')}${more}`;
+  if (state.readyHTML === html) return; // called on every poll: leave the focus and the scrolling alone
+  state.readyHTML = html;
+  const focused = box.contains(document.activeElement) ? document.activeElement.dataset.ready : null;
+  box.innerHTML = html;
+  if (focused) $$('[data-ready]', box).find((b) => b.dataset.ready === focused)?.focus({ preventScroll: true });
+}
+
+// The words in the search stay, and then search inside the folder
+function toggleReady(folder) {
+  state.folder = folder === state.folder ? '' : folder;
+  state.status = 'all';
+  state.reason = '';
+  state.category = '';
+  updateNav();
+  loadVideos('reset');
 }
 
 function statusPill(v) {
@@ -2812,6 +2862,11 @@ function init() {
       state.q = e.target.value.trim();
       if (state.page === 'folders') { renderFolders(); renderHeader(); } else if (state.page === 'downloads') { renderDownloads(); renderHeader(); } else loadVideos('reset');
     }, 250);
+  });
+  $('#ready').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ready]');
+    if (b) { toggleReady(b.dataset.ready); return; }
+    if (e.target.closest('[data-ready-all]')) { state.readyAll = !state.readyAll; renderReady(); }
   });
   $('#sort').value = state.sort;
   $('#sort').addEventListener('change', (e) => { state.sort = e.target.value; localStorage.setItem('sort', state.sort); loadVideos('reset'); });

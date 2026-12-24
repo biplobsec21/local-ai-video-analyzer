@@ -1,4 +1,4 @@
-"""YouTube videos and Shorts from pasted links, downloaded with yt-dlp.
+"""YouTube videos and Shorts from pasted links or the Chrome extension's JSON export, downloaded with yt-dlp.
 
 YouTube scrambles its video addresses and changes how often, so this uses yt-dlp rather than reading the page.
 yt-dlp needs a JavaScript runtime (Deno or Node 22+) to unscramble them; without one some videos fail or come in
@@ -41,11 +41,43 @@ def owns_host(host: str) -> bool:
 
 
 def looks_like_export(data: object) -> bool:
-    return False  # no bulk file for YouTube yet
+    return (isinstance(data, dict) and isinstance(data.get("videos"), list)
+            and str(data.get("platform") or "").lower() == PLATFORM)
 
 
 def parse_export(data: object, file_name: str = "") -> dict:
-    raise BadExport("YouTube files aren't supported yet; paste the links instead.")
+    """The channel and its videos from the extension's JSON. Only each video's id is taken from its link: the links
+    can carry more after it ("/watch?v=mPO4G_XJprU&pp=…"), and so does the file's own videoId."""
+    if not looks_like_export(data):
+        raise BadExport("This isn't a YouTube file from the Chrome extension (no \"videos\" list in it).")
+    rows = [v for v in data["videos"] if isinstance(v, dict)]
+    videos, seen = [], set()
+    for v in rows:
+        href = str(v.get("href") or "")
+        m = VIDEO_ID.search(href) or re.match(r"([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])", str(v.get("videoId") or ""))
+        if not m or m.group(1) in seen:
+            continue
+        vid = m.group(1)
+        seen.add(vid)
+        videos.append({"media_id": vid, "page_url": video_url(vid, "/shorts/" in href),
+                       "views": str(v.get("viewsText") or "").strip() or None})
+    if not videos:
+        raise BadExport("No videos found in this file.")
+    info = data.get("pageInfo") if isinstance(data.get("pageInfo"), dict) else {}
+    slug = str(info.get("slug") or next((v["videoPageslug"] for v in rows if v.get("videoPageslug")), "")).strip().lstrip("@")
+    if not slug:
+        raise BadExport("The file doesn't say which channel the videos are from.")
+    return {
+        "source": {
+            "platform": PLATFORM,
+            "slug": slug,
+            "name": str(info.get("pageName") or "").strip() or slug,
+            "url": str(info.get("url") or f"https://www.youtube.com/@{slug}").strip(),
+            "followers": str(info.get("subscribersText") or "").strip(),
+        },
+        "reels": videos,
+        "collected_at": str(data.get("collectedAt") or ""),
+    }
 
 
 def video_url(vid: str, short: bool = False) -> str:

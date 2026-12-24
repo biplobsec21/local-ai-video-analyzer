@@ -196,7 +196,7 @@ async function importLinks(e) {
 /* ---------- extension file ---------- */
 async function importFile(file) {
   if (!file) return;
-  if (!/\.json$/i.test(file.name)) { toast('Choose the .json file from the Facebook, Instagram, TikTok or Pinterest Chrome extension', true); return; }
+  if (!/\.json$/i.test(file.name)) { toast('Choose the .json file from the Facebook, Instagram, TikTok, YouTube or Pinterest Chrome extension', true); return; }
   const fd = new FormData();
   fd.append('file', file);
   try {
@@ -570,7 +570,7 @@ function renderHistory(force = false) {
     ? [document.activeElement.closest('[data-id]')?.dataset.id, document.activeElement.dataset.act, document.activeElement.dataset.ref || document.activeElement.dataset.show || document.activeElement.dataset.view] : null;
   if (!state.batches.length) {
     box.innerHTML = `<div class="empty"><span class="tile">${icon('download')}</span><b>Nothing downloaded yet</b>
-      <span>Paste links above, or drop a file from the Facebook, Instagram, TikTok or Pinterest Chrome extension anywhere on this page.</span></div>`;
+      <span>Paste links above, or drop a file from the Facebook, Instagram, TikTok, YouTube or Pinterest Chrome extension anywhere on this page.</span></div>`;
   } else {
     box.innerHTML = (state.found?.error ? `<p class="empty-mini">${esc(state.found.error)}</p>` : '')
       + (found.length ? foundHTML(found) : '') + shown.map(batchHTML).join('')

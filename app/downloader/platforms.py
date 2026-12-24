@@ -46,4 +46,4 @@ def for_export(data: object):
     for m in PLATFORMS.values():
         if m.looks_like_export(data):
             return m
-    raise BadExport("This isn't a file from the Facebook, Instagram, TikTok or Pinterest Chrome extension.")
+    raise BadExport("This isn't a file from the Facebook, Instagram, TikTok, YouTube or Pinterest Chrome extension.")

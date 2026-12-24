@@ -69,8 +69,8 @@ def resume():
 
 @router.post("/import")
 def import_file(file: UploadFile = File(...)):  # noqa: B008 (FastAPI's way to declare an upload)
-    """Read a file from a Chrome extension (Facebook, Instagram, TikTok or Pinterest). Nothing downloads until it's
-    started."""
+    """Read a file from a Chrome extension (Facebook, Instagram, TikTok, YouTube or Pinterest). Nothing downloads
+    until it's started."""
     raw = file.file.read(MAX_IMPORT_BYTES + 1)
     if len(raw) > MAX_IMPORT_BYTES:
         raise HTTPException(413, "That file is too big for a video list.")
